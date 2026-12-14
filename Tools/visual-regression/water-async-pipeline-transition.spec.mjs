@@ -70,6 +70,15 @@ const globeWgslSrc = readEngineShader(
   { eol: "native" },
 );
 const oceanRendererSrc = fs.readFileSync(oceanRendererPath, "utf8");
+// The ocean's compute and render pipeline requests are built in
+// WebGPUOceanPipelineSetup.ts; the dispatch gate and warmup stay in the renderer.
+const oceanPipelineSetupSrc = fs.readFileSync(
+  path.join(
+    root,
+    "packages/engine/Source/Renderer/WebGPU/WebGPUOceanPipelineSetup.ts",
+  ),
+  "utf8",
+);
 // LF copies, so method and function bodies are cut the same on every checkout.
 const globeRendererLf = globeRendererSrc.split("\r\n").join("\n");
 const globePipelinesLf = globePipelinesSrc.split("\r\n").join("\n");
@@ -336,7 +345,7 @@ test("3. GlobeTerrain.wgsl applies oceanTransition ramp and masks foamFactor", (
 
 test("4. WebGPUOceanRenderer compiles compute and render pipelines asynchronously and ramps warmup over 45 frames", () => {
   assert.match(
-    oceanRendererSrc,
+    oceanPipelineSetupSrc,
     /if\s*\(typeof\s+device\.createComputePipelineAsync\s*===\s*"function"\)/,
     "initializeOceanResources must prefer device.createComputePipelineAsync",
   );
@@ -344,12 +353,12 @@ test("4. WebGPUOceanRenderer compiles compute and render pipelines asynchronousl
   // the Stockham pair); ocean-fft-controls GL-05a/f and
   // water-ocean-stockham-ifft count the requests the device actually sees.
   assert.match(
-    oceanRendererSrc,
+    oceanPipelineSetupSrc,
     /Promise\.all\(\s*descs\.map\(\(d\)\s*=>\s*device\.createComputePipelineAsync\(d\)\)/,
     "every FFT ocean compute pipeline must compile via createComputePipelineAsync",
   );
   assert.match(
-    oceanRendererSrc,
+    oceanPipelineSetupSrc,
     /if\s*\(typeof\s+device\.createRenderPipelineAsync\s*===\s*"function"\)/,
     "tryResolveRenderPipeline must prefer createRenderPipelineAsync when central cache is absent",
   );

@@ -305,7 +305,13 @@ function volumetricCloudsActive(context, frameState) {
   return sinceDeck === 0 || sinceDeck === 1;
 }
 
-function updateSkyViewObserver(cache, frameState, sunDir, perfMgr) {
+function updateSkyViewObserver(
+  cache,
+  frameState,
+  sunDir,
+  perfMgr,
+  rebakePacing,
+) {
   const position = frameState.camera?.positionWC;
   const magnitude = position
     ? Math.hypot(position.x, position.y, position.z)
@@ -319,6 +325,25 @@ function updateSkyViewObserver(cache, frameState, sunDir, perfMgr) {
       : sunDir.z;
   // The sky-view bake depends on observer-relative sun elevation, even when
   // the world-space sun has not moved.
+  if (rebakePacing) {
+    // Under `skyAtmosphere.lutRebakePacing` the threshold widens to 0.012
+    // (about 0.7 degrees) and warm tables re-bake at most once every 100 ms,
+    // so a fast clock does not re-bake every table on every frame.
+    const nowMs =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+    const lutPacedReady =
+      cache.lutReady === true &&
+      typeof cache.lastLutDispatchMs === "number" &&
+      nowMs - cache.lastLutDispatchMs < 100.0;
+    if (
+      cache.lastSkyViewSunCosZenith === undefined ||
+      (!lutPacedReady &&
+        Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith) > 0.012)
+    ) {
+      perfMgr.invalidateAtmosphereLUT();
+    }
+    return sunCosZenith;
+  }
   if (
     cache.lastSkyViewSunCosZenith === undefined ||
     Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith) > 0.002
@@ -392,6 +417,7 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
       useLut: false,
       msReady: false,
       skyViewReady: false,
+      hillaireIntegratedMs: false,
     };
   }
 
@@ -403,16 +429,36 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     ? frameState.sunDirectionWC
     : new Cartesian3(0, 0, 1);
   const cloudsActive = volumetricCloudsActive(context, frameState);
-  const observerSunCosZenith = cloudsActive
-    ? updateSkyViewObserver(cache, frameState, sunDir, perfMgr)
+  // `skyAtmosphere.lutRebakePacing` selects the paced re-bake policy. Off, the
+  // observer-relative invalidation applies only under a cloud deck, the sun and
+  // moon thresholds are 0.9999 and no clock is read.
+  const rebakePacing = skyAtmosphere.lutRebakePacing === true;
+  const skyViewObserverActive =
+    cloudsActive ||
+    (rebakePacing &&
+      (frameState.oceanFftActive === true ||
+        skyAtmosphere.useScatteringLut === true));
+  const observerSunCosZenith = skyViewObserverActive
+    ? updateSkyViewObserver(cache, frameState, sunDir, perfMgr, rebakePacing)
     : undefined;
   const last = cache.lastSunDirection;
+  let nowLutMs = 0.0;
+  let sunPaced = false;
+  if (rebakePacing) {
+    nowLutMs =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+    sunPaced =
+      cache.lutReady === true &&
+      typeof cache.lastLutDispatchMs === "number" &&
+      nowLutMs - cache.lastLutDispatchMs < 100.0;
+  }
+  const sunDotThreshold = rebakePacing ? 0.9995 : 0.9999;
   if (!last) {
     cache.lastSunDirection = Cartesian3.clone(sunDir, new Cartesian3());
     perfMgr.invalidateAtmosphereLUT();
-  } else {
+  } else if (!sunPaced) {
     const dot = last.x * sunDir.x + last.y * sunDir.y + last.z * sunDir.z;
-    if (dot < 0.9999) {
+    if (dot < sunDotThreshold) {
       Cartesian3.clone(sunDir, last);
       perfMgr.invalidateAtmosphereLUT();
     }
@@ -441,24 +487,63 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     weatherCheck && typeof weatherCheck.airQuality === "number"
       ? weatherCheck.airQuality
       : 1.0;
-  // Treat the ozone gate like other bake inputs so every LUT path adds or
-  // removes its extinction together.
+  // Treat the ozone, physical Hillaire LUT mode, scale heights, and altitude
+  // changes like other bake inputs so every LUT path updates together.
   const ozoneNow = skyAtmosphere.ozone === true;
   // The two table-bake switches are bake inputs too: a flip re-bakes.
   const followSkyNow = skyAtmosphere.lutFollowsAtmosphereCoefficients === true;
   const extendedBakeNow = skyAtmosphere.lutExtendedScattering === true;
+  const hillaireModeNow =
+    skyAtmosphere.hillaireLut === true &&
+    skyAtmosphere.useScatteringLut === true &&
+    skyAtmosphere.multipleScattering === true &&
+    typeof perfMgr.dispatchAtmosphereHillaireLUT === "function";
+  const rShNow =
+    skyAtmosphere.atmosphereRayleighScaleHeight ??
+    DEFAULT_RAYLEIGH_SCALE_HEIGHT;
+  const mShNow =
+    skyAtmosphere.atmosphereMieScaleHeight ?? DEFAULT_MIE_SCALE_HEIGHT;
+  const mieGNow =
+    skyAtmosphere.atmosphereMieAnisotropy ?? DEFAULT_MIE_ANISOTROPY;
+  const intNow = skyAtmosphere.atmosphereLightIntensity ?? 50.0;
+  const obsAltNow =
+    skyAtmosphere.altitudeAwareSkyView === true
+      ? Math.max(0.0, frameState.camera?.positionCartographic?.height ?? 0.0)
+      : 0.0;
+  const altChanged =
+    cache.lastObserverAlt === undefined ||
+    Math.abs(cache.lastObserverAlt - obsAltNow) >
+      Math.max(250.0, obsAltNow * 0.12);
+  // The sky's own coefficients are bake inputs only while the tables follow
+  // them; otherwise the tables bake from constants and a coefficient change
+  // re-bakes nothing.
+  const coefficientsChanged =
+    followSkyNow &&
+    (cache.lastRSh !== rShNow ||
+      cache.lastMSh !== mShNow ||
+      cache.lastMieG !== mieGNow ||
+      cache.lastInt !== intNow);
   if (
     cache.lastHumidity !== humidityNow ||
     cache.lastAirQuality !== airQualityNow ||
     cache.lastOzone !== ozoneNow ||
     cache.lastLutFollowsSky !== followSkyNow ||
-    cache.lastLutExtendedBake !== extendedBakeNow
+    cache.lastLutExtendedBake !== extendedBakeNow ||
+    cache.lastHillaireMode !== hillaireModeNow ||
+    coefficientsChanged ||
+    (!sunPaced && altChanged)
   ) {
     cache.lastHumidity = humidityNow;
     cache.lastAirQuality = airQualityNow;
     cache.lastOzone = ozoneNow;
     cache.lastLutFollowsSky = followSkyNow;
     cache.lastLutExtendedBake = extendedBakeNow;
+    cache.lastHillaireMode = hillaireModeNow;
+    cache.lastRSh = rShNow;
+    cache.lastMSh = mShNow;
+    cache.lastMieG = mieGNow;
+    cache.lastInt = intNow;
+    cache.lastObserverAlt = obsAltNow;
     perfMgr.invalidateAtmosphereLUT();
     if (enableDualLight) {
       perfMgr.invalidateMoonAtmosphereLUT();
@@ -467,16 +552,34 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
 
   if (enableDualLight && defined(moonDir)) {
     const lastMoon = cache.lastMoonDirection;
+    // Paced, the moon tables wait 250 ms between re-bakes and are left alone
+    // in bright daylight; otherwise they follow the moon at the sun's
+    // threshold whatever the hour.
+    const moonPaced =
+      rebakePacing &&
+      cache.lastMoonDispatchMs !== undefined &&
+      nowLutMs - cache.lastMoonDispatchMs < 250.0;
+    const brightDaylight =
+      rebakePacing &&
+      defined(observerSunCosZenith) &&
+      observerSunCosZenith > 0.12;
+    const moonDotThreshold = rebakePacing ? 0.999 : 0.9999;
     if (!lastMoon) {
       cache.lastMoonDirection = Cartesian3.clone(moonDir, new Cartesian3());
+      if (rebakePacing) {
+        cache.lastMoonDispatchMs = nowLutMs;
+      }
       perfMgr.invalidateMoonAtmosphereLUT();
-    } else {
+    } else if (!moonPaced && !brightDaylight) {
       const moonDot =
         lastMoon.x * moonDir.x +
         lastMoon.y * moonDir.y +
         lastMoon.z * moonDir.z;
-      if (moonDot < 0.9999) {
+      if (moonDot < moonDotThreshold) {
         Cartesian3.clone(moonDir, lastMoon);
+        if (rebakePacing) {
+          cache.lastMoonDispatchMs = nowLutMs;
+        }
         perfMgr.invalidateMoonAtmosphereLUT();
       }
     }
@@ -579,8 +682,9 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
           camMag;
       }
     }
-    // A cloud deck bakes with the observer value its invalidation compared.
-    if (cloudsActive) {
+    // A sky whose observer is tracked bakes with the observer value its
+    // invalidation compared.
+    if (skyViewObserverActive && defined(observerSunCosZenith)) {
       sunCosZenith = observerSunCosZenith;
     }
 
@@ -683,41 +787,58 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     let sunOk = true;
     let extOk = true;
     if (sunDirty) {
-      sunOk = perfMgr.dispatchAtmosphereLUT(
-        encoder,
-        device,
-        {
-          innerRadius,
-          outerRadius,
-          rayleighScaleHeight,
-          mieScaleHeight,
-          mieAnisotropy,
-          intensity,
-          rayleighCoefficient,
-          mieCoefficient,
-          sunDirection: [sunDir.x, sunDir.y, sunDir.z],
-          // Observer-relative sun zenith for `computeSkyView`; other kernels
-          // ignore this field.
-          sunCosZenith,
-          // Ozone extinction baked into the LUTs.
-          ozoneCoefficient,
-          observerAltitude,
-          groundAlbedo,
-          improvedMiePhase,
-          sphericalMultiScatter,
-          rayleighDepolarization,
-        },
-        "sun",
-      );
-      // Chain multiple scattering and irradiance on the same encoder after a
-      // successful sun bake. They consume the transmittance and
-      // single-scattering outputs. The method check keeps partial performance
-      // managers on the base LUT path.
-      if (
-        sunOk &&
-        typeof perfMgr.dispatchAtmosphereExtendedLUT === "function"
-      ) {
-        extOk = perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
+      const sunLutParams = {
+        innerRadius,
+        outerRadius,
+        rayleighScaleHeight,
+        mieScaleHeight,
+        mieAnisotropy,
+        intensity,
+        rayleighCoefficient,
+        mieCoefficient,
+        sunDirection: [sunDir.x, sunDir.y, sunDir.z],
+        // Observer-relative sun zenith for `computeSkyView`; other kernels
+        // ignore this field.
+        sunCosZenith,
+        // Ozone extinction baked into the LUTs.
+        ozoneCoefficient,
+        observerAltitude,
+        groundAlbedo,
+        improvedMiePhase,
+        sphericalMultiScatter,
+        rayleighDepolarization,
+      };
+      if (hillaireModeNow) {
+        // Hillaire (2020) path, taken only while `hillaireLut`,
+        // `useScatteringLut` and `multipleScattering` are all set: bakes the
+        // warped transmittance and the 32x32 Psi_ms table once per medium
+        // change, then a 32-step sky view that looks both up instead of
+        // marching.
+        sunOk = perfMgr.dispatchAtmosphereHillaireLUT(
+          encoder,
+          device,
+          sunLutParams,
+        );
+        extOk = sunOk;
+        cache.hillaireIntegratedMs = sunOk;
+      } else {
+        cache.hillaireIntegratedMs = false;
+        sunOk = perfMgr.dispatchAtmosphereLUT(
+          encoder,
+          device,
+          sunLutParams,
+          "sun",
+        );
+        // Chain multiple scattering and irradiance on the same encoder after a
+        // successful sun bake. They consume the transmittance and
+        // single-scattering outputs. The method check keeps partial performance
+        // managers on the base LUT path.
+        if (
+          sunOk &&
+          typeof perfMgr.dispatchAtmosphereExtendedLUT === "function"
+        ) {
+          extOk = perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
+        }
       }
       // A failed bake is retried only while clouds are active; the base sky
       // path keeps the tables it has until the next invalidation.
@@ -761,14 +882,29 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     }
 
     const sunComplete = sunOk && extOk;
-    device.queue.submit([encoder.finish()]);
+    const lutCommandBuffer = encoder.finish();
+    const ctx = frameState.context;
+    // The bake joins the frame's one submit only where the context was created
+    // with `singleFrameSubmit`; otherwise, and when no frame encoder is
+    // active, it is submitted at once.
+    if (
+      ctx?._options?.singleFrameSubmit !== true ||
+      typeof ctx.enqueuePreFrameCommandBuffer !== "function" ||
+      !ctx.enqueuePreFrameCommandBuffer(lutCommandBuffer)
+    ) {
+      device.queue.submit([lutCommandBuffer]);
+    }
     // With clouds active only a successful sun bake, extended tables included,
     // publishes the sky view, and it records the observer elevation it was
     // baked for; a moon-only bake leaves an unpublished sun bake to retry.
     // Without clouds the sun bake's own result publishes, as on the base path.
     if (cloudsActive ? sunDirty && sunComplete : sunOk) {
       cache.lutReady = true;
-      if (cloudsActive) {
+      if (rebakePacing) {
+        cache.lastLutDispatchMs =
+          typeof performance !== "undefined" ? performance.now() : Date.now();
+      }
+      if (skyViewObserverActive) {
         cache.lastSkyViewSunCosZenith = sunCosZenith;
       }
     }
@@ -792,6 +928,7 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     useLut: cache.lutReady === true,
     msReady,
     skyViewReady,
+    hillaireIntegratedMs: cache.hillaireIntegratedMs === true,
   };
 }
 
@@ -1394,15 +1531,16 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
     skyAtmosphere,
   );
 
-  // Update uniforms every frame. The legacy inscatter lookup is disabled for
-  // the visible sky; its bake serves fog, globe, voxel, splat, and point-cloud
-  // consumers. Multiple scattering needs both a request and a ready real LUT.
-  const multipleScatteringEnabled =
-    skyAtmosphere.multipleScattering === true && lutInfo.msReady === true;
   // The separate sun-relative sky-view lookup also requires an explicit
   // option and a ready texture; otherwise the inline march remains active.
   const useSkyViewLut =
     skyAtmosphere.useScatteringLut === true && lutInfo.skyViewReady === true;
+  // When Hillaire's fast SkyView already integrated 32x32 Psi_ms per step,
+  // suppress the legacy post-hoc 256x128 MS_SCALE=0.06 add so MS isn't doubled.
+  const multipleScatteringEnabled =
+    skyAtmosphere.multipleScattering === true &&
+    lutInfo.msReady === true &&
+    !(useSkyViewLut && lutInfo.hillaireIntegratedMs === true);
   // Optional atmosphere-physics flags map directly to independent WGSL gates.
   const improvedMiePhase = skyAtmosphere.improvedMiePhase === true;
   const dualLightInline = skyAtmosphere.dualLightInline === true;

@@ -4545,8 +4545,8 @@ const G6F_MUTANTS = [
     path: FRUSTUM_LOOP_PATH,
     mutate: (source) =>
       source.replace(
-        `        host._globeDepth.executeUpdateDepth(enc, depthSource);\n        host._resumeScenePass(context);`,
-        `        host._globeDepth.executeUpdateDepth(enc, depthSource);\n        context.resumeDefaultRenderPass?.();`,
+        `          slice.hasPostOceanCommands\n        ) {\n          host._resumeScenePass(context);`,
+        `          slice.hasPostOceanCommands\n        ) {\n          context.resumeDefaultRenderPass?.();`,
       ),
     check: (source) => assertNoClearBetweenOpaqueAndSplats(source),
     because:

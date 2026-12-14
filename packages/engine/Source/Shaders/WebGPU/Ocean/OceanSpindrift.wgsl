@@ -14,6 +14,12 @@ struct SpindriftSimUniforms {
   anchorAndBudget: vec4<f32>,
   // xyz: sunColor, w: fogDensity
   sunAndFog: vec4<f32>,
+  // xyz: local east WC, w: patchLengthM
+  eastAndPatchL: vec4<f32>,
+  // xyz: local north WC, w: uvOffsetX
+  northAndUvOffX: vec4<f32>,
+  // x: uvOffsetY, y: hasLiveCrestField (1 when Displacement+FoamMap bound), z: stormBoost, w: pad
+  uvOffYAndFlags: vec4<f32>,
 };
 
 struct SpindriftParticle {
@@ -33,6 +39,8 @@ struct DrawIndirectArgs {
 @group(0) @binding(0) var<uniform> cfg: SpindriftSimUniforms;
 @group(0) @binding(1) var<storage, read_write> particles: array<SpindriftParticle>;
 @group(0) @binding(2) var<storage, read_write> indirectArgs: DrawIndirectArgs;
+@group(0) @binding(3) var dispTex: texture_2d_array<f32>;
+@group(0) @binding(4) var foamTex: texture_2d_array<f32>;
 
 fn hash13u(idx: u32, seed: u32) -> vec3<f32> {
   var x = idx ^ (seed * 747796405u + 2891336453u);
@@ -68,17 +76,35 @@ fn simulateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (p.posAndAge.w <= 0.0 || p.posAndAge.w > 2.4) {
     if (gid.x < budget && inten > 0.01) {
       let rnd = hash13u(gid.x, u32(cfg.windAndTime.w * 60.0) + 17u);
-      let radial = (rnd.xy - vec2<f32>(0.5)) * 180.0;
+      let radial = (rnd.xy - vec2<f32>(0.5)) * 220.0;
       let upDir = normalize(cfg.upAndIntensity.xyz);
-      let eastApprox = normalize(cross(upDir, vec3<f32>(0.0, 0.0, 1.0) + vec3<f32>(1.0e-4, 0.0, 0.0)));
-      let northApprox = cross(upDir, eastApprox);
+      let eastDir = normalize(cfg.eastAndPatchL.xyz);
+      let northDir = normalize(cfg.northAndUvOffX.xyz);
+      var crestOffset = vec3<f32>(0.0, 0.25 + rnd.z * 0.6, 0.0);
+      var crestBoost = 1.0;
+      if (cfg.uvOffYAndFlags.y > 0.5) {
+        let patchL = max(cfg.eastAndPatchL.w, 1.0);
+        let uv = fract(radial / patchL + vec2<f32>(cfg.northAndUvOffX.w, cfg.uvOffYAndFlags.x));
+        let dims = vec2<i32>(max(textureDimensions(dispTex, 0), vec2<u32>(1u)));
+        let tc = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
+        let dSample = textureLoad(dispTex, tc, 0, 0);
+        let fSample = textureLoad(foamTex, tc, 0, 0);
+        let crestGate = max(fSample.x, max(dSample.w, clamp(dSample.y * 0.45, 0.0, 1.0)));
+        if (crestGate < 0.14 && cfg.uvOffYAndFlags.z < 0.5) {
+          p.posAndAge.w = 0.0;
+          particles[gid.x] = p;
+          return;
+        }
+        crestOffset = vec3<f32>(dSample.x, max(dSample.y, 0.05) + 0.18 + rnd.z * 0.45, dSample.z);
+        crestBoost = 0.75 + 0.75 * clamp(crestGate, 0.0, 1.0);
+      }
       p.posAndAge = vec4<f32>(
-        cfg.anchorAndBudget.xyz + eastApprox * radial.x + northApprox * radial.y + upDir * (0.25 + rnd.z * 0.8),
+        cfg.anchorAndBudget.xyz + eastDir * (radial.x + crestOffset.x) + northDir * (radial.y + crestOffset.z) + upDir * crestOffset.y,
         0.02 + rnd.z * 0.35,
       );
       p.velAndSize = vec4<f32>(
-        cfg.windAndTime.xyz * (0.65 + 0.5 * rnd.x) + upDir * (2.2 + 3.5 * rnd.y),
-        0.12 + 0.22 * rnd.z,
+        cfg.windAndTime.xyz * (0.65 + 0.5 * rnd.x) + upDir * ((2.0 + 3.4 * rnd.y) * crestBoost),
+        (0.11 + 0.22 * rnd.z) * (0.85 + 0.35 * crestBoost),
       );
       particles[gid.x] = p;
       atomicAdd(&indirectArgs.instanceCount, 1u);

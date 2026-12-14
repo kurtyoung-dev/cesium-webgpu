@@ -3,19 +3,26 @@
 
   #oceanPanel {
     position: absolute;
-    top: 8px;
-    left: 8px;
-    width: 300px;
-    padding: 10px 12px;
-    background: rgba(14, 24, 38, 0.9);
+    top: 90px;
+    left: 10px;
+    width: 316px;
+    padding: 12px 14px;
+    color-scheme: dark;
+    accent-color: #38bdf8;
+    background: rgba(12, 20, 32, 0.92);
+    backdrop-filter: blur(8px);
     border: 1px solid rgba(56, 189, 248, 0.3);
     border-radius: 8px;
-    color: #e0f2fe;
+    color: #e2f2fe;
     font-family:
       -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 12px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.65);
     z-index: 1000;
+  }
+  #oceanPanel :where(button, input, select):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
   }
   #oceanPanel h2 {
     margin: 0 0 8px;
@@ -26,56 +33,85 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 5px 0;
+    gap: 8px;
+    margin: 6px 0;
   }
   #oceanPanel .btns {
     display: flex;
-    gap: 4px;
+    gap: 5px;
     flex-wrap: wrap;
     margin-top: 8px;
   }
   #oceanPanel button {
     flex: 1 0 auto;
+    min-block-size: 28px;
     padding: 5px 8px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 5px;
     background: #1e293b;
-    color: #e2e8f0;
+    color: #f1f5f9;
     cursor: pointer;
     font-size: 11px;
+    font-weight: 600;
   }
   #oceanPanel button:hover {
     background: #0284c7;
   }
   #oceanPanel select,
   #oceanPanel input[type="range"] {
-    width: 125px;
+    width: 132px;
+  }
+  #oceanPanel select {
+    background: #1e293b;
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 4px;
+    padding: 2px 4px;
+    font-size: 11px;
   }
   #oceanStatus {
     margin-top: 8px;
-    padding: 6px;
-    border-radius: 4px;
+    padding: 7px 8px;
+    border-radius: 5px;
     background: rgba(255, 255, 255, 0.06);
     font-family: monospace;
     font-size: 11px;
+    line-height: 1.45;
     color: #bae6fd;
   }
 </style>
 <div id="cesiumContainer" class="fullSize"></div>
 <div id="loadingOverlay"><h1>Loading Ocean Tier Coupling...</h1></div>
-<div id="oceanPanel">
-  <h2>Ocean Tier Coupling</h2>
+<aside id="oceanPanel" aria-label="Ocean Tier Coupling Controls">
+  <h2>Ocean Tier &amp; Hydro-Flow Coupling</h2>
   <div class="row">
     <label for="enableCoupling">enableTierCoupling</label>
     <input id="enableCoupling" type="checkbox" checked />
   </div>
   <div class="row">
-    <label for="enableHydro">Hydrography Mask Tile</label>
+    <label for="enableHydro">3D FFT Ocean &amp; 30 m Bathymetry</label>
     <input id="enableHydro" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="enableFlow">Global Hydro-Flow (Doppler &amp; Rips)</label>
+    <input id="enableFlow" type="checkbox" checked />
   </div>
   <div class="row">
     <label for="windSlider">Wind (<span id="windVal">12</span> m/s)</label>
     <input id="windSlider" type="range" min="1" max="28" step="1" value="12" />
+  </div>
+  <div class="row">
+    <label for="windDirSlider"
+      >Wind Dir (<span id="windDirVal">225</span>&deg;)</label
+    >
+    <input
+      id="windDirSlider"
+      type="range"
+      min="0"
+      max="360"
+      step="5"
+      value="225"
+    />
   </div>
   <div class="row">
     <label for="presetSelect">QualityPreset</label>
@@ -87,10 +123,20 @@
       <option value="ultra">ultra</option>
     </select>
   </div>
+  <div class="row">
+    <label for="clipmapPresetSelect">Clipmap VRAM</label>
+    <select id="clipmapPresetSelect">
+      <option value="low">Low (2.5 MiB)</option>
+      <option value="medium" selected>Medium (10.0 MiB)</option>
+      <option value="high">High (30.6 MiB)</option>
+      <option value="ultra">Ultra (40.0 MiB)</option>
+    </select>
+  </div>
   <div class="btns">
     <button id="altOrbitBtn" type="button">Orbit (250 km)</button>
     <button id="altFlightBtn" type="button">Flight (2.2 km)</button>
     <button id="altSeaBtn" type="button">Sea Level (18 m)</button>
+    <button id="altGulfStreamBtn" type="button">Gulf Stream Rips</button>
   </div>
-  <div id="oceanStatus">Initializing...</div>
-</div>
+  <div id="oceanStatus" aria-live="polite">Initializing...</div>
+</aside>

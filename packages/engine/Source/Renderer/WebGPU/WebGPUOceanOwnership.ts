@@ -1,6 +1,9 @@
 /// <reference types="@webgpu/types" />
 /** Device simulations and per-View draw resources of the FFT ocean. @private */
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
+import { releaseOceanFoamLutResources } from "./WebGPUOceanFoamLut.js";
+import { releaseOceanReflectionProbeResources } from "./WebGPUOceanReflectionProbe.js";
+import { releaseOceanToroidalClipmapResources } from "./WebGPUOceanToroidalClipmap.js";
 import {
   createEmptyOceanCache,
   createOceanDrawState,
@@ -223,7 +226,13 @@ function retire(simulation: DeviceOcean): void {
     forgetView(view);
   }
   retireCache(cache);
-  byDevice.get(device)?.delete(simulation);
+  const devSet = byDevice.get(device);
+  devSet?.delete(simulation);
+  if (devSet && devSet.size === 0) {
+    releaseOceanFoamLutResources(device);
+    releaseOceanReflectionProbeResources(device);
+    releaseOceanToroidalClipmapResources(device);
+  }
   const devices = owners.get(owner)!;
   devices.delete(device);
   if (

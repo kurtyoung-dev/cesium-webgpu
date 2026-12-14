@@ -34,6 +34,7 @@ import VertexArrayFacade from "../Renderer/VertexArrayFacade.js";
 import BillboardCollectionFS from "../Shaders/BillboardCollectionFS.js";
 import BillboardCollectionVS from "../Shaders/BillboardCollectionVS.js";
 import Billboard from "./Billboard.js";
+import BillboardLoadState from "./BillboardLoadState.js";
 import BlendingState from "./BlendingState.js";
 import BlendOption from "./BlendOption.js";
 import HeightReference, { isHeightReferenceClamp } from "./HeightReference.js";
@@ -196,6 +197,9 @@ class BillboardCollection {
     this._allHorizontalCenter = true;
     this._allVerticalCenter = true;
     this._allSizedInMeters = true;
+    this._frBoundsAggregatesDirty = true;
+    this._frTextureAtlasGUID = undefined;
+    this._frHasPendingTextureSize = false;
 
     this._baseVolume = new BoundingSphere();
     this._baseVolumeWC = new BoundingSphere();
@@ -206,6 +210,9 @@ class BillboardCollection {
     this._colorCommands = [];
 
     this._allBillboardsReady = false;
+    this._billboardTextureStateDirty = true;
+    // Latched from frameState.skipSettledCollectionScans on every update.
+    this._skipSettledScans = false;
 
     /**
      * Determines if billboards in this collection will be shown.
@@ -548,6 +555,8 @@ class BillboardCollection {
 
     this._billboards.push(billboard);
     this._createVertexArray = true;
+    this._frBoundsAggregatesDirty = true;
+    this._billboardTextureStateDirty = true;
 
     return billboard;
   }
@@ -580,6 +589,8 @@ class BillboardCollection {
       this._billboards[billboard._index] = undefined; // Removed later
       this._billboardsRemoved = true;
       this._createVertexArray = true;
+      this._frBoundsAggregatesDirty = true;
+      this._billboardTextureStateDirty = true;
       billboard._destroy();
       return true;
     }
@@ -612,6 +623,8 @@ class BillboardCollection {
     this._billboardsRemoved = false;
 
     this._createVertexArray = true;
+    this._frBoundsAggregatesDirty = true;
+    this._billboardTextureStateDirty = true;
   }
 
   /**
@@ -623,6 +636,7 @@ class BillboardCollection {
     }
 
     ++this._propertiesChanged[propertyChanged];
+    this._frBoundsAggregatesDirty = true;
   }
 
   /**
@@ -644,13 +658,42 @@ class BillboardCollection {
    * @private
    */
   _consumeDirtyState() {
-    const billboards = this._billboards;
-    const length = billboards.length;
-    for (let i = 0; i < length; ++i) {
-      const billboard = billboards[i];
-      if (defined(billboard)) {
-        billboard._dirty = false;
-        billboard.textureDirty = false;
+    if (!this._skipSettledScans) {
+      const billboards = this._billboards;
+      const length = billboards.length;
+      for (let i = 0; i < length; ++i) {
+        const billboard = billboards[i];
+        if (defined(billboard)) {
+          billboard._dirty = false;
+          billboard.textureDirty = false;
+        }
+      }
+    } else {
+      // Clear only what was marked: nothing on a settled frame, every billboard
+      // after a rebuild, otherwise the billboards queued for update.
+      const dirtyCount = this._billboardsToUpdateIndex;
+      if (!this._createVertexArray && dirtyCount === 0) {
+        return;
+      }
+      if (this._createVertexArray) {
+        const billboards = this._billboards;
+        const length = billboards.length;
+        for (let i = 0; i < length; ++i) {
+          const billboard = billboards[i];
+          if (defined(billboard)) {
+            billboard._dirty = false;
+            billboard._imageTexture.dirty = false;
+          }
+        }
+      } else {
+        const toUpdate = this._billboardsToUpdate;
+        for (let i = 0; i < dirtyCount; ++i) {
+          const billboard = toUpdate[i];
+          if (defined(billboard)) {
+            billboard._dirty = false;
+            billboard._imageTexture.dirty = false;
+          }
+        }
       }
     }
     this._billboardsToUpdateIndex = 0;
@@ -2120,6 +2163,7 @@ function updateMode(billboardCollection, frameState) {
  * @private
  */
 function runSharedSceneLogic(collection, frameState) {
+  collection._skipSettledScans = frameState.skipSettledCollectionScans === true;
   removeBillboards(collection);
 
   if (!collection.show) {
@@ -2128,26 +2172,72 @@ function runSharedSceneLogic(collection, frameState) {
 
   updateMode(collection, frameState);
 
-  // Handle billboard load errors and dirty state (shared for both backends)
-  const billboards = collection._billboards;
-  const length = billboards.length;
-  let allBillboardsReady = true;
-  for (let i = 0; i < length; ++i) {
-    const billboard = billboards[i];
-    if (defined(billboard.loadError)) {
-      console.error(
-        `Error loading image for billboard: ${billboard.loadError}`,
-      );
-      billboard.image = undefined;
+  // Handle billboard load errors and dirty state (shared for both backends).
+  if (!collection._skipSettledScans) {
+    const billboards = collection._billboards;
+    const length = billboards.length;
+    let allBillboardsReady = true;
+    for (let i = 0; i < length; ++i) {
+      const billboard = billboards[i];
+      if (defined(billboard.loadError)) {
+        console.error(
+          `Error loading image for billboard: ${billboard.loadError}`,
+        );
+        billboard.image = undefined;
+      }
+      if (billboard.textureDirty) {
+        collection._updateBillboard(billboard, IMAGE_INDEX_INDEX);
+      }
+      if (billboard.show) {
+        allBillboardsReady = allBillboardsReady && billboard.ready;
+      }
     }
-    if (billboard.textureDirty) {
-      collection._updateBillboard(billboard, IMAGE_INDEX_INDEX);
+    collection._allBillboardsReady = allBillboardsReady;
+  } else if (
+    // With scene.skipSettledCollectionScans, skip the O(N) per-billboard scan
+    // on settled frames where every billboard is already ready and no
+    // BillboardTexture raised the state flag since the previous scan.
+    !collection._allBillboardsReady ||
+    collection._billboardTextureStateDirty ||
+    collection._createVertexArray ||
+    collection._billboardsToUpdateIndex > 0
+  ) {
+    const billboards = collection._billboards;
+    const length = billboards.length;
+    let allBillboardsReady = true;
+    for (let i = 0; i < length; ++i) {
+      const billboard = billboards[i];
+      const imgTex = billboard._imageTexture;
+      if (defined(imgTex)) {
+        const loadError = imgTex._loadError;
+        if (defined(loadError)) {
+          console.error(`Error loading image for billboard: ${loadError}`);
+          billboard.image = undefined;
+        }
+        if (imgTex.dirty) {
+          collection._updateBillboard(billboard, IMAGE_INDEX_INDEX);
+        }
+        if (billboard._show && allBillboardsReady) {
+          allBillboardsReady = imgTex._loadState === BillboardLoadState.LOADED;
+        }
+      } else {
+        if (defined(billboard.loadError)) {
+          console.error(
+            `Error loading image for billboard: ${billboard.loadError}`,
+          );
+          billboard.image = undefined;
+        }
+        if (billboard.textureDirty) {
+          collection._updateBillboard(billboard, IMAGE_INDEX_INDEX);
+        }
+        if (billboard.show && allBillboardsReady) {
+          allBillboardsReady = billboard.ready;
+        }
+      }
     }
-    if (billboard.show) {
-      allBillboardsReady = allBillboardsReady && billboard.ready;
-    }
+    collection._allBillboardsReady = allBillboardsReady;
+    collection._billboardTextureStateDirty = false;
   }
-  collection._allBillboardsReady = allBillboardsReady;
 
   // Schedule texture atlas update (needed by both backends for image loading)
   const textureAtlas = collection._textureAtlas;
@@ -2162,23 +2252,10 @@ function runSharedSceneLogic(collection, frameState) {
 }
 
 /**
- * Compute `collection._boundingVolume` for the WebGPU feature-renderer path.
- *
- * The WebGL render path computes the bounding volume AFTER its vertex build,
- * and the per-billboard vertex writers ALSO accumulate the `_max*`/`_all*`
- * aggregates (`_maxSize`, `_maxScale`, `_maxPixelOffset`, `_maxEyeOffset`,
- * `_allSizedInMeters`, `_allHorizontalCenter`, `_allVerticalCenter`) that
- * `updateBoundingVolume` reads to expand the sphere by the billboards'
- * screen-space extent. The WebGPU feature renderer replaces that vertex path,
- * so those aggregates were never produced — leaving a radius-0 sphere that the
- * frustum/horizon cull rejected, so billboards/labels never rendered. This
- * reproduces the same aggregates (one extra billboard pass on WebGPU only; the
- * WebGL path is untouched) and runs the identical transform + clone +
- * `updateBoundingVolume` the WebGL block uses. `_baseVolume`/`_baseVolume2D`
- * are produced by `updateMode` (shared, before the feature-renderer branch).
+ * Re-derives the bounds aggregates from every live billboard.
  * @private
  */
-function computeBoundingVolumeForFeatureRenderer(collection, frameState) {
+function recomputeFeatureRendererBoundsAggregates(collection) {
   // Reset to ctor defaults, then re-derive from the live billboards so removal
   // and per-frame property changes are reflected (the WebGL aggregates are
   // monotonic, but a fresh recompute is strictly more correct for the cull).
@@ -2237,6 +2314,141 @@ function computeBoundingVolumeForFeatureRenderer(collection, frameState) {
       Math.abs(eyeOffset.y),
       Math.abs(eyeOffsetZ),
     );
+  }
+}
+
+/**
+ * Compute `collection._boundingVolume` for the WebGPU feature-renderer path.
+ *
+ * The WebGL render path computes the bounding volume AFTER its vertex build,
+ * and the per-billboard vertex writers ALSO accumulate the `_max*`/`_all*`
+ * aggregates (`_maxSize`, `_maxScale`, `_maxPixelOffset`, `_maxEyeOffset`,
+ * `_allSizedInMeters`, `_allHorizontalCenter`, `_allVerticalCenter`) that
+ * `updateBoundingVolume` reads to expand the sphere by the billboards'
+ * screen-space extent. The WebGPU feature renderer replaces that vertex path,
+ * so those aggregates were never produced — leaving a radius-0 sphere that the
+ * frustum/horizon cull rejected, so billboards/labels never rendered. This
+ * reproduces the same aggregates (one extra billboard pass on WebGPU only; the
+ * WebGL path is untouched) and runs the identical transform + clone +
+ * `updateBoundingVolume` the WebGL block uses. `_baseVolume`/`_baseVolume2D`
+ * are produced by `updateMode` (shared, before the feature-renderer branch).
+ * @private
+ */
+function computeBoundingVolumeForFeatureRenderer(collection, frameState) {
+  const atlasGuid = collection._skipSettledScans
+    ? collection._textureAtlas?.guid
+    : undefined;
+  if (!collection._skipSettledScans) {
+    recomputeFeatureRendererBoundsAggregates(collection);
+  } else if (
+    collection._frBoundsAggregatesDirty ||
+    collection._createVertexArray ||
+    collection._billboardsToUpdateIndex > 0 ||
+    collection._frHasPendingTextureSize ||
+    collection._frTextureAtlasGUID !== atlasGuid
+  ) {
+    // With scene.skipSettledCollectionScans, re-derive aggregates only when the
+    // collection mutated, its atlas changed, or a billboard texture was still
+    // loading on the previous scan.
+    let maxSize = 0.0;
+    let maxScale = 1.0;
+    let maxPixelOffset = 0.0;
+    let maxEyeOffset = 0.0;
+    let allHorizontalCenter = true;
+    let allVerticalCenter = true;
+    let allSizedInMeters = true;
+    let hasPendingTextureSize = false;
+
+    const billboards = collection._billboards;
+    const length = billboards.length;
+    for (let i = 0; i < length; ++i) {
+      const billboard = billboards[i];
+      if (!defined(billboard)) {
+        continue;
+      }
+      const scale = billboard._scale;
+      if (scale > maxScale) {
+        maxScale = scale;
+      }
+
+      const pixelOffset = billboard._pixelOffset;
+      const translate = billboard._translate;
+      const poX = Math.abs(pixelOffset.x + translate.x);
+      const poY = Math.abs(-pixelOffset.y + translate.y);
+      if (poX > maxPixelOffset) {
+        maxPixelOffset = poX;
+      }
+      if (poY > maxPixelOffset) {
+        maxPixelOffset = poY;
+      }
+
+      if (
+        allHorizontalCenter &&
+        billboard._horizontalOrigin !== HorizontalOrigin.CENTER
+      ) {
+        allHorizontalCenter = false;
+      }
+      if (allVerticalCenter) {
+        let verticalOrigin = billboard._verticalOrigin;
+        if (verticalOrigin === VerticalOrigin.BASELINE) {
+          verticalOrigin = VerticalOrigin.BOTTOM;
+        }
+        if (verticalOrigin !== VerticalOrigin.CENTER) {
+          allVerticalCenter = false;
+        }
+      }
+
+      const imgTex = billboard._imageTexture;
+      const rawW = billboard._width ?? imgTex?._width;
+      const rawH = billboard._height ?? imgTex?._height;
+      if (
+        !defined(billboard._width) &&
+        defined(imgTex) &&
+        imgTex._loadState === BillboardLoadState.LOADING
+      ) {
+        hasPendingTextureSize = true;
+      }
+      const wRounded = rawW !== undefined ? Math.round(rawW) : 0;
+      const hVal = rawH ?? 0;
+      if (wRounded > maxSize) {
+        maxSize = wRounded;
+      }
+      if (hVal > maxSize) {
+        maxSize = hVal;
+      }
+      if (allSizedInMeters && billboard._sizeInMeters !== true) {
+        allSizedInMeters = false;
+      }
+
+      const eyeOffset = billboard._eyeOffset;
+      let eyeOffsetZ = eyeOffset.z;
+      if (billboard._heightReference !== HeightReference.NONE) {
+        eyeOffsetZ *= 1.005;
+      }
+      const eoX = Math.abs(eyeOffset.x);
+      const eoY = Math.abs(eyeOffset.y);
+      const eoZ = Math.abs(eyeOffsetZ);
+      if (eoX > maxEyeOffset) {
+        maxEyeOffset = eoX;
+      }
+      if (eoY > maxEyeOffset) {
+        maxEyeOffset = eoY;
+      }
+      if (eoZ > maxEyeOffset) {
+        maxEyeOffset = eoZ;
+      }
+    }
+
+    collection._maxSize = maxSize;
+    collection._maxScale = maxScale;
+    collection._maxPixelOffset = maxPixelOffset;
+    collection._maxEyeOffset = maxEyeOffset;
+    collection._allHorizontalCenter = allHorizontalCenter;
+    collection._allVerticalCenter = allVerticalCenter;
+    collection._allSizedInMeters = allSizedInMeters;
+    collection._frBoundsAggregatesDirty = false;
+    collection._frTextureAtlasGUID = atlasGuid;
+    collection._frHasPendingTextureSize = hasPendingTextureSize;
   }
 
   // Same transform + clone + expand as the WebGL block (lines below in the

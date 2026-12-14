@@ -252,7 +252,9 @@ const checks = {
       assert.match(label, /\(42\.0 km\)$/);
     }
     for (const label of text("seaLevel")) {
-      assert.match(label, /\(14 m\)$/);
+      // The page's sea-level camera is at 28 m; it was 14 m before the
+      // showcase retune. The label is computed from `LOCATIONS.seaLevel`.
+      assert.match(label, /\(28 m\)$/);
     }
     for (const label of text("shallowUnderwater")) {
       assert.match(label, /\(-18 m\)$/);

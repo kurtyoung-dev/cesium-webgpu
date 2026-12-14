@@ -33,6 +33,7 @@ export type RasterizeWaterMaskTileParams = Record<
   defaultOpticalClass?: number;
   defaultDepthMeters?: number;
   sdfRadiusTexels?: number;
+  wetSideCoastEdt?: boolean;
   baseMask?: ByteArr;
   baseRgbaHydro?: ByteArr;
   polygons?: readonly RasterizePolygonInput[];
@@ -153,13 +154,17 @@ export function rasterizeWaterMaskTile(
     }
   }
 
-  if ((!hasRgba && !hasMask) || polys.length > 0) {
-    const rad = clamp(p.sdfRadiusTexels ?? 2, 0, 6) | 0;
+  const wetEdt = p.wetSideCoastEdt === true && (hasRgba || hasMask);
+  if ((!hasRgba && !hasMask) || polys.length > 0 || wetEdt) {
+    const rad = clamp(p.sdfRadiusTexels ?? 2, 0, wetEdt ? 14 : 6) | 0;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const idx = y * w + x;
         const v = cov[idx];
-        if (rad > 0 && w > 1 && h > 1 && (v === 0 || v === 1)) {
+        const tc = hydro[idx * 4 + 1] & 15;
+        const runWet = wetEdt && v >= 0.5 && tc <= 1;
+        const runFull = !wetEdt && (v === 0 || v === 1);
+        if (rad > 0 && w > 1 && h > 1 && (runWet || runFull)) {
           let best = (rad + 1) ** 2;
           for (
             let ny = Math.max(0, y - rad);
@@ -177,10 +182,17 @@ export function rasterizeWaterMaskTile(
             }
           }
           const d = Math.sqrt(best);
-          hydro[idx * 4] = u8(
-            (d > rad ? v : 0.5 + (v >= 0.5 ? 0.5 : -0.5) * ((d - 0.5) / rad)) *
-              255,
-          );
+          const outV = runWet
+            ? d > rad
+              ? v
+              : Math.min(
+                  v,
+                  clamp(0.51 + 0.49 * clamp((d - 0.5) / rad, 0, 1), 0.51, 1),
+                )
+            : d > rad
+              ? v
+              : 0.5 + (v >= 0.5 ? 0.5 : -0.5) * ((d - 0.5) / rad);
+          hydro[idx * 4] = u8(outV * 255);
         } else {
           hydro[idx * 4] = u8(v * 255);
         }

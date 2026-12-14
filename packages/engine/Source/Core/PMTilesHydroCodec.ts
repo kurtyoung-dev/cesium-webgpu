@@ -21,6 +21,8 @@ export const PMTilesTileType = Object.freeze({
   WEBP: 4,
   AVIF: 5,
   HYDRO_PACKED: 100,
+  FLOW_CURRENTS: 101,
+  TIDE_HARMONICS_TCG1: 102,
 } as const);
 export const DEFAULT_HYDRO_PMTILES_CREDIT_HTML =
   "HydroSHEDS HydroLAKES / HydroRIVERS (CC-BY 4.0); GEBCO Bathymetry (CC0)";

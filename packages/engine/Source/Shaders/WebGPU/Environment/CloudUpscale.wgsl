@@ -91,43 +91,28 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let sceneColor = textureSampleLevel(sceneColorTex, linearSampler, uv, 0.0);
   let centerDepth = loadUpscaleSceneDepth(uv);
 
-  // Locate this full-res pixel within the half-res grid. The four nearest
-  // half-res texel centres form the bilinear footprint; `f` is the bilinear
-  // fraction.
+  // Locate this full-res pixel within the half-res grid. Center a 3×3 tent
+  // joint-bilateral footprint on the nearest half-res texel so smooth cloud
+  // interiors filter without 2×2 clumping while depth discontinuities remain crisp.
   let halfCoord = uv * u.halfResolution - vec2<f32>(0.5);
-  let baseTexel = floor(halfCoord);
-  let f = halfCoord - baseTexel;
-
-  // Bilinear spatial weights for the 2×2 footprint: top-left, top-right,
-  // bottom-left, bottom-right.
-  let wTL = (1.0 - f.x) * (1.0 - f.y);
-  let wTR = f.x * (1.0 - f.y);
-  let wBL = (1.0 - f.x) * f.y;
-  let wBR = f.x * f.y;
+  let centerTexel = round(halfCoord);
+  let subOffset = halfCoord - centerTexel;
 
   var cloudAccum = vec4<f32>(0.0);
   var weightAccum = 0.0;
 
-  // Unrolled 2×2 joint-bilateral. Each tap reads the premultiplied half-res
-  // cloud, reads the scene depth at that tap's own full-res location so the depth
-  // term compares like for like, and is weighted by spatial × depth similarity.
-  let offsets = array<vec2<f32>, 4>(
-    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0),
-    vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0)
-  );
-  let spatial = array<f32, 4>(wTL, wTR, wBL, wBR);
-
-  for (var i: i32 = 0; i < 4; i = i + 1) {
-    let texel = baseTexel + offsets[i];
-    // Half-res texel centre to UV, used for both the cloud read and the matching
-    // scene-depth read, so the bilateral compares the depth the tap was marched
-    // against.
-    let tapUV = (texel + vec2<f32>(0.5)) * u.invHalfResolution;
-    let cloudTap = textureSampleLevel(cloudHalfTex, linearSampler, tapUV, 0.0);
-    let tapDepth = loadUpscaleSceneDepth(tapUV);
-    let w = spatial[i] * depthWeight(centerDepth, tapDepth);
-    cloudAccum = cloudAccum + cloudTap * w;
-    weightAccum = weightAccum + w;
+  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+    let wy = max(1.5 - abs(f32(dy) - subOffset.y), 0.0);
+    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+      let wx = max(1.5 - abs(f32(dx) - subOffset.x), 0.0);
+      let texel = centerTexel + vec2<f32>(f32(dx), f32(dy));
+      let tapUV = clamp((texel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
+      let cloudTap = textureSampleLevel(cloudHalfTex, linearSampler, tapUV, 0.0);
+      let tapDepth = loadUpscaleSceneDepth(tapUV);
+      let w = wx * wy * depthWeight(centerDepth, tapDepth);
+      cloudAccum = cloudAccum + cloudTap * w;
+      weightAccum = weightAccum + w;
+    }
   }
 
   // Normalize. When every tap is rejected — a thin sliver with no
@@ -138,7 +123,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   if (weightAccum > 1e-4) {
     cloud = cloudAccum / weightAccum;
   } else {
-    let nearestUV = (baseTexel + vec2<f32>(0.5)) * u.invHalfResolution;
+    let nearestUV = clamp((centerTexel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
     cloud = textureSampleLevel(cloudHalfTex, linearSampler, nearestUV, 0.0);
   }
 

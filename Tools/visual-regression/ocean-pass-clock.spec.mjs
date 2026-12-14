@@ -794,8 +794,8 @@ function liftEngineFrame(rendererText = null, chainText = null) {
   );
   const bake = liftFrom(
     renderer,
-    "const bake = cache.paramsDirty || p._paramsDirty === true;",
-    "p._paramsDirty === true;",
+    "const wantsBake = cache.paramsDirty || p._paramsDirty === true;",
+    "nowBakeMs - (cache._lastH0BakeWallMs ?? -1e9) >= 120.0;\n  }",
   );
   const kernel = liftFrom(
     renderer,
@@ -806,7 +806,7 @@ function liftEngineFrame(rendererText = null, chainText = null) {
   const clear = liftFrom(
     renderer,
     "if (bake) {\n      cache.paramsDirty = false;",
-    "p._paramsDirty = false;\n    }",
+    "cache._lastH0BakeWallMs = nowBakeMs;\n      }\n    }",
   );
   const stamp = liftFrom(
     renderer,

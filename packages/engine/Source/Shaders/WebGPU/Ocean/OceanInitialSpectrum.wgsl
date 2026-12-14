@@ -80,10 +80,10 @@ fn cascadeBandWindow(kLen: f32, layer: i32, cascadeCount: i32) -> f32 {
   let l2 = cascadeLengthAt(2);
   let dk1 = 2.0 * PI / l1;
   let dk2 = 2.0 * PI / l2;
-  let kLo01 = 6.0 * dk1;
-  let kHi01 = max(64.0 * dk0, kLo01 * 1.25);
-  let kLo12 = 6.0 * dk2;
-  let kHi12 = max(64.0 * dk1, kLo12 * 1.25);
+  let kLo01 = 2.0 * dk1;
+  let kHi01 = max(4.5 * dk1, kLo01 * 1.35);
+  let kLo12 = 2.0 * dk2;
+  let kHi12 = max(4.5 * dk2, kLo12 * 1.35);
   let t01 = smoothBandStep(kLen, kLo01, kHi01);
   let t12 = smoothBandStep(kLen, kLo12, kHi12);
   if (layer == 0) {

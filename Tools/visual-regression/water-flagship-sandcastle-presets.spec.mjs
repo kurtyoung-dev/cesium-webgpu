@@ -419,7 +419,7 @@ const checks = {
     demo.window.selectPreset("low");
     assert.equal(demo.ocean.enabled, false);
     assert.equal(demo.ocean.ifftKernel, "stockham");
-    assert.deepEqual([...demo.ocean.cascadeLengths], [250, 42, 7]);
+    assert.deepEqual([...demo.ocean.cascadeLengths], [379, 67, 11]);
     assert.equal(demo.ocean.wholeEarthCdlod, false);
     assert.equal(demo.ocean.multiRateCascades, true);
 
@@ -427,14 +427,14 @@ const checks = {
     assert.equal(demo.ocean.enabled, true);
     assert.equal(demo.ocean.ifftKernel, "stockham");
     assert.equal(demo.ocean.spectrumModel, "jonswap");
-    assert.deepEqual([...demo.ocean.cascadeLengths], [250, 42, 7]);
-    assert.equal(demo.ocean.wholeEarthCdlod, false);
+    assert.deepEqual([...demo.ocean.cascadeLengths], [379, 67, 11]);
+    assert.equal(demo.ocean.wholeEarthCdlod, true);
     assert.equal(demo.ocean.multiRateCascades, true);
 
     demo.window.selectPreset("high");
     assert.equal(demo.ocean.enabled, true);
     assert.equal(demo.ocean.ifftKernel, "stockham");
-    assert.deepEqual([...demo.ocean.cascadeLengths], [250, 42, 7]);
+    assert.deepEqual([...demo.ocean.cascadeLengths], [379, 67, 11]);
     assert.equal(demo.ocean.wholeEarthCdlod, true);
     assert.equal(demo.ocean.multiRateCascades, true);
     assert.equal(demo.ocean.celestialReflection, true);
@@ -497,7 +497,9 @@ const checks = {
 
   async dryDeckHullObbAndReset(source = MAIN_JS) {
     const demo = await loadFlagshipDemo(source);
-    demo.window.selectPreset("medium");
+    // The Medium tier opens with the whole-earth CDLOD ocean on, so the off
+    // baseline the scenario flips (and the reset restores) is the Low tier's.
+    demo.window.selectPreset("low");
     assert.equal(demo.ocean.wholeEarthCdlod, false);
 
     demo.window.selectFeatureScenario("dryDeckHullObb");
@@ -530,7 +532,7 @@ const checks = {
     assert.equal(
       demo.ocean.wholeEarthCdlod,
       false,
-      "reset must restore Medium preset wholeEarthCdlod === false",
+      "reset must restore Low preset wholeEarthCdlod === false",
     );
   },
 
@@ -540,7 +542,7 @@ const checks = {
     });
     assert.equal(
       idleDemo.dom.get("hydroTelemetryReadout").textContent,
-      "5 rings x 1024 px (idle / awaiting PMTiles)",
+      "5 rings x 512 px (idle / awaiting PMTiles)",
     );
 
     const liveClipmap = new ToroidalHydroClipmap({

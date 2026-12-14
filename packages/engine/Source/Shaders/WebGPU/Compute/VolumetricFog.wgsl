@@ -238,7 +238,8 @@ struct VolumetricFogParams {
   // temporal:
   //   x = enableJitter (0/1)
   //   y = frameIndex (monotonic frame counter, used as the blue-noise seed)
-  //   z = reserved
+  //   z = lean resolve (0/1): when set, integrate skips slices of negligible
+  //       optical depth. Clear by default.
   //   w = reserved
   temporal: vec4<f32>,
 
@@ -603,7 +604,11 @@ fn sampleSunShadow(worldPos: vec3<f32>) -> f32 {
 // grid resolution (~160 × 90 × 128 froxels for medium quality) the
 // per-froxel cloud shape is much coarser than the screen-pixel cloud
 // render anyway, and reusing the local hash keeps the WGSL slim.
-fn sampleCloudShadow(worldPos: vec3<f32>, offsetFromCamera: vec3<f32>) -> f32 {
+fn sampleCloudShadow(
+  worldPos: vec3<f32>,
+  offsetFromCamera: vec3<f32>,
+  froxelBaseAltitude: f32,
+) -> f32 {
   // HI-FI path. When the opt-in `cloudShadowHiFi` sub-flag is on, REPLACE the
   // cheap local-fbm approximation below with a sample of the procedural cloud
   // renderer's beer SHADOW MAP (the ACTUAL rendered cloud optical depth from
@@ -611,6 +616,11 @@ fn sampleCloudShadow(worldPos: vec3<f32>, offsetFromCamera: vec3<f32>) -> f32 {
   // The legacy local-fbm path runs verbatim when the flag is off (parity
   // default).
   if (u.cloudShadowHiFi.x >= 0.5) {
+    let godRaysMode = u.cloudShadowHiFi.w > 0.5;
+    if (godRaysMode && froxelBaseAltitude > u.cloudShadow.z + 250.0) {
+      // Air above cloudLayerTop is never shadowed by clouds below it.
+      return 1.0;
+    }
     // `cloudShadowSunViewVP` is `worldToSunClip * translate(camera)`,
     // emitted by the shared frame owner in CPU f64, so the operand is the
     // froxel's camera-relative offset rather than its full-ECEF position.
@@ -624,7 +634,9 @@ fn sampleCloudShadow(worldPos: vec3<f32>, offsetFromCamera: vec3<f32>) -> f32 {
       cloudShadowMapTex, cloudShadowMapSampler, uv, 0.0).r;
     let absorption = u.cloudShadowHiFi.y;
     let strength = u.cloudShadowHiFi.z;
-    let transmittance = max(exp(-opticalDepth * absorption), 0.35);
+    let minTrans = select(0.35, 0.02, godRaysMode);
+    let contrastScale = select(1.0, 2.25, godRaysMode);
+    let transmittance = max(exp(-opticalDepth * absorption * contrastScale), minTrans);
     return mix(1.0, transmittance, clamp(strength, 0.0, 1.0));
   }
 
@@ -861,6 +873,19 @@ fn densityInjection(@builtin(global_invocation_id) gid: vec3<u32>) {
   // bit-exact — the OFF path's density field is byte-identical to pre-fix.
   let baseAltitude = max(0.0, altitude - u.altitudeCurvature.z);
   var density = baseDensity * exp(-baseAltitude * falloff);
+  // Opt-in crepuscular cloud god rays: confine haze strictly below cloudLayerBottom
+  // (+ soft transition band) and taper gently toward maxDistance so the ocean
+  // stays crisp and clear with zero hard horizon smog shelf.
+  if (u.cloudShadowHiFi.w > 0.5) {
+    let ceilingStart = max(u.cloudShadow.y - 100.0, 200.0);
+    let ceilingEnd = max(u.cloudShadow.y + 620.0, ceilingStart + 350.0);
+    let subCloudMask = 1.0 - smoothstep(ceilingStart, ceilingEnd, baseAltitude);
+    let farFade = 1.0 - smoothstep(u.scattering.y * 0.65, u.scattering.y * 0.98, d);
+    density = density * subCloudMask * farFade;
+    if (u.cloudDensityShape.w > 0.01) {
+      density = density + u.cloudDensityShape.w * subCloudMask * 0.000008 * exp(-d / 2200.0);
+    }
+  }
 
   // Phase 5d — varying atmosphere density. Modulate the height-fog
   // density by `(1 + strength × fbm3d(worldPos / scale))`. The noise
@@ -974,7 +999,19 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
   // feature is off, when the froxel is above the cloud layer, or when
   // the sun is at a grazing angle that misses the cloud layer in
   // front of us. See `sampleCloudShadow` for the approximation.
-  let cloudShadowFactor = sampleCloudShadow(worldPos, froxelOffset);
+  let froxDist = length(froxelOffset);
+  let froxCosG = select(
+    dot(froxelOffset, u.cameraAltitudeRTE.xyz) / max(froxDist, 1e-6),
+    0.0,
+    froxDist < 1e-6,
+  );
+  let froxAltRaw = max(
+    0.0,
+    u.cameraAltitudeRTE.w + froxDist * froxCosG +
+      froxDist * froxDist * (1.0 - froxCosG * froxCosG) * u.altitudeCurvature.x,
+  );
+  let froxBaseAlt = max(0.0, froxAltRaw - u.altitudeCurvature.z);
+  let cloudShadowFactor = sampleCloudShadow(worldPos, froxelOffset, froxBaseAlt);
   let effectiveSunShadow = sunShadowFactor * cloudShadowFactor;
 
   // Decide once whether the multi-octave path runs.
@@ -1013,7 +1050,18 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (useMS) {
     sunMSGain = multiScatterFog(cosThetaSun, g, msOpticalDepth, msOctaves);
   }
-  let sunScatter = sunIntensity * phaseSun * effectiveSunShadow * sunMSGain;
+  // Opt-in crepuscular god-ray mode carves smooth ethereal diagonal shafts strictly
+  // through lit cloud gaps with dual-lobe aerosol phase while lowering extinction
+  // inside shadowed umbra so the ocean and its real cloud shadows stay crystal clear.
+  let godRaysActive = u.cloudShadowHiFi.w > 0.5;
+  let shaftContrast = select(effectiveSunShadow, smoothstep(0.22, 0.72, effectiveSunShadow), godRaysActive);
+  let grDualPhase = phaseSun * 0.48 + henyeyGreenstein(cosThetaSun, 0.52) * 0.52;
+  let effectivePhaseSun = select(
+    phaseSun,
+    min(grDualPhase * 18.0, 7.2),
+    godRaysActive,
+  );
+  let sunScatter = sunIntensity * effectivePhaseSun * shaftContrast * sunMSGain;
 
   // Moon contribution. The .w slot is already (phase × intensity), so
   // a new moon (phase=0) zeroes the moon term naturally — no extra
@@ -1104,14 +1152,16 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
     //    blow out.
     let ambientScale = u.iblAmbient.z;
     let iblAmbientColor = (skyTint + shAmbient) * ambientScale;
+    let sunTint = select(vec3<f32>(1.0), clamp(skyTint / max(sunIntensity, 1e-4) * 1.45, vec3<f32>(0.35), vec3<f32>(1.35)), godRaysActive);
     sourceRadiance =
-      albedo * (sunScatter + moonScatter) + albedo * iblAmbientColor;
+      albedo * (sunScatter * sunTint + moonScatter) + albedo * iblAmbientColor;
   }
 
+  let outDensity = select(density, density * mix(0.012, 1.0, shaftContrast), godRaysActive);
   textureStore(
     scatteringOut,
     vec3<i32>(gid),
-    vec4<f32>(sourceRadiance, density),
+    vec4<f32>(sourceRadiance, outDensity),
   );
 }
 
@@ -1183,16 +1233,20 @@ fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     // `sourceRadiance · density · Δz` term that blew past the 1.0 display
     // clamp across a <1.2× density window (the whiteout cliff).
     let tau = max(density * sliceThickness, 0.0);
-    let sliceTransmittance = exp(-tau);
-    let inscatter = sourceRadiance * (1.0 - sliceTransmittance);
+    // `temporal.z` is the lean-resolve lane. Clear, every slice is
+    // integrated; set, a slice of negligible optical depth is skipped.
+    if (u.temporal.z < 0.5 || tau > 1.0e-5) {
+      let sliceTransmittance = exp(-tau);
+      let inscatter = sourceRadiance * (1.0 - sliceTransmittance);
 
-    // Front-to-back: weight each slice's in-scatter by the transmittance
-    // accumulated from the camera up to this slice, then attenuate the
-    // running transmittance by this slice. `transmittance` is the SAME
-    // energy-conserving product the composite multiplies the scene color
-    // by, so opacity and in-scatter color stay consistent.
-    accumScattered = accumScattered + transmittance * inscatter;
-    transmittance = transmittance * sliceTransmittance;
+      // Front-to-back: weight each slice's in-scatter by the transmittance
+      // accumulated from the camera up to this slice, then attenuate the
+      // running transmittance by this slice. `transmittance` is the SAME
+      // energy-conserving product the composite multiplies the scene color
+      // by, so opacity and in-scatter color stay consistent.
+      accumScattered = accumScattered + transmittance * inscatter;
+      transmittance = transmittance * sliceTransmittance;
+    }
 
     textureStore(
       integratedOut,
@@ -1233,7 +1287,9 @@ struct TemporalUniforms {
   // w = firstFrame flag (1.0 → emit current only, identity history seed).
   depthParams: vec4<f32>,
   // xyz = (cameraWC - prevCameraWC) in f64 on CPU, converted to f32 for RTE
-  // temporal reprojection without planet-scale f32 cancellation; w = pad.
+  // temporal reprojection without planet-scale f32 cancellation; w = lean
+  // resolve (0/1): when set, the history clamp box uses six neighbours
+  // instead of twenty-six.
   cameraDeltaAndPad: vec4<f32>,
 };
 
@@ -1313,20 +1369,40 @@ fn temporalResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   // box so it cannot smear last frame's fog across the new frame.
   var nMin = current;
   var nMax = current;
-  for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
-    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-      for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-        if (dx == 0 && dy == 0 && dz == 0) { continue; }
-        let nc = coordF + vec3<f32>(f32(dx), f32(dy), f32(dz));
-        // Skip out-of-grid neighbors (clamp-to-edge would just duplicate the
-        // edge froxel — harmless, but explicit skip keeps the AABB tight).
-        if (nc.x < 0.0 || nc.y < 0.0 || nc.z < 0.0 ||
-            nc.x >= res.x || nc.y >= res.y || nc.z >= res.z) {
-          continue;
+  if (t.cameraDeltaAndPad.w > 0.5) {
+    // Lean resolve: the box spans only the six face neighbours, a quarter
+    // of the fetches, at the price of a looser clamp along the diagonals.
+    const CROSS_OFFSETS: array<vec3<f32>, 6> = array<vec3<f32>, 6>(
+      vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0),
+      vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
+      vec3<f32>(0.0, 0.0, -1.0), vec3<f32>(0.0, 0.0, 1.0),
+    );
+    for (var ni: i32 = 0; ni < 6; ni = ni + 1) {
+      let nc = coordF + CROSS_OFFSETS[ni];
+      if (nc.x < 0.0 || nc.y < 0.0 || nc.z < 0.0 ||
+          nc.x >= res.x || nc.y >= res.y || nc.z >= res.z) {
+        continue;
+      }
+      let sN = tSampleCurrent(nc, res);
+      nMin = min(nMin, sN);
+      nMax = max(nMax, sN);
+    }
+  } else {
+    for (var dz: i32 = -1; dz <= 1; dz = dz + 1) {
+      for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+          if (dx == 0 && dy == 0 && dz == 0) { continue; }
+          let nc = coordF + vec3<f32>(f32(dx), f32(dy), f32(dz));
+          // Skip out-of-grid neighbors (clamp-to-edge would just duplicate the
+          // edge froxel — harmless, but explicit skip keeps the AABB tight).
+          if (nc.x < 0.0 || nc.y < 0.0 || nc.z < 0.0 ||
+              nc.x >= res.x || nc.y >= res.y || nc.z >= res.z) {
+            continue;
+          }
+          let sN = tSampleCurrent(nc, res);
+          nMin = min(nMin, sN);
+          nMax = max(nMax, sN);
         }
-        let sN = tSampleCurrent(nc, res);
-        nMin = min(nMin, sN);
-        nMax = max(nMax, sN);
       }
     }
   }

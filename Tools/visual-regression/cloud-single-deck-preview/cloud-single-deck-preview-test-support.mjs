@@ -13,6 +13,8 @@ export const VIEW =
 const DEFINES = "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts";
 const INCLUDE_CHUNKS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUWgslIncludeChunks.ts";
+const OCEAN_CHUNKS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUWgslOceanChunks.ts";
 const PREPROCESSOR =
   "packages/engine/Source/Renderer/WebGPU/WebGPUShaderPreprocessor.ts";
 const CLOUD =
@@ -169,7 +171,13 @@ export async function loadSubject(options = {}) {
   const includeChunks = executeTs(
     reader.read(INCLUDE_CHUNKS),
     INCLUDE_CHUNKS,
-    rejectImport,
+    (name) => {
+      // The registry's import-free ocean companion is the only import it takes.
+      if (name === "./WebGPUWgslOceanChunks.js") {
+        return executeTs(reader.read(OCEAN_CHUNKS), OCEAN_CHUNKS, rejectImport);
+      }
+      return rejectImport(name);
+    },
   );
   const preprocessor = executeTs(
     reader.read(PREPROCESSOR),

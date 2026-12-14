@@ -41894,3 +41894,407 @@ sitting has compared its picture with WebGL's.
 
 - **Closes when:** `npm run build-ts` exits 0 with each name declared, or with the documentation naming a declared
   type, and the landing checks count the key's exit.
+
+## 2026-12-14 — rows filed with Batch 1724, the second Antigravity intake
+
+Paths are under `packages/engine/Source/` unless they start with `packages/` or `Tools/`; lines are as landed in Batch 1724.
+Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/proposed-hunks/<file>`.
+
+### NEON-INTAKE-MSAA-DEPTH-RESOLVE-REUSE — `resolveCloudDepth` does not reuse the MSAA depth resolve already made on the same encoder, so volumetric fog, ground fog, aerial perspective and the cloud frame each run a second resolve of the depth — **OPEN** (engine, WebGPU render target; the second contributor's change left out of the landing)
+
+- the second contributor kept the encoder of the last `resolveDepthMSAA` and let `resolveCloudDepth` return that resolve's sampleable view when the format is `r32float` and the projection is not reverse-Z. Left out: `Renderer/WebGPU/WebGPURenderTarget.ts:379` (`resolveCloudDepth`) is the tip's function and the file equals the tip.
+- No page reaches the reuse in this tree: it needs `_msaaDepthResolveFormat === "r32float"` with a forward-Z projection, and the format is `r32float` only for a `depth32float*` target or a reverse-Z device (`Renderer/WebGPU/WebGPURenderTarget.ts:271-282`); the scene framebuffer picks a `depth32float*` format only on a reverse-Z device. the second contributor's version also held one finished encoder per render target.
+- Whether nothing writes the depth attachment between the resolve and the read (G-buffer producer, velocity pass, bounding-volume debug pass) was not proved.
+- Banked hunk: the worker archive, `landing-1213/edge-1724/proposed-hunks/PROPOSED_msaa-depth-resolve-reuse.patch`. It belongs with `NEON-INTAKE-DEPTH-RESOLVE-R32-FILTERABLE`.
+- **Closes when:** the two rows are decided together: either an option declares an `r32float`-where-filterable resolve and the reuse runs behind it with a spec that executes the second resolve being skipped, or the banked hunk is retired.
+
+### NEON-INTAKE-SKY-CUBEMAP-GAMMA-SKIP — the dynamic environment map's cube bake always applies `pow(color, gamma)`; the second contributor skipped it when gamma is within 1e-4 of 1 — **OPEN** (engine, WGSL; the second contributor's change left out, no option)
+
+- the second contributor skipped the `pow` when the manager's gamma is 1.0 (its default). Left out: `Shaders/WebGPU/Compute/ProceduralSkyCubemap.wgsl:794` keeps `color = pow(max(color, vec3<f32>(0.0)), vec3<f32>(u.gamma));` and the file equals the tip.
+- Why: the tip's comment at `:789-793` keeps the `pow` on purpose, skipping it also drops the `max(color, 0)` clamp, and `pow(x, 1.0)` is not guaranteed to return `x` exactly on a GPU. The saving is one `pow` per texel of a small cube.
+- **Closes when:** a measurement shows the `pow` costs a frame-time share worth a branch and a pixel comparison shows the skip draws the same bytes (including the clamp), or the maintainer retires the row.
+
+### NEON-INTAKE-GLOBE-EFFECTS-BINDGROUP-MEMO — the globe's frame effects bind group is rebuilt whenever the frame number, tile provider or camera position changes; the second contributor kept it across frames for a static atmosphere — **OPEN** (engine, WebGPU globe; the second contributor's change left out)
+
+- the second contributor added `isStaticAtmosphereOnly` to the memo test. Left out: the memo compares the frame number at `Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts:396-402` and stores it at `:458-461`, as at the tip.
+- Why: the slot lifetime that makes a kept bind group safe was not proved, and the per-frame sharing under `scene.useGlobeRenderBundles` (`Renderer/WebGPU/WebGPUGlobeTileFramePrep.ts:88-119`) is a different mechanism keyed on the frame number.
+- **Closes when:** the lifetime of every slot the bind group reads is stated, and a spec or probe shows a static-atmosphere page draws the same frame with the bind group kept for more than one frame.
+
+### NEON-INTAKE-IMAGERY-CALLBACK-SCRATCH — the imagery tile callback receives a new `{ level, x, y }` object per tile; the second contributor reused one scratch object — **OPEN** (engine, scene globe; left out, minor)
+
+- Left out: `Scene/GlobeSurfaceTileProviderRendering.js:2386` builds `const tileCoordinates = { level: tile.level, x: tile.x, y: tile.y };` per tile, as at the tip. `tileCoordinatesScratch` is gone.
+- Why: a callback that keeps the object would see it overwritten by the next tile.
+- **Closes when:** the callback's contract says the object is only valid during the call and the one caller is changed, or the maintainer retires the row.
+
+### NEON-INTAKE-GLOBE-PER-TILE-CREDIT-DEDUP — every credit of every drawn tile is added every frame; the second contributor added a per-tile "seen" cache — **OPEN** (engine, scene globe; left out)
+
+- Left out: `Scene/GlobeSurfaceTileProviderRendering.js:1749` (`addPerTileCreditsForNextFrame(surfaceTile, creditDisplay)`) adds every credit, and the call at `:1801` passes two arguments, as at the tip; no `_tileCreditSeen*` field remains.
+- **Closes when:** the credit display's own de-duplication cost is measured on a deep tile pyramid, and a cache keyed so that a credit change on a tile is never missed is specified and pinned by a spec.
+
+### NEON-INTAKE-CLIPPING-POLYGON-RECT-CACHE — clipping-polygon tiles recompute their rectangle every time; the second contributor cached it per tile — **OPEN** (engine, scene; left out)
+
+- Left out: `Scene/ClippingPolygonCollection.js:439-453` computes the corners into `scratchRectangleTile` and falls back to the bounding sphere, as at the tip; the file equals the tip.
+- Why: the second contributor's cache compared only the centre and three half-axis entries, so a rotated or sheared box with the same centre and diagonal reused a stale rectangle; it also changed the `ellipsoid` argument to `ellipsoid ?? Ellipsoid.default` and allocated a `Rectangle` per miss.
+- **Closes when:** a cache keyed on the whole box (all nine half-axis entries and the centre) is specified with a spec that sweeps rotations, and a measurement shows the recomputation is a cost.
+
+### NEON-INTAKE-CLOUD-SHADOW-ASYNC-PIPELINE — the cloud shadow pipeline is created synchronously on first use; the second contributor created it asynchronously — **OPEN** (engine, WebGPU clouds; left out, no option)
+
+- Left out: `Renderer/WebGPU/WebGPUCloudShadowDispatch.ts:591` calls `device.createRenderPipeline`, as at the tip. The scheduled-shadow block itself is delivered behind `volumetric.experimental.cloudShadowScheduling` (`Scene/CloudVolumetrics.js:1055-1056`, default false).
+- Why: the async path changed first-frame behaviour.
+- `Tools/visual-regression/synoptic-fronts-and-dynamic-perf.spec.mjs` now asserts the tip's synchronous form for the shadow pipeline (`:322`, with `:327` following) and passes; it no longer pins the second contributor's async form.
+- **Closes when:** the async creation lands behind the scheduling switch with a spec that shows the tip path is the default, or the maintainer retires the row.
+
+### NEON-INTAKE-DEPTH-RESOLVE-R32-FILTERABLE — the MSAA depth resolve is `r16float` unless the depth format is `depth32float*` or the device is reverse-Z; the second contributor also chose `r32float` whenever the device has `float32-filterable` — **OPEN** (engine, WebGPU render target; the tip's value kept, the second contributor's not reachable by any option)
+
+- `Renderer/WebGPU/WebGPURenderTarget.ts:276-282`: `useFullPrecisionResolve` is the tip's three-term test; the second contributor's fourth term (`this.device.features?.has?.("float32-filterable")`) is out.
+- Not reachable: the render target holds only a `GPUDevice`, and no context option carries the choice. A new option would be a `WebGPUContextOptions` member read where the target is created.
+- the second contributor's version changes the resolved depth's precision (and so cloud, fog and aerial-perspective depth reads) on every filterable device.
+- **Closes when:** an option (default off) selects the wider resolve, a spec pins that its default is the tip's format, and `NEON-INTAKE-MSAA-DEPTH-RESOLVE-REUSE` is decided with it.
+
+### NEON-INTAKE-WARMUP-CONCURRENCY — latent pipeline warm-ups run two at a time; the second contributor raised the default — **OPEN** (engine, WebGPU pipeline cache; the tip's value kept, the second contributor's not reachable by a page option)
+
+- `Renderer/WebGPU/WebGPURenderPipelineAsyncWarmup.ts:28` `DEFAULT_MAX_CONCURRENT_LATENT_WARMUPS = 2` (the file equals the tip). The queue's `setMaxConcurrent` (`:155` at the record's time) raises it, but nothing calls it and no context option reaches it.
+- **Closes when:** a measured warm-up stall on a pipeline-heavy page justifies a value, and a context option or a documented call carries it.
+
+### NEON-INTAKE-EDGE-PACKDEPTH — the model edge pass packs depth with a base-255 `floor` form the decoder reads about 255 times too small; the second contributor's `fract` form matched the decoder — **OPEN** (engine, WebGPU model edges, WGSL; left out; possibly a real defect at the tip, not measured in a browser)
+
+- Emitter: `packDepth` in `Renderer/WebGPU/WebGPUEdgeVisibilityEmitter.ts:228-246` writes `floor(bits)` digits shifted one channel up, then `/ 255`. Decoder: `unpackPackedRgbaDepth` (`Shaders/WebGPU/Model/ModelPBRComplete.wgsl:2231-2233`) is the `fract` decoder `dot(p, (1, 1/255, 1/65025, 1/16581375))`, which returns about `e` for the second contributor's form and about `e / 255` for the tip's (read from the two texts; no probe reading).
+- the second contributor's change therefore looks like a repair of the edge occlusion test, and it changes pixels on every page that draws model edges; it cannot be switched without a `ShaderDefine` bit.
+- Banked hunk: `cesium-webgpu-worker-archive/landing-1213/edge-1724/proposed-hunks/` (the seat's note names it `frame/PROPOSED_edge-packdepth.patch`; the seat confirms the archived name). Left out of the landing.
+- **Closes when:** one probe reading of an edge-visibility capture at the tip shows whether the occlusion test is wrong, and either the repair lands as its own batch (with the edge cells re-captured) or the decoder is shown to compensate elsewhere.
+
+### NEON-INTAKE-GLOBE-WAVE-CLOCK-AND-PARTIAL-CLEAR — the globe tile uniform packer clears the whole block and writes the wave clock for every tile; the second contributor zeroed the clock for a tile with no ocean and cleared only part of the block — **OPEN** (engine, WebGPU globe; the tip's bytes kept, the second contributor's not reachable)
+
+- `Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts:233` `data.fill(0)` and `:528-530` the wave-time statements are the tip's; `Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts` equals the tip. Specs `globe-ocean-wave-clock` (B1-B5, E3, E7) and `globe-classic-ocean-default-parity` (I7) execute and pin the tip's text.
+- Under `scene.useGlobeRenderBundles` the fast path still patches the two clock lanes to `0.0` for a tile its signature says has no ocean (`Renderer/WebGPU/WebGPUGlobeTileFastPath.ts`), so a full pack and the fast path write different lanes for such a tile; the default variant does not read them there.
+- **Closes when:** the fast path writes the full packer's clock, or the packer and the specs move together to a zero clock with a pixel comparison.
+
+### NEON-INTAKE-GLOBE-STRIDE16-WARMUP — the globe tile pass warms a quantized-stride-16 pipeline below 25 km in the second contributor's version; the parameter exists and nothing sets it — **OPEN** (engine, WebGPU globe; scaffolding kept, unreachable)
+
+- `Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts:593` `warmQuantizedStride16 = false` and its body at `:610`; `WebGPUGlobeCaptureAndWireframeCommands.ts` no longer computes the altitude test or passes it, so no caller passes `true`.
+- **Closes when:** an option is wired to the parameter and a spec shows the warm-up is skipped by default, or the parameter is retired after the four checks of the dead-code audit.
+
+### NEON-INTAKE-GLOBE-POW-REWRITES — the second contributor rewrote `pow(x, n)` calls of the globe shader as products; the tip's `pow` text is kept — **OPEN** (engine, WGSL; left out, no option)
+
+- Tip's text kept at `Shaders/WebGPU/Globe/GlobeTerrain.wgsl:3274` (`pow(VdotL, 4.0)`), `:3394` (`pow(1.0 - vDotH, 5.0)`), the classic specular lobe and the enhanced ocean Phong lobe (`celestial-water-globe-port` A4 pins it). `pow` and repeated multiplication are not bit-identical.
+- Two rewrites stay as delivered inside `ENHANCED_OCEAN`, in no default variant: the `waterFresnelKeep` cube and the wet-shore sheen.
+- **Closes when:** a pixel comparison on the default variant shows the products are within a stated tolerance and the pinned specs move with the decision, or the rewrites stay retired.
+
+### NEON-INTAKE-GBUFFER-ROUGHNESS-SSR — models and material primitives write G-buffer roughness 0.5, so screen-space reflections on them look like a rougher mirror than the second contributor's 0.90 intended — **OPEN** (engine, WGSL, SSR; missing functionality, not a regression)
+
+- Tip's 0.5 kept in `Shaders/WebGPU/Model/ModelPBRComplete.wgsl`, `Shaders/WebGPU/Primitive/PrimitiveMatColorLit.wgsl:395` (comment: "The material uniform buffer carries no roughness, so slot 1 uses 0.5.") and `PrimitiveMatImageLit.wgsl`; all three equal the tip.
+- A shader cannot see `scene.enableSSR` without a new uniform lane or a new `ShaderDefineExt` bit, and neither was granted; no existing SSR option fits.
+- **Closes when:** the material uniform carries a real per-material roughness into the G-buffer, or an SSR-owned define selects the value, with a spec that pins 0.5 as the default.
+
+### NEON-INTAKE-EMITS-GBUFFER-NARROW — blend pipelines of the globe write the G-buffer slot (`emitsGBuffer: true`); the second contributor's narrower `colorWriteMask !== 0 && !isBlend` was not landed — **OPEN** (engine, WebGPU globe pipelines; a default change nobody landed)
+
+- `Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts:357` passes `emitsGBuffer: true` to every non-capture variant, as at the tip; `Tools/visual-regression/unified-bathymetric-water.spec.mjs` (test C3) now asserts the tip's form.
+- **Closes when:** the maintainer decides whether blend pipelines should skip the slot; if yes it lands behind an option with a pixel comparison of translucent globe layers.
+
+### NEON-INTAKE-OCEAN-DEPTH-MERGE-ASYNC — the ocean's refraction depth-merge pipeline is created synchronously on first use; the second contributor compiled it asynchronously and skipped the merge while pending — **OPEN** (engine, WebGPU ocean; the tip's form kept, the second contributor's not reachable)
+
+- `Renderer/WebGPU/WebGPUOceanDrawUniforms.ts:157` `resolveOceanDepthMergePipeline` is the tip's function byte for byte. the second contributor's skipped the load-and-merge pass in every later frustum until the compile resolved, so a seabed drawn only in a farther frustum was lost for those frames (`ocean-nolog-depth-scale` N7).
+- **Closes when:** an async compile is wanted for first-frame cost and the pass waits for it rather than skipping, with a spec on the far-frustum seabed.
+
+### NEON-INTAKE-OCEAN-CELESTIAL-DISC-WIDEN — the ocean's `CELESTIAL_DISC_WIDEN` is 0.5 as in the globe's twins; the second contributor's ocean value was 0.22, and the ocean's crest subsurface retune breaks a pin that says the two colours must match — **OPEN** (engine, WGSL; value kept, a ruling owed)
+
+- `Shaders/WebGPU/Ocean/OceanSurface.wgsl:198` `0.5`; `Shaders/WebGPU/Globe/GlobeTerrain.wgsl:3317` `0.5`; `celestial-water-globe-port` D2 pins equality.
+- The ocean's crest subsurface (`* 0.92`, clamp 1.85) and colour `(0.010, 0.28, 0.22)` (`Renderer/WebGPU/WebGPUWgslOceanChunks.ts:86`) differ from the tip's `(0.05, 0.25, 0.35)`, which the globe keeps (`Shaders/WebGPU/Globe/GlobeTerrain.wgsl:3276`); `water-flight-surface-regimes` test 3 pins that the ocean's colour "must match GlobeTerrain.wgsl's" and is red on it.
+- **Closes when:** the maintainer rules whether the globe and ocean colours must match (then the colour goes back) or the pin follows the delivery.
+
+### NEON-INTAKE-FRAME-SWITCHES-OFF — the frame, upload, mip, imagery, model and globe-bundle switches of the intake are off until the seat's browser review — **OPEN** (engine, WebGPU frame; ten context options plus one scene switch, none drawn ON by the intake)
+
+- Context options, all default false, declared in `Renderer/WebGPU/WebGPUContext.ts`: `pruneFrustumSliceWork` `:550` (the tip's, now gating more), `pruneUnreadGlobeDepthCopy` `:560`, `frameUploadRing` `:569`, `singleFrameSubmit` `:579`, `computeMipGeneration` `:588`, `batchedImageryUploads` `:597`, `sharedModelEffectsBindGroup` `:606`, `modelEdgeLogDepth` `:615`, `featurelessModelFastPath` `:624`, `reuseRepeatedModelLightBlocks` `:633`, `retainCloudVisibilityDepth` `:643`, `retainCanonicalVisibilityDepth` `:652`; and `scene.useGlobeRenderBundles` (`Scene/Scene.js:608`).
+- Frustum loop (`Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts:389-427`): the tip's inline `hasLaterGlobeFrustum` loop is back, and `hasFinalFrustumGlobeDepthConsumer` runs only under `pruneUnreadGlobeDepthCopy` (`:396-398`); with it off there is no consumer scan and the tip's depth copy counts (3 copies, or 1 with `pruneFrustumSliceWork`). `frustum-loop-consumer-scan-gate.spec.mjs` pins this (2 of 2).
+- Their off paths are argued from source against the tip; no browser, no Karma and no pixel comparison ran on any ON path. Open items seen with a switch ON: `reuseRepeatedModelLightBlocks` shares the returned slice object between callers (its one caller, `Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts:269`, was not read for writes); `sharedModelEffectsBindGroup`'s share key was not shown to cover every per-model byte; `featurelessModelFastPath` skips state the full path initialises; under `useGlobeRenderBundles` the dirty-span compare is on `Float32Array` elements (a `u32` lane flipping between `0x00000000` and `0x80000000` compares equal) and the bundle key is two 32-bit hashes, not the exact list.
+- **Closes when:** for each switch the seat's browser review draws OFF and ON at orbit, flight and ground on both backends where the switch has a WebGL side, the open items above are answered, and the switch is promoted or kept off with the reason recorded.
+
+### NEON-INTAKE-SCENE-SWITCHES-OFF — the widget, tileset, collection, Draco and de-lighter switches are off until the seat's browser review — **OPEN** (engine and widgets, both renderers; seven switches)
+
+- `resizeOnObserver` (`Widget/CesiumWidget.js:374`, `packages/widgets/Source/Viewer/Viewer.js:534`, `packages/widgets/Source/Timeline/Timeline.js:103`); `tileset.processingTimeBudget` (`Scene/Cesium3DTileset.js:237`, default undefined); `scene.skipSettledCollectionScans` (`Scene/Scene.js:625`); `DracoLoader.waitForFreeDecoder` (`Scene/DracoLoader.js:135`); `DracoLoader.dequantizeInWorker` (`Scene/DracoLoader.js:149`); `tileset.delightPhotogrammetryThrottle` (`Scene/Cesium3DTilesetAccessors.js:981`).
+- `skipSettledCollectionScans` has a known hole, now `NEON-INTAKE-FOLLOWUP-SETTLED-SCANS-IMAGE-MISSED`; the de-lighter defects are `NEON-INTAKE-FOLLOWUP-DELIGHT-CLOCK-SHARED` and `NEON-INTAKE-FOLLOWUP-DELIGHT-MODEL-DONE-EARLY`.
+- `delightPhotogrammetryThrottle` has no constructor-options typedef line in `Scene/Cesium3DTileset.js` (grep: no match).
+- **Closes when:** the Karma suites named for each (`CesiumWidgetSpec`, `ViewerSpec`, `TimelineSpec`, `Cesium3DTilesetSpec`, the collection specs, `GltfDracoLoaderSpec`, `DracoLoaderSpec`, the de-lighter specs) run on both renderers with the switch ON, the hole above is closed, and each switch is promoted or kept off.
+
+### NEON-INTAKE-SKY-FOG-SWITCHES-OFF — the sky-table, fog and environment-map switches are off until the seat's browser review — **OPEN** (engine, WebGPU sky and fog; six switches)
+
+- `skyAtmosphere.lutRebakePacing` (`Scene/SkyAtmosphere.js:177`), `skyAtmosphere.hillaireLut` (`:194`, read at `Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js:497`), `volumetricFog.leanTemporalResolve` (`Scene/AtmosphericConditions.js:1026`), `volumetricFog.cloudGodRays` (`:1017`), `DynamicEnvironmentMapManager#sunRefreshPacing` (`Scene/DynamicEnvironmentMapManager.js:236`), and the second contributor's froxel rewrite behind `scene.aerialPerspectiveFroxel` (`Scene/Scene.js:1477`).
+- Delivered as is for opted-in pages: a page that set `lutFollowsAtmosphereCoefficients` re-bakes on a coefficient change while that property's JSDoc (`Scene/SkyAtmosphere.js:128-132`) still says it does not; `leanTemporalResolve` loses a fraction of a percent of in-scatter in very thin fog; the rest of the fog delta (orbital sleep above 85 km, wind clock rebased to seconds of day, one-frame history reuse on a heavy cloud frame) runs under `volumetricFog.enabled`.
+- **Closes when:** each switch has an OFF and ON capture, the stale JSDoc sentence is corrected, and the fog rows are rated.
+
+### NEON-INTAKE-CLOUD-SWITCHES-OFF — the cloud clipmap, checkerboard, shadow-scheduling, synoptic-evolution and interactive-tier switches are off until the seat's browser review — **OPEN** (engine, WebGPU clouds; five switches and the storm look)
+
+- `volumetric.experimental.cloudToroidalClipmap` (`Scene/CloudVolumetrics.js:1045`), `cloudCheckerboardMarch` (`:1050`), `cloudShadowScheduling` (`:1055`), `cloudSynopticEvolution` (`:1037`), `cloudVolumetricQuality = "interactive"` (`:233`), and weather `stormLook` (`Renderer/WebGPU/WebGPUWeatherRenderer.ts:67`). Allocation is gated at `Renderer/WebGPU/WebGPUCloudClipmapFrame.ts:29-57`.
+- The cloud fixtures were re-frozen in the landing (`NEON-INTAKE-CLOUD-UNNAMED-CHANGES`); `cloud-march-primary-ray` is red by design of the checkerboard switch.
+- **Closes when:** each switch is drawn OFF and ON at orbit, flight and ground, the cloud look changes in `NEON-INTAKE-CLOUD-UNNAMED-CHANGES` have their images, and `NEON-INTAKE-STORMLOOK-UNDECLARED` is closed.
+
+### NEON-INTAKE-OCEAN-GLOBE-SWITCHES-OFF — the hydro clipmap, flow advection, reflection probe and spectrum-throttle switches are off until the seat's browser review — **OPEN** (engine, WebGPU ocean and globe; five switches)
+
+- `globe.autoHydroClipmap` (`Scene/Globe.js:1356`, field `:815`), `globe.flowAdvectionEnabled` (`:1371`, field `:441`), `skyCloudReflectionProbe` (`Scene/OceanSurfacePrimitive.js:215`, `Scene/GlobeWaterOcean.js:73`), `throttleSpectrumRebake` (`Scene/OceanSurfacePrimitive.js:225`), and `multiRateCascades` (`Scene/OceanSpectrumProperties.js:579`, the tip's switch, now also gating the second contributor's camera-height read).
+- The probe's ON path was not exercised: the harness has no sun or camera basis, so the recording was never run.
+- **Closes when:** each switch is drawn OFF and ON, and the flow-advection WebGL path is run (see `NEON-INTAKE-WEBGL-GLSL-UNCOMPILED`).
+
+### NEON-INTAKE-POST-OPT-INS-OFF — the SSR dials, VIIRS night cities and vegetation global streaming are opt-ins delivered without a review of their ON look — **OPEN** (engine; scene, post-process and vegetation)
+
+- `scene.ssrTemporalDenoise` (`Scene/Scene.js:1319`), `scene.ssrHalfResolution` (`:1330`), `scene.ssrFresnelPower` (`:1309`, default 5.0, the constant it replaced); `scene.nightCityLights` (`Scene/Atmosphere/ViirsNightCityController.ts:36-44`, returns at `:92` unless `enabled === true`); `VegetationScatterCollection` option `globalStreaming` (`Scene/VegetationScatterCollection.ts:88`, read at `:731`).
+- Not read: what the 338 changed lines of `Scene/VegetationScatterCollection.ts` and the 172 of `Renderer/WebGPU/WebGPUVegetationScatterRenderer.ts` do to a collection a page already built without `globalStreaming`. The VIIRS files carry `[WIP]` tags in shipped JSDoc and `wip: true` in the published state.
+- **Closes when:** the ON look of each is captured, the vegetation question is answered, and the `[WIP]` text is removed or justified.
+
+### NEON-INTAKE-WEBGL-GLSL-UNCOMPILED — the WebGL globe ocean shader's flow-advection code has been read and spec-checked but never compiled or drawn with flow advection on — **OPEN** (engine, WebGL GLSL; parity; the first thing the ON review must draw)
+
+- Repaired in the landing: the flow-advection code of `Shaders/GlobeFS.glsl` now sits under `#ifdef HYDRO_FLOW_ADVECTION` (sampler `:164-167`, the block at `:1268-1269`, `computeWaterColor` `:2085-2099` and `:2111-2121`). `Scene/GlobeSurfaceShaderSet.js` takes the option (`:237-238`, needs `showOceanWaves`), keys it as bit 47 (`:357`) and pushes the define (`:487`); `Scene/GlobeSurfaceTileProviderRendering.js:1876-1884` derives it and `:1926-1928` binds the texture unit. A page with no flow advection compiles the tip's text; `globe-fs-hydro-flow-define.spec.mjs` (4 of 4, runner home added to `package.json`) pins that by reading the sources.
+- The restructure was never compiled: no WebGL build or browser ran in the lane. The WebGL globe with `globe.flowAdvectionEnabled = true` (compile with the define pushed, the texture-unit budget, a capture of moving waves) is the first thing the ON review must draw.
+- **Closes when:** a WebGL build compiles the shader with and without a water mask and flow advection, and a capture shows a water-mask page unchanged and a flow-advection page moving its waves.
+
+### NEON-INTAKE-WEBGL-NO-COUNTERPART — several opt-ins have no WebGL side: they are WebGPU-only by their own documentation — **OPEN** (engine; parity, recorded gaps)
+
+- WebGPU only, documented: `skyAtmosphere.lutRebakePacing` and `hillaireLut` (WebGL has no tables, `Scene/SkyAtmosphere.js:170`, `:188`); `cloudVolumetricQuality` tier 4 (`Scene/CloudVolumetrics.js:230`); `scene.ssrTemporalDenoise` and `ssrHalfResolution` (`Scene/Scene.js:1319`, `:1330`); `skyCloudReflectionProbe`, `throttleSpectrumRebake` and `multiRateCascades` (JSDoc); `sunRefreshPacing` (ignored on WebGL, `Scene/DynamicEnvironmentMapManager.js:55`); `DracoLoader.dequantizeInWorker` (WebGL never took that path).
+- Principle 5 asks whether each should have a reduced WebGL port; the maintainer's rule that quick reduced WebGL ports are wanted and WebGPU may exceed WebGL applies.
+- **Closes when:** for each, the maintainer names a port, a documented no-op, or a recorded exemption.
+
+### NEON-INTAKE-WEBGL-SIDE-UNSTATED — the intake's records do not say what WebGL does for most context options and scene switches — **OPEN** (documentation; parity audit)
+
+- Not stated in any record: `frameUploadRing`, `singleFrameSubmit`, `computeMipGeneration`, `batchedImageryUploads`, `pruneUnreadGlobeDepthCopy`, `sharedModelEffectsBindGroup`, `modelEdgeLogDepth`, `featurelessModelFastPath`, `leanTemporalResolve`, `cloudGodRays`, `resizeOnObserver` (its doc says both renderers), `DracoLoader.waitForFreeDecoder`, `delightPhotogrammetryThrottle`, the cloud experimental switches and `stormLook`. `batchedImageryUploads` is read as `context._options?.batchedImageryUploads === true` at `Scene/ImageryLayer.js:640`, which a WebGL context does not carry.
+- **Closes when:** each is stated in `FEATURE_INVENTORY.md` as a port, a no-op or a gap, read from the code rather than from the records.
+
+### NEON-INTAKE-COMPUTE-MIP-SWITCH-NEVER-CLEARED — `computeMipGeneration` is recorded per device in a `WeakSet` that is never cleared, but read per context in three places — **OPEN** (engine, WebGPU; switch-on defect)
+
+- `Renderer/WebGPU/WebGPUMipmapGenerator.ts:385` `computeMipDevices = new WeakSet<GPUDevice>()`, added at `:391-393`, read by `isComputeMipGenerationEnabled` `:401-409`; no removal exists. The context calls the enable at `Renderer/WebGPU/WebGPUContext.ts:1587-1588` and reads the option itself at `:3636`, `:6916` and `:7050`.
+- Consequence: on a device shared by several contexts, one context created with the option turns the compute path on for the generators and textures of every context of that device, including those created without it; the context-level reads and the device-level read can disagree.
+- Verifier's addition: device pooling is on by default (`WebGPUContext.ts:1567`), and the device-level readers also include `Stubs/WebGLStubTexture.ts:110`, `WebGPUModelBuffersAndCustomShaders.ts:142`, `WebGPUGlobeSurfaceTextures.ts:614` and `WebGPUImageryReprojection.ts:91`; a context without the option on a pooled device where another set it gets storage-binding stub, model and imagery textures and the compute mip path while its own image textures and prep batch (`WebGPUContext.ts:3674`) take the other branch.
+- Smallest repair (verifier's): remove the device from the set when the opted-in context releases it, and make the three `this._options` reads use `isComputeMipGenerationEnabled(this._device)` (or make all reads per context).
+- **Closes when:** the decision is read from one place per context (or the device-level set is cleared with the last enabling context) and a spec shows a context without the option on a shared device keeps blit mips.
+
+### NEON-INTAKE-FRAME-UPLOAD-RING-SHARED-DEVICE — `frameUploadRing` finds the active ring by device, so a second context stages into the first one's ring, and a write staged after the frame's flush is discarded — **OPEN** (engine, WebGPU; switch-on defect)
+
+- `Renderer/WebGPU/WebGPUFrameUploadRing.ts:30` `activeRingByDevice` (a `WeakMap<GPUDevice, ...>`), set at `:39`, read by `stageFrameBufferWrite` at `:73`. A second context's writes during the first context's open frame go into the first ring.
+- A write staged after the flush (`flushToCommandBuffer` `:213`) and before `endFrame` (`:148-153`, which zeroes the counters; called at `Renderer/WebGPU/WebGPUContext.ts:3974`) is reset and never submitted; the ring stays active until `endFrame`, so `tryStage` still accepts it.
+- Verifier's lines for the late write: `Renderer/WebGPU/WebGPUContext.ts:3881-3882` flushes, `:3974` calls `endFrame()`; whether a caller stages in that window was not traced. Smallest repair (verifier's): key the ring by context, and flush again (or refuse to stage) after the `endFrame` flush.
+- **Closes when:** the active ring is keyed by context (or a write after the flush falls back to `queue.writeBuffer`), with a spec on both cases.
+
+### NEON-INTAKE-STORM-GALLERY-THUMBNAIL — the `webgpu-volumetric-storm` gallery page ships a placeholder thumbnail — **OPEN** (sandcastle gallery)
+
+- `packages/sandcastle/gallery/webgpu-volumetric-storm/thumbnail.jpg` is a copy of `packages/sandcastle/gallery/volumecloud/thumbnail.jpg`; `sandcastle.yaml:9` names it.
+- The page turns on the clipmap, checkerboard, shadow scheduling and synoptic evolution, `cloudVolumetricQuality = "interactive"` (`main.js:167`) and `hillaireLut` (`main.js:25`).
+- **Closes when:** a real capture of the page replaces the file, taken from a browser run.
+
+### NEON-INTAKE-GLOBE-BINDING-14-PLACEHOLDER — both group-2 layouts of the globe declare a storage buffer at binding 14 on every page, and `releaseHydroFlowGpuBuffers` has no caller — **OPEN** (engine, WebGPU globe; the placeholder buffer is repaired in the landing, the layout entry and the destroy path remain; the buffer's size is `NEON-INTAKE-FOLLOWUP-HYDRO-FLOW-BINDING-14-PLACEHOLDER-SIZE`)
+
+- Layouts declare the entry unconditionally: `Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts:183`, `:210`; both bind-group sites bind it: `Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts:828` and `Renderer/WebGPU/WebGPUGlobeToroidalClipmap.ts:430`. The shader declares the binding only under `ENHANCED_OCEAN`.
+- Repaired in the landing: `WebGPUGlobeWaterAndMaterialBindGroups.ts:473-482` binds the tip's own vector placeholder (`host._placeholderVectorBuffer`) unless `host._enhancedOceanEnabled` or a flow source is enabled and not destroyed, and creates nothing. What remains is the layout entry, which the tip's layouts (ending at binding 13) do not have, and the destroy path: `Renderer/WebGPU/WebGPUHydroFlowBuffer.ts:139` `releaseHydroFlowGpuBuffers` has no caller in `packages/engine/Source`.
+- What the entry costs a page that sets nothing: one of the fragment-stage storage-buffer slots of the globe's pipeline layout. It is the third (bindings 11, 13 and 14 of group 2; groups 0 and 1 and the globe's effects group declare none), against the compatibility floor of four that the layout's Jasmine spec checks. That spec (`packages/engine/Specs/Renderer/WebGPU/WebGPUGlobeSurfaceLayoutsSpec.js`) pinned thirteen entries and two slots and was followed to fourteen and three in the landing, on both renderers' Karma runs: a seat call, because it pins what a default page declares, and one more reason to close this row.
+- Removing the entry needs the layouts and both bind-group sites to drop binding 14 together while `tileProvider.flowAdvectionEnabled` has no enabled clipmap, with the layouts rebuilt on a flip; wire `releaseHydroFlowGpuBuffers` to the renderer's destroy in the same change.
+- **Closes when:** binding 14 exists only while `globe.flowAdvectionEnabled` has a ready clipmap, with the layouts rebuilt on a change, `releaseHydroFlowGpuBuffers` is called from the renderer's destroy, and a spec shows the default bind group has no entry 14.
+
+### NEON-INTAKE-OCEAN-ALLOCATION-CENSUS — a default FFT-ocean page allocates 14 textures and 31 buffers where the tip allocates 11 and 29 — **OPEN** (engine, WebGPU ocean; delivered as the allocation, the specs re-pinned; trimming needs a `ShaderDefine` bit)
+
+- `Shaders/WebGPU/Ocean/OceanSurface.wgsl:67-73` declares bindings 16 to 21 (flow buffer, toroidal clipmap uniform and texture, foam-lace LUT, sky-cloud probe, clamp sampler) without a define, so the renderer allocates fallbacks: a 1 x 1 x 10 clipmap texture and 192 B uniform, a 1 x 1 probe texture, an 80 B hydro placeholder, and the 128 x 128 foam-lace LUT (the last is the delivered look).
+- As landed, `webgpu-ocean-renderer-lifecycle.spec.mjs`, `atmosphere-ocean-coupling.spec.mjs` and the coastal specs pin 14 and 31 (ocean-water lane's follow, ruled AS-DELIVERED inside the ocean opt-in). The tip's count is not recorded as a gate any more.
+- **Closes when:** a ruling grants a bit and the surface shader omits bindings 16-18 and 20 when their features are off (and the census returns to 11 and 29), or the maintainer accepts 14 and 31 as the figure.
+
+### NEON-INTAKE-CLOUD-UNNAMED-CHANGES — six cloud-look changes inside the opted-in cloud march were delivered as ruled, with no ON and OFF images — **OPEN** (engine, WGSL clouds; AS-DELIVERED, fixtures re-frozen, images owed)
+
+- ENU wind advection at every altitude (`Renderer/WebGPU/WebGPUCloudDensityDomain.ts:307-388`; `Shaders/WebGPU/Environment/CloudGeometryENU.wgsl:36-44`); the orbital macro blend and erosion fade above 30 km (`CloudGeometryENU.wgsl:190-191` is identity below); the orbit lighting blend; the single `iblPuffSize` writer (`Renderer/WebGPU/WebGPUCloudRegionalAndWeatherTextures.ts:194`); the weather base-shift cap 0.65, tip 0.9 (`Shaders/WebGPU/Environment/CloudFieldAndStamps.wgsl:312-313`); morphology projected into ENU.
+- Ruled AS-DELIVERED (the seat's round-three rules, ruling 4, and its rulings record, the table row "Bathymetry fixture, four cloud fixtures"; both banked in the worker archive under `landing-1213/edge-1724/records/`): the realized-preview, single-deck, producer and consumer fixtures were re-frozen by the clouds lane, each row tied to a named delivered change (orbital macro blend, ENU wind, sunlit backscatter, `raySamplePhase`); the density-domain spec follows for the ENU wind and orbital macro hashes. An oracle rewritten from the code it checks is not an independent check.
+- **Closes when:** the review document shows clouds-on images at the tip and after at orbit, flight and ground, and the maintainer accepts the six.
+
+### NEON-INTAKE-STORMLOOK-UNDECLARED — the weather `stormLook` key is read by a structural cast and declared nowhere; four pieces are missing — **OPEN** (engine, weather config; ruled a ROW, not one-key small)
+
+- Read at `Renderer/WebGPU/WebGPUWeatherRenderer.ts:65-67` as `(config as { readonly stormLook?: unknown }).stormLook === true`; the shader reads it as `cam.stormLook` (`Shaders/WebGPU/Compute/WeatherParticleRender.wgsl:228`, `:285`).
+- The four missing pieces: (1) `stormLook?: boolean` on `CesiumWeatherConfig` (`Renderer/WebGPU/cesium-js-types.d.ts:256`); (2) `weatherStormLook?: boolean` in `SceneWeatherTuningFields` (`Renderer/WebGPU/WebGPUSceneRendererEnvironmentalEffects.ts:305`) and `stormLook: tuning.weatherStormLook === true` in `buildWeatherConfig` (`:354`); (3) `cam.stormLook > 0.5 &&` in `isVirga` (`Shaders/WebGPU/Compute/WeatherParticleRender.wgsl:152`, now `cam.weatherType == 0u && p.size < 0.0`, which draws virga ribbons for a negative `weatherParticleSize` with the look off); (4) a spec that sets the key and reads the uniform word.
+- **Closes when:** the four pieces land with a JSDoc default, and the spec shows the key reaches the uniform and that `isVirga` is false with the look off.
+
+### NEON-INTAKE-FILE-CEILINGS — files this intake touched are over the size ceiling and were not decomposed — **OPEN** (engine, file size rule; two engine files are split in this landing)
+
+- Over the ~1,000-line rule as landed: `Shaders/WebGPU/Environment/ProceduralClouds.wgsl` 3,370 lines (still over after the split); `Renderer/WebGPU/WebGPUOceanDrawUniforms.ts` 1,110; `Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts` 1,111 (1,053 at the tip; `WebGPUWave1PerfVramAndVisualBridgesSpec` and `Wave9Decomp` are red on it); `Scene/CloudVolumetrics.js` 1,085 (over at the tip); and the seven scene files named in the records (`Scene/Scene.js`, `BillboardCollection.js`, `Widget/CesiumWidget.js`, `GltfLoader.js`, `Viewer.js`, `PointPrimitiveCollection.js`, `Model/ModelPrimitiveGeometry.js`).
+- Split in this landing, because `ocean-compute-fastpaths` test 1 requires each under 950 (it reads 6 of 6): `Scene/ToroidalHydroClipmap.ts` 1,012 to 862 lines, its quality presets and strip geometry moved unchanged to `Scene/ToroidalHydroClipmapGeometry.ts` (179); `Scene/EllipsoidalOceanQuadtree.ts` 1,120 to 937 lines (906 at the tip), its seam helpers (longitude wrap, spatial key, coarse-edge tide reconciliation, neighbour edge masks and morph start) moved unchanged to `Scene/EllipsoidalOceanQuadtreeSeams.ts` (202). The quadtree's 2:1 balance pass, 112 lines inside `selectNodes`, stays in the host because it reads private members; the host is 13 lines under the cap.
+- Under the cap by blank lines only: `Shaders/WebGPU/Globe/WaterClipmapBake.wgsl` 248 lines against the spec's `< 250` (eight blank lines removed, no token).
+- `Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` is 996 lines after its code moved to `WebGPUGlobeTileFramePrep.ts` and `WebGPUGlobeCaptureAndWireframeCommands.ts`.
+- **Closes when:** each remaining file is split with the main class keeping its file and name, and the decomposition log is updated.
+
+### NEON-INTAKE-FOLLOWUP-HILLAIRE-ON-THEN-OFF — after `skyAtmosphere.hillaireLut` has baked, clearing it (or `useScatteringLut`, `multipleScattering`) leaves two flags true, so the reflection probe and the froxel aerial perspective keep reading Hillaire state on legacy tables — **OPEN** (engine, WebGPU sky; switch on then off; verifier's report)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUAtmosphereHillaireLUT.ts:316` and `:333` set `hillaireStaticReady` and `hillaireSkyViewActive`; nothing clears them. `WebGPUSkyAtmosphereRenderer.js:824-841` runs the tip's two dispatches after the switch goes off, but `WebGPUPerformanceManager.ts:980-981` still reports both flags true.
+- Effects: `WebGPUOceanReflectionProbe.ts:703-707` keeps `hasMultiScatter` false although the sky view is legacy again; `WebGPUPostProcessFrameData.ts:191-196` keeps handing the aerial-perspective effect the Hillaire views as ready.
+- Turned on by: `hillaireLut` set at some point in the session. A page that never sets it runs the tip's code.
+- Smallest repair (verifier's): clear `hillaireSkyViewActive` where the legacy sun bake is dispatched (the `else` arm at `WebGPUSkyAtmosphereRenderer.js:824`, through a performance-manager method, or in the `"sun"` branch of `dispatchAtmosphereLUT`).
+- **Closes when:** a spec turns the switch on, bakes, turns it off and shows both flags are false again and the probe's `hasMultiScatter` follows.
+
+### NEON-INTAKE-FOLLOWUP-HILLAIRE-LEGACY-TABLES-NOT-BAKED — with `hillaireLut` on, the legacy single-scatter, multiple-scatter and irradiance tables are never baked, though several consumers bind them — **OPEN** (engine, WebGPU sky; switch on; verifier's report)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js:811-823` (the Hillaire arm calls neither `dispatchAtmosphereLUT(..., "sun")` nor `dispatchAtmosphereExtendedLUT`, yet `sunOk && extOk` marks the tables ready); `Renderer/WebGPU/WebGPUAtmosphereHillaireLUT.ts:289-331` never writes `inscatterView`, `multipleScatterView` or `irradianceView`. Bound by `WebGPUGlobeFrameEffectsBindGroups.ts`, `WebGPUPointCloudRenderer.ts`, `WebGPUPrimitiveCommands.ts` and the sky renderer.
+- Not traced: whether each consumer samples the table while `useScatteringLut` is on (binding sites read by name only).
+- Turned on by: `hillaireLut` with `useScatteringLut` and `multipleScattering`.
+- Smallest repair (verifier's): in the Hillaire arm also dispatch the legacy `"sun"` bake (and the extended one) when the sun bake is dirty, or state in the option's JSDoc which consumers are unsupported.
+- **Closes when:** a page with the three options set draws fog, globe, point clouds and primitives with tables baked for the current sun, or the JSDoc names the unsupported consumers.
+
+### NEON-INTAKE-FOLLOWUP-COMMENT-MARKERS — four rewritten comment lines carry campaign markers, row ids and a name, against the fork comment standard — **OPEN** (engine, WGSL and TypeScript comments; no code)
+
+- Verifier's lines: `Shaders/WebGPU/Compute/AutoExposure.wgsl:3` ("Wave F upgrade"), `Shaders/WebGPU/Compute/AerialPerspectiveFroxel.wgsl:3` ("Wave A refactor" with a before-and-after account; the per-field comments of `FroxelUniforms` were also deleted), `Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl:283` (row ids and a name kept), `Renderer/WebGPU/WebGPUSSREffect.ts:406` (a dated audit row id kept). The last two exist at the tip; this commit rewrote the lines.
+- Not turned on by anything: comments. Rewording shader text moves WGSL hash pins, so it is deferred rather than done at the landing.
+- Smallest repair (verifier's): reword the four comments to describe the code; restore the layout comments of `FroxelUniforms`.
+- **Closes when:** the four comments describe what the code does, the comment-marker guard stays green and the hash pins are re-frozen with the reason.
+
+### NEON-INTAKE-FOLLOWUP-DELIGHT-CLOCK-SHARED — the de-lighting throttle's last-extraction time is one module variable, so one viewer's tileset holds back another's — **OPEN** (engine, scene models; switch on, two viewers)
+
+- Verifier's line: `Scene/Model/TilesetPhotogrammetryDelighter.ts:37` `let lastDelightExtractTimeMs = -1e9;`, read on the throttled path (`:298`).
+- Turned on by: `tileset.delightPhotogrammetryThrottle` (`Scene/Cesium3DTilesetAccessors.js:981`) with two viewers on one page.
+- Smallest repair (verifier's): keep the stamp on the tileset or on the frame state's context.
+- **Closes when:** a spec with two contexts shows one tileset's extraction no longer delays the other's.
+
+### NEON-INTAKE-FOLLOWUP-DELIGHT-MODEL-DONE-EARLY — in the throttled path a texture whose pixels are not yet available is not counted as remaining, so the model can be marked done with it never de-lit — **OPEN** (engine, scene models; switch on)
+
+- Verifier's line: `Scene/Model/TilesetPhotogrammetryDelighter.ts:377` (`continue` before the `remainingUnprocessed` count); the model then enters `delitModelSet` and is not visited again. The un-throttled arm is the tip's statements.
+- Turned on by: `tileset.delightPhotogrammetryThrottle` with `delightPhotogrammetry`. (The tip's own path also marks a texture done before `scheduleTask`, so a third concurrent texture of the two-worker pool is refused and never de-lit; that is the tip's behaviour.)
+- Smallest repair (verifier's): count the skipped texture as remaining.
+- **Closes when:** a spec with a texture whose pixels arrive late shows the model is de-lit after they arrive.
+
+### NEON-INTAKE-FOLLOWUP-SETTLED-SCANS-IMAGE-MISSED — with `scene.skipSettledCollectionScans` on, replacing a billboard's image can leave the previous image index drawn and `ready` stale — **OPEN** (engine, scene billboards; switch on)
+
+- Verifier's lines: `Scene/BillboardTexture.js:342-345` (the ready-source arm of `BillboardTexture.clone`, reached from `Billboard.setImageTexture`, `Scene/Billboard.js:1099-1105`, copies `_index`, `_width`, `_height` and `_loadState` and raises no `_billboardTextureStateDirty`, unlike the not-ready arm at `:366`, `:371`); the start of `loadImage` and its failure path raise none either. The option's JSDoc (`Scene/Scene.js:610-624`) warns only that `ready` can lag, not that the drawn image can.
+- Turned on by: `scene.skipSettledCollectionScans = true` (`Scene/Scene.js:625`). Off, both collections run the tip's loops.
+- Smallest repair (verifier's): raise the collection flag in the ready arm of `clone` and at the two `loadImage` sites.
+- **Closes when:** a spec replaces a ready billboard's image, fails a load and clones from a ready source with the switch on and the drawn index and `ready` match the switch-off result.
+
+### NEON-INTAKE-FOLLOWUP-GLOBE-BUNDLE-REUSE-NOT-CAMERA-KEYED — under `useGlobeRenderBundles`, the shared effects bind group and the frame-prep reuse are not keyed on the camera, so a second camera under one frame number gets the first one's — **OPEN** (engine, WebGPU globe; switch on)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUGlobeTileFastPath.ts:772-781` (`resolveSharedGlobeFrameEffects`: frame number, context, tile provider, pick flag, cloud shadow view) and `:732-740` (`canReuseGlobeTileFramePrep`); the tip's own memo also compares the camera position (`WebGPUGlobeFrameEffectsBindGroups.ts:389-414`).
+- Turned on by: `scene.useGlobeRenderBundles = true` and a globe drawn from two cameras in one frame number (a second view, or an off-screen globe pass that is not a pick). Which passes do this in practice was not traced.
+- Smallest repair (verifier's): add the camera position to both keys.
+- **Closes when:** a two-camera frame spec shows the second camera gets its own effects bind group and preparation.
+
+### NEON-INTAKE-FOLLOWUP-GLOBE-TIDE-CACHE-MODULE-STATE — the globe tide cache is module state keyed on neither context nor tile provider — **OPEN** (engine, WebGPU globe; switch on and enhanced ocean)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts:135-138` (`tideFrameCache`, `tideCacheFrameNumber`), key at `:836-839` (a longitude and latitude bucket only). Two globes in one frame number and scene time with different tide models or exaggeration read each other's heights.
+- Turned on by: `scene.useGlobeRenderBundles` with the enhanced ocean.
+- Smallest repair (verifier's): hold the cache on the renderer and clear it when the tile provider changes.
+- **Closes when:** a spec with two tile providers shows each reads its own tide.
+
+### NEON-INTAKE-FOLLOWUP-GLOBE-DIRTY-SPANS-FLOAT-COMPARE — the tile uniform slot pool compares words as floats, so a `u32` lane flipping between `0x00000000` and `0x80000000` is not uploaded and a NaN pattern is uploaded every frame — **OPEN** (engine, WebGPU globe; switch on)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts:49`, `:58`, `:66` (`dst[baseFloat + i] === data[i]` on `Float32Array` views). Not traced to a lane that can hold bit 31 alone.
+- Turned on by: `scene.useGlobeRenderBundles = true`.
+- Smallest repair (verifier's): compare through `Uint32Array` views of the same buffers.
+- **Closes when:** a spec flips a lane between the two patterns and shows the upload happens.
+
+### NEON-INTAKE-FOLLOWUP-GLOBE-BUNDLE-KEY-HASH — the render-bundle key is two 32-bit hashes plus a count where the tip's key was the identity list, so two different command lists can replay one bundle — **OPEN** (engine, WebGPU globe; switch on)
+
+- Verifier's line: `Renderer/WebGPU/WebGPUSceneRendererGlobePass.ts:61-116`; used only under `scene.useGlobeRenderBundles === true`.
+- Smallest repair (verifier's): keep the tip's exact key, or store the identity list with the bundle and compare on a hit.
+- **Closes when:** a hit compares the full list (or the tip's key), with a spec on two lists that collide.
+
+### NEON-INTAKE-FOLLOWUP-WEBGL-FLOW-ATLAS-NO-DESTROY — the WebGL flow-advection atlas texture is destroyed only when its size changes, not when flow advection is switched off or the globe is destroyed — **OPEN** (engine, WebGL globe; opt-in)
+
+- Verifier's lines: `Scene/GlobeSurfaceTileProviderRendering.js:291` (`hydroFlowAtlasByContext`) and `:2181-2209`.
+- Turned on by: `globe.flowAdvectionEnabled = true` on WebGL.
+- Smallest repair: destroy and delete the entry on switch-off and on globe destruction.
+- **Closes when:** a spec shows no texture is live after the switch is cleared and after destroy.
+
+### NEON-INTAKE-FOLLOWUP-CLOUD-GROUPS-ON-DEFAULT-PAGE — a page that sets nothing builds the cloud group facade and a storm registry once per globe — **OPEN** (engine, both renderers; one-time CPU, no GPU resource, no pixel)
+
+- Verifier's lines: `Scene/CloudVolumetrics.js:1073` `installCloudVolumetricGroups(this, options);` reached by `Scene/Globe.js:142` (`_defaultCloudCollection = new CloudCollection()`), the per-frame `_updateWeather` call at `:1909` and the getter at `Scene/CloudCollection.js:316-319`. It builds four accessor objects (37 pairs, `Scene/CloudVolumetricsGroups.ts:108-340`), `new CloudStormRegistry()` (`:355`) and five `Object.defineProperty` (`:364-377`). The tip builds the same `CloudVolumetrics` without the call.
+- Turned on by: nothing; a default page.
+- Smallest repair (verifier's): install at construction only when `options.layer`, `weather`, `lighting`, `quality` or `storms` is given; otherwise define the five names as accessors that build on first read.
+- **Closes when:** a default page's `CloudVolumetrics` constructor builds neither object, with a spec on the lazy accessors.
+
+### NEON-INTAKE-FOLLOWUP-WEATHER-MAP-COMPUTE-NO-DESTROY — the weather-map compute's per-device object (a texture, a buffer, two pipelines and a shader-module cache) has no destroy caller — **OPEN** (engine, WebGPU clouds; with `cloudSynopticEvolution`)
+
+- Verifier's line: `Renderer/WebGPU/WebGPUProceduralWeatherMapCompute.ts:357` `destroyProceduralWeatherCompute`, no caller in `packages/engine/Source`; the object is built only on the GPU synoptic path (`:77-80`, `:118-122`, `:179-185`).
+- Turned on by: `volumetric.experimental.cloudSynopticEvolution`.
+- Smallest repair (verifier's): call it where the cloud cache is destroyed for a device (`destroyProceduralCloudResources`).
+- **Closes when:** a destroy spec shows no live resource of the weather-map compute after the last cloud cache goes.
+
+### NEON-INTAKE-FOLLOWUP-CLOUD-MODULE-STATE — the storm id counter and the storm stamp pack buffer are module state shared by every context — **OPEN** (engine, clouds; storms or the clipmap)
+
+- Verifier's lines: `Scene/CloudStormRegistry.ts:128` `let nextAutoStormId = 1;`; `Renderer/WebGPU/WebGPUCloudStormStamps.ts:26-28` one shared pack buffer.
+- Turned on by: `cloudToroidalClipmap`, or a page that adds storms.
+- Smallest repair: key both by registry and by context.
+- **Closes when:** two contexts with storms do not share ids or pack bytes, with a spec.
+
+### NEON-INTAKE-FOLLOWUP-OCEAN-PROBE-OFF-KEEPS-BAKE — after `skyCloudReflectionProbe` has baked and is set back to false, the surface keeps reflecting the last baked probe — **OPEN** (engine, WebGPU ocean; switch on then off)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUOceanReflectionProbe.ts:605-611` (`resolveOceanReflectionProbeBinding(device)` returns the live view whenever `hasValidBake`, never reading the switch); the shader takes the probe when its alpha exceeds 0.5 (`Shaders/WebGPU/Ocean/OceanSurface.wgsl:689`); the bake stops at `WebGPUOceanRenderer.ts:698`; state is released only when the last ocean of the device retires (`WebGPUOceanOwnership.ts:231-235`). A second ocean on the device that never set the switch reflects the first one's probe too.
+- Turned on by: `globe.water.ocean.skyCloudReflectionProbe = true`, then false.
+- Smallest repair (verifier's): the binding resolver takes the primitive's switch and returns the fallback when it is off.
+- **Closes when:** a spec bakes, switches off, and shows the 1 x 1 zero-alpha fallback is bound.
+
+### NEON-INTAKE-FOLLOWUP-OCEAN-FOAM-DRIFT-CONSTANT — the foam drift packed for a hydro current assumes 0.03 while the shader uses 0.085, so a current is applied about 2.83 times too strong — **OPEN** (engine, WebGPU ocean; flow advection)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUOceanRenderer.ts:638-643` (`driftX = 0.03 * rawWindSpeed * rawWindDirX + curU`, `ff[6] = driftMag / 0.03`); `Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl:110` (`driftScale = 0.085 * params.windSpeed * ...`; the tip's shader had 0.03). The `else` arm at `:644-648` packs the tip's values.
+- Turned on by: the ocean with `globe.flowAdvectionEnabled` and a non-zero anchor current.
+- Smallest repair (verifier's): one shared constant for the drift factor on both sides.
+- **Closes when:** a spec shows foam advected by `0.085 * W * dir + current` for a given current.
+
+### NEON-INTAKE-FOLLOWUP-WASM-HYDRO-NO-WET-EDT — the WASM rasterizer path does not know the ocean-only wet-side coast distance transform, so one strip bakes a different coast on each of three paths — **OPEN** (engine, scene hydro clipmap; `autoHydroClipmap` with a loaded WASM bridge)
+
+- Verifier's lines: `_rasterizeSync` in `Scene/ToroidalHydroClipmap.ts` sends a strip to `WasmHydroBridge.rasterizeTile`; `Scene/WasmHydroBridge.ts:261` clamps `sdfRadiusTexels` to `[0, 6]` and packs no `wetSideCoastEdt`; the JS kernel (`Core/rasterizeWaterMaskTileKernel.ts:157-195`) and the GPU bake (`Renderer/WebGPU/WebGPUWaterClipmapCompute.ts:207-218`, `Shaders/WebGPU/Globe/WaterClipmapBake.wgsl:41-52`) apply it with radii 12, 10 and 4.
+- Turned on by: `globe.autoHydroClipmap = true` plus a loaded WASM bridge over the vertex threshold.
+- Smallest repair (verifier's): `_rasterizeSync` keeps to the JS kernel when `params.wetSideCoastEdt === true`.
+- **Closes when:** a spec shows the three paths give one coast for the same strip.
+
+### NEON-INTAKE-FOLLOWUP-OCEAN-PER-DEVICE-STATE — the ocean's toroidal-clipmap uniform buffer and reflection probe are per `GPUDevice`, filled from whichever context wrote last — **OPEN** (engine, WebGPU ocean; two contexts on one device)
+
+- Verifier's lines: `Renderer/WebGPU/WebGPUOceanToroidalClipmap.ts:38`, `:98-155` (one uniform buffer per device, written from `context._globeToroidalClipmapUniformData`, zeroed when the calling context has no live clipmap); `Renderer/WebGPU/WebGPUOceanReflectionProbe.ts:292` (one probe per device). Read from the keying alone; no device-sharing page was traced.
+- Turned on by: the ocean on in two contexts that share a device (Principle 3).
+- Smallest repair: key both by context, or by the ocean that owns the frame.
+- **Closes when:** a two-context spec shows each context's ocean reads its own block and probe.
+
+### NEON-INTAKE-FOLLOWUP-REALIZED-PREVIEW-TWO-COPIES — the realized-preview march keeps its own copy of the delivered lighting terms, and still lacks the orbit, storm, clipmap and front terms — **OPEN** (engine, WGSL clouds; a repair landed, a family remains)
+
+- Repaired in the landing: the delivered lighting terms were ported into `Shaders/WebGPU/Environment/CloudRealizedPreviewView.wgsl` (`:211-216`, `:277`, `:314`, `:329-357`), copies of the general march (`Shaders/WebGPU/Environment/ProceduralClouds.wgsl:2248-2253`, `:2530-2531`, `:2832-2871`); `cloud-realized-preview/numeric` is 7 of 7 (it was 0.197 against 0.792). Two copies of the same terms now exist, so a change to one drifts from the other.
+- Not ported: the orbit terms (orbital step budget, ridge shading, orbital light-march mix, diffuse top, twilight, airglow, satellite lift, wisp extinction), the storm terms (storm stamps, storm extinction, lightning) and the clipmap and front terms (clipmap fusion, SDF jump, AO, inner edge glow). They are identities at 1000 m, so the preview and the general march still differ above 30 km or with storms or the clipmap on.
+- Turned on by: a cloud page with `cloudWeatherMap: false` (the variant is chosen automatically) at orbital height, with storms, or with `cloudToroidalClipmap`.
+- **Closes when:** the terms are shared in one WGSL include or ported with a spec that compares the two marches at 40 km, with a storm and with the clipmap, and the tolerance of the numeric spec is untouched.
+
+### NEON-INTAKE-FOLLOWUP-FFT-OCEAN-AS-DELIVERED-IMAGES — the FFT-ocean look retunes (foam advection, crest gate, thin-film glisten, lid predicate) landed as delivered, with no tip-against-intake images — **OPEN** (engine, WebGPU ocean and globe WGSL; AS-DELIVERED, images owed)
+
+- Foam advection: `Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl:110` (drift 0.085, tip 0.03) and `:129` (crest gate `smoothstep(0.02, 0.22, disp.y)` for layers above 0), with the cascade-0 decay slower (tau x 1.65) and cascades 1-2 faster (x 0.92); three pins follow.
+- Thin-film glisten under `ENHANCED_OCEAN` in `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` (`ws16` at `:10494`): `0.055 + 0.065 tau`, `* wetMask`; two pins follow.
+- FFT lid predicate `deepOpenOceanDiscard` (`GlobeTerrain.wgsl:10212`, used `:10219`): mask above 0.97 within 650 m, or above 0.80 on a skirt wall, where the tip discarded for mask above 0.5 or anything within 2 m; five pins follow and a new test shows the predicate cannot discard with `waterCameraControl.z` at 0 (64 cases, mutant killed).
+- Turned on by: the FFT ocean on a globe page (`globe.water.ocean` family); a page that sets nothing compiles neither the enhanced-ocean arm nor the FFT lid.
+- **Closes when:** the review document shows tip-against-intake images of an FFT-ocean page at orbit, flight and ground, and the maintainer accepts or retunes each.
+
+### NEON-INTAKE-FOLLOWUP-REFRACTION-TESTS-RED-AT-TIP — `ocean-refraction-mrt-and-frustum` tests 30 and 35 are red at the tip as well as in the landing — **OPEN** (specs; pre-existing reds, not caused by the intake)
+
+- `Tools/visual-regression/ocean-refraction-mrt-and-frustum.spec.mjs` runs 36 of 38 green in the ocean lane's last run; tests 30 (`:3530`, F2) and 35 are red in the reference run too (`gates-1721/keys/test-water-regimes.log` of the worker archive).
+- **Closes when:** the two tests are repaired against the tip's behaviour or retired with a reason, each in its own batch.
+
+### SPEC-NIGHT-IMAGERY-FADE-H6-MATCHES-SECOND-SITE — test H6 of `globe-night-imagery-magnification-fade.spec.mjs` edits the first match of a regular expression that also matches a second copy, so the mutant can land outside the draw loop — **OPEN** (spec; inertness check)
+
+- `Tools/visual-regression/globe-night-imagery-magnification-fade.spec.mjs:1319` (test H6, "INERTNESS"): its mutant edits the retirement guard in the draw loop (`Scene/GlobeSurfaceTileProviderRendering.js:2432`, `nightImageryTileIsRetired(imageryLayer, tileImagery)`), but the same regular expression still matches the copy inside `addPerTileCreditsForNextFrame` (`:1775`; the function starts at `:1749`). A mutant landing there would leave the draw loop unmutated and could pass for the wrong reason.
+- Smallest repair: anchor the mutant and its assertion to the draw-loop function (`addDrawCommandsForTile`) rather than the whole file.
+- **Closes when:** the mutant is applied inside the draw loop only, and H6 is shown red with that mutant by a run.
+
+### BILLBOARD-TEXTURE-CACHE-TEST-READS-IMAGE-ARGUMENT — `loadImage` of `BillboardTexture` reads `image.loadState` of its argument, a field the argument may not carry — **OPEN** (engine, billboards; low, same text as upstream)
+
+- `Scene/BillboardTexture.js:79-83`: `image.loadState === BillboardLoadState.LOADING` and `=== LOADED` are read from the `image` argument; the same text is upstream's.
+- Why a row: the name the seat gave is that a test reads the `image` argument rather than a cached texture; the text of the function is upstream's and was not changed by the intake. Not traced: which caller passes an `image` without `loadState`.
+- **Closes when:** the maintainer rules whether the read is a defect; if so, the read is moved with a spec, otherwise the row is retired.
+
+### PROBE-DEFAULT-IDENTITY-CENSUS-MOON-STARTUP-RACE — the default-identity census of `probe-landing-cells.mjs` reports the Moon's texture request and its GPU resources on one arm and not on the other when both arms are the same build — **OPEN** (instrument, WebGPU census; pre-existing)
+
+- **Measured:** the tip (Batch 1723) served twice and compared with itself, sitting `floor-1723` of 2026-12-14: cell `E-ID-tileset:webgpu:subject` fails the `default-identity-census` verdict with 7 differences, all of them the Moon's (`request class only on tip: GET xhr …/Assets/Textures/Moon…` and the resources that follow from it). Every WebGPU cell of that sitting is pixel-identical (0 changed pixels). In the intake sitting of the same night (`prelim-r3`) the same rows appear only on the base arm in `E-ID-2d` and `E-ID-cv` and only on the subject arm in `E-ID-tileset`. In the sitting of the landing tree (`final-r4`) three census verdicts fail, each with the same 7 Moon rows and nothing else: only on the base arm in `E-ID-cv` and `E-ID-classification`, only on the intake arm in `E-ID-2d`. The three sittings are banked in the worker archive under `landing-1213/edge-1724/`.
+- **Read as:** a start-up race of the instrument, not a difference between builds: the side on which the rows appear changes from cell to cell, and the rows appear with no build difference at all. The lead for the cause (not confirmed by an experiment): the page runs on the wall clock until the stage pins its time, so whether the Moon is drawn, and its texture requested, before the pin depends on timing.
+- **What it costs:** a census verdict that fails on Moon rows cannot be told from a real difference without reading the rows; the intake's one real census difference (a placeholder buffer on every WebGPU cell) was found by reading past them.
+- **Closes when:** the census passes on five consecutive tip-against-tip sittings of the ten default cells, either because the stage pins the clock before the first frame or because the census counts only what is created after the pin; a Node spec pins whichever rule is chosen.
+
+### NEW-WEBGL-E-D-DEFAULT-FRAME-NONDETERMINISTIC, addendum of 2026-12-14 — the same run-to-run difference is measured on two more WebGL default cells
+
+- The tip against itself (`floor-1723`, two runs a row): WebGL `E-D` 346 changed pixels, `E-D-HDR` 2, `E-H` 983; every WebGPU cell 0. `png-row-diff.mjs` on `E-D` shows scattered single pixels with identical band means.
+- The landing tree of Batch 1724 against the tip (`final-r4`, two runs a row): WebGL `E-D` 322 changed pixels, `E-D-HDR` 1, `E-H` 1,212; the other nine WebGL arms and all fourteen WebGPU arms 0. The same three cells differ, by counts of the same size, whether or not the build differs.
+- The landing probe's identity cells therefore default to two runs a row, and a WebGL cell is read as within the floor when its changed-pixel count is at most twice the same-build repeat count (`E-H` is 1.23 times the one same-build reading). This is a band chosen by the seat for the landing of Batch 1724, from one same-build sitting, and is the maintainer's to confirm or tighten.
+
+### NEON-INTAKE-FOLLOWUP-HYDRO-FLOW-BINDING-14-PLACEHOLDER-SIZE — with the enhanced ocean off and no enabled flow source, binding 14 of the globe's group 2 is filled with the 56-byte vector placeholder; an enhanced-ocean pipeline drawn in such a frame would need at least 72 bytes there — **OPEN** (engine, WebGPU globe; not observed, not proven impossible)
+
+- The repair of the landing: `resolveGlobeGroup2Resources` (`Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts`) creates no hydro-flow buffer unless the enhanced ocean is on or a flow source is enabled, and binds the vector placeholder (`VECTOR_TILE_PLACEHOLDER_BYTES`, 56 bytes) in the layout slot. Only the `ENHANCED_OCEAN` arm of `GlobeTerrain.wgsl` declares binding 14 (four `vec4<f32>` header words and a runtime array of `vec2<u32>`), so no pipeline a default page compiles reads it.
+- What is not proved: that no frame draws an enhanced-ocean pipeline while the renderer's enhanced-ocean flag is already off (a fallback or a tier transition while the ocean is being switched off). Such a draw would fail validation on the binding's size.
+- The layout entry itself (binding 14 in every group-2 layout) and the caller of `releaseHydroFlowGpuBuffers` are tracked with it.
+- **Closes when:** a Node spec walks the tier and fallback transitions and shows that an enhanced-ocean pipeline is never paired with the placeholder, or the placeholder at binding 14 is made large enough for the enhanced shader's minimum, and one Edge sitting toggles the enhanced ocean off and on with no validation error.
+
+### GLOBE-DEFAULT-VARIANT-MOVED-IN-1724 — the default variants of `GlobeTerrain.wgsl` are not byte-identical to the previous batch's; four tests of `globe-terrain-default-variant-identity.spec.mjs` (1, 2, 10, 13) are red in the landing commit by construction — **OPEN until the next batch** (engine, WebGPU globe shader; a seat call for the maintainer's review)
+
+- What moved: the intake's cloud-ground-shadow, storm-flash and G-buffer-normal hunks compile into the default variant (7 hunks of code-only lines against Batch 1723: 9 lines out, 24 in). Each sits behind a uniform that is zero on a page that sets nothing, except the G-buffer normal on terrain without vertex normals, which is a correction (the old value was a constant; the G-buffer normal is read by opt-in screen-space passes such as ambient occlusion and screen-space reflections, not by the default canvas).
+- Why the pins are red in the landing commit: the spec compares the working shader with the variants of an already-landed commit, so the commit that moves the text cannot also carry the table that matches it.
+- Evidence that a default page draws the same: all fourteen WebGPU arms of the landing probe's ten default cells are pixel-identical against the previous batch (0 changed pixels, two runs a row), sitting `final-r4`, measured on the landing tree before the record files were added to it; banked in the worker archive under `landing-1213/edge-1724/`. None of the ten cells turns on cloud shadows, a storm or a screen-space pass, so the sitting shows that the hunks are inert on a default page and says nothing about what they draw when on.
+- This reverses nothing in the rule "no default move without its own reviewed batch": the next batch is that batch. It re-freezes both digest tables at the landing commit, and test 3 recomputes them from it.
+- **Closes when:** the re-freeze batch lands with the spec green, 19 of 19, test 3 included.

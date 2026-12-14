@@ -305,12 +305,56 @@ export function writeCloudDensityOriginPhases(
 }
 
 /**
+ * Computes a tangent-plane horizontal wind displacement in ECEF metres at
+ * `(worldX, worldY, worldZ)` using the local East-North-Up (ENU) basis.
+ *
+ * Replaces the legacy ECEF Y-up offset `(windX, 0, windY)` which blew clouds
+ * vertically out of the atmosphere near the equator. Falls back to `(dE, 0, dN)`
+ * only when the origin is near `(0, 0, 0)` (synthetic flat unit-test fixtures).
+ */
+export function computeCloudEnuWindDisplacement(
+  worldX: number,
+  worldY: number,
+  worldZ: number,
+  windEast: number,
+  windNorth: number,
+  advectionMeters: number,
+): [number, number, number] {
+  const dE = windEast * advectionMeters;
+  const dN = windNorth * advectionMeters;
+  const r = Math.hypot(worldX, worldY, worldZ);
+  if (!(r > 1.0) || advectionMeters === 0) {
+    return [dE, 0, dN];
+  }
+  const ux = worldX / r;
+  const uy = worldY / r;
+  const uz = worldZ / r;
+  const hLen = Math.hypot(ux, uy);
+  let ex: number;
+  let ey: number;
+  let ez: number;
+  if (hLen > 1e-4) {
+    ex = -uy / hLen;
+    ey = ux / hLen;
+    ez = 0;
+  } else {
+    ex = 1;
+    ey = 0;
+    ez = 0;
+  }
+  const nx = uy * ez - uz * ey;
+  const ny = uz * ex - ux * ez;
+  const nz = ux * ey - uy * ex;
+  return [ex * dE + nx * dN, ey * dE + ny * dN, ez * dE + nz * dN];
+}
+
+/**
  * Write texture-domain phases after applying cloud advection in CPU f64.
  *
  * Keeping `windSpeed * timeSeconds` out of WGSL prevents long timeline scrubs
  * from quantizing a planet-scale displacement to f32 before the periodic phase
- * is taken. The historical LIVE route still receives its original f32 time
- * uniform; this helper is for the new baked planet-domain route only.
+ * is taken. Uses true local ENU tangent displacement so horizontal wind never
+ * blows vertically into space at low latitudes.
  */
 export function writeCloudDensityAdvectedOriginPhases(
   target: Float32Array,
@@ -325,12 +369,20 @@ export function writeCloudDensityAdvectedOriginPhases(
   timeSeconds: number,
 ): void {
   const advectionMeters = windSpeed * timeSeconds;
+  const [dx, dy, dz] = computeCloudEnuWindDisplacement(
+    worldX,
+    worldY,
+    worldZ,
+    windDirectionX,
+    windDirectionY,
+    advectionMeters,
+  );
   writeCloudDensityOriginPhases(
     target,
     targetOffset,
-    worldX + windDirectionX * advectionMeters,
-    worldY,
-    worldZ + windDirectionY * advectionMeters,
+    worldX + dx,
+    worldY + dy,
+    worldZ + dz,
     puffSize,
   );
 }
@@ -338,10 +390,8 @@ export function writeCloudDensityAdvectedOriginPhases(
 /**
  * Encode the advected, unrotated morphology origin in canonical noise units.
  *
- * The shader evaluates `high + (low + cameraRelativeNoise)`. This preserves
- * the historical ECEF x/y/z orientation needed by analytic morphology while
- * avoiding wrapped-domain seams and camera-relative swimming. The two vec3
- * rows are written in place without temporary vectors or typed-array views.
+ * The shader evaluates `high + (low + cameraRelativeNoise)`. Uses the same
+ * local ENU tangent displacement as `writeCloudDensityAdvectedOriginPhases`.
  */
 export function writeCloudMorphologyOriginHighLow(
   target: Float32Array,
@@ -355,11 +405,17 @@ export function writeCloudMorphologyOriginHighLow(
   timeSeconds: number,
 ): void {
   const advectionMeters = windSpeed * timeSeconds;
-  const noiseX =
-    (worldX + windDirectionX * advectionMeters) * CLOUD_DENSITY_WORLD_TO_NOISE;
-  const noiseY = worldY * CLOUD_DENSITY_WORLD_TO_NOISE;
-  const noiseZ =
-    (worldZ + windDirectionY * advectionMeters) * CLOUD_DENSITY_WORLD_TO_NOISE;
+  const [dx, dy, dz] = computeCloudEnuWindDisplacement(
+    worldX,
+    worldY,
+    worldZ,
+    windDirectionX,
+    windDirectionY,
+    advectionMeters,
+  );
+  const noiseX = (worldX + dx) * CLOUD_DENSITY_WORLD_TO_NOISE;
+  const noiseY = (worldY + dy) * CLOUD_DENSITY_WORLD_TO_NOISE;
+  const noiseZ = (worldZ + dz) * CLOUD_DENSITY_WORLD_TO_NOISE;
   const highX = Math.fround(noiseX);
   const highY = Math.fround(noiseY);
   const highZ = Math.fround(noiseZ);

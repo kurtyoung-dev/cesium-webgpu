@@ -25,6 +25,7 @@
  */
 
 /// <reference types="@webgpu/types" />
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 
 /**
  * Represents a single allocation within a ring buffer page.
@@ -362,7 +363,8 @@ export class WebGPURingBufferAllocator {
         continue;
       }
       const byteLength = page.dirtyEnd - page.dirtyStart;
-      this._device.queue.writeBuffer(
+      stageFrameBufferWrite(
+        this._device,
         page.buffer,
         page.dirtyStart,
         page.staging.buffer,

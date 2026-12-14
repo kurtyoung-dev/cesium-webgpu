@@ -118,8 +118,14 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
 const CLOUD_WGSL =
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl";
+const CLOUD_LIGHTING_WGSL =
+  "packages/engine/Source/Shaders/WebGPU/Environment/CloudLightingAndTransport.wgsl";
+const CLOUD_GEOMETRY_WGSL =
+  "packages/engine/Source/Shaders/WebGPU/Environment/CloudGeometryENU.wgsl";
+const CLOUD_FIELD_WGSL =
+  "packages/engine/Source/Shaders/WebGPU/Environment/CloudFieldAndStamps.wgsl";
 const SHADER_DIR = "packages/engine/Source/Shaders/WebGPU";
-const shippedSource = read(CLOUD_WGSL);
+const shippedSource = `${read(CLOUD_GEOMETRY_WGSL)}\n${read(CLOUD_FIELD_WGSL)}\n${read(CLOUD_LIGHTING_WGSL)}\n${read(CLOUD_WGSL)}`;
 
 // The preset table is imported (Node 22 strips types, and this module has no
 // relative imports, so it needs no resolver hook). Reading it as text would

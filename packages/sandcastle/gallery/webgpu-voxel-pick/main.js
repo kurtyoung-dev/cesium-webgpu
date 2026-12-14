@@ -70,8 +70,28 @@ ProceduralBoxProvider.prototype.requestData = function (options) {
   return Promise.resolve(Cesium.VoxelContent.fromMetadataArray([data]));
 };
 
+const customShader = new Cesium.CustomShader({
+  fragmentShaderText: `
+    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+      vec4 c = fsInput.metadata.color;
+      material.diffuse = c.rgb;
+      material.alpha = 0.92;
+    }
+  `,
+  wgslFragmentShaderText: `
+    fn czm_voxelCustomFragmentMain(
+      fsInput: czm_voxelCustomFragmentInput,
+      material: ptr<function, czm_voxelCustomMaterial>
+    ) {
+      (*material).diffuse = fsInput.metadata.color.rgb;
+      (*material).alpha = 0.92;
+    }
+  `,
+});
+
 const voxelPrimitive = new Cesium.VoxelPrimitive({
   provider: new ProceduralBoxProvider(),
+  customShader: customShader,
 });
 voxelPrimitive.nearestSampling = true;
 voxelPrimitive.stepSize = 0.7;
@@ -83,7 +103,11 @@ camera.flyToBoundingSphere(voxelPrimitive.boundingSphere, {
 
 const handler = new Cesium.ScreenSpaceEventHandler(scene.canvas);
 handler.setInputAction((movement) => {
-  const picked = scene.pick(movement.position);
+  const voxelCell =
+    typeof scene.pickVoxel === "function"
+      ? scene.pickVoxel(movement.position)
+      : undefined;
+  const picked = voxelCell ?? scene.pick(movement.position);
   if (!Cesium.defined(picked)) {
     pickResultEl.textContent = "(no primitive at cursor)";
     return;
@@ -91,13 +115,17 @@ handler.setInputAction((movement) => {
 
   const primitive = picked.primitive;
   const isVoxel = primitive instanceof Cesium.VoxelPrimitive;
+  const sampleInfo =
+    voxelCell && typeof voxelCell.getProperty === "function"
+      ? `cell (${voxelCell.tileIndex ?? 0}) color=${JSON.stringify(voxelCell.getProperty("color"))}`
+      : (picked.id ?? "(voxel volume)");
   pickResultEl.innerHTML = [
     `<span class="label">primitive:</span> ${
       isVoxel ? "VoxelPrimitive" : primitive?.constructor?.name
     }`,
-    `<span class="label">id:</span> ${picked.id ?? "(no id payload)"}`,
+    `<span class="label">hit:</span> ${sampleInfo}`,
     isVoxel
-      ? `<span class="label">match:</span> YES (Batch 53 fragmentPickMain)`
+      ? `<span class="label">match:</span> YES (WebGPU Voxel Pick)`
       : `<span class="label">match:</span> not the voxel`,
   ].join("<br>");
 }, Cesium.ScreenSpaceEventType.LEFT_CLICK);

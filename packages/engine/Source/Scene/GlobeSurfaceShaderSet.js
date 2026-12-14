@@ -92,6 +92,7 @@ class GlobeSurfaceShader {
  * @property {boolean} [hasWaterMask]
  * @property {boolean} [showReflectiveOcean]
  * @property {boolean} [showOceanWaves]
+ * @property {boolean} [applyHydroFlowAdvection] Whether ocean waves are carried along the hydro-flow clipmap; read only with `showOceanWaves`.
  * @property {boolean} [enableLighting]
  * @property {boolean} [dynamicAtmosphereLighting]
  * @property {boolean} [dynamicAtmosphereLightingFromSun]
@@ -233,6 +234,8 @@ class GlobeSurfaceShaderSet {
     const hasWaterMask = options.hasWaterMask;
     const showReflectiveOcean = options.showReflectiveOcean;
     const showOceanWaves = options.showOceanWaves;
+    const applyHydroFlowAdvection =
+      showOceanWaves && options.applyHydroFlowAdvection === true;
     const enableLighting = options.enableLighting;
     const dynamicAtmosphereLighting = options.dynamicAtmosphereLighting;
     const dynamicAtmosphereLightingFromSun =
@@ -350,7 +353,8 @@ class GlobeSurfaceShaderSet {
       (applySurfaceWeathering ? 0x80000000000 : 0) + // bit 43, fork
       (applyTerrainPbrSynthesis ? 0x100000000000 : 0) + // bit 44, fork
       (applyEnhancedOcean ? 0x200000000000 : 0) + // bit 45, fork
-      (applyOceanShoreDetail ? 0x400000000000 : 0); // bit 46, fork
+      (applyOceanShoreDetail ? 0x400000000000 : 0) + // bit 46, fork
+      (applyHydroFlowAdvection ? 0x800000000000 : 0); // bit 47, fork
 
     let currentClippingShaderState = 0;
     if (defined(clippingPlanes) && clippingPlanes.length > 0) {
@@ -478,6 +482,9 @@ class GlobeSurfaceShaderSet {
       }
       if (showOceanWaves) {
         fs.defines.push("SHOW_OCEAN_WAVES");
+      }
+      if (applyHydroFlowAdvection) {
+        fs.defines.push("HYDRO_FLOW_ADVECTION");
       }
       if (colorToAlpha) {
         fs.defines.push("APPLY_COLOR_TO_ALPHA");

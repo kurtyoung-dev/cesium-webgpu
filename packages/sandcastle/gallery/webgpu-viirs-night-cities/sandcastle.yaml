@@ -1,7 +1,9 @@
-title: WebGPU VIIRS Night Cities & Skyglow
-description: "Opt-in NASA VIIRS Black Marble + Overture urban corridor night emission (ViirsNightCityController) feeding pre-tonemap linear-HDR skyglow scattering contributors cleanly without modifying default scenes."
+title: "WebGPU Global VIIRS Night Cities & Skyglow [WIP]"
+description: "[WIP] Global 64-corridor permissive NASA VIIRS Black Marble catalog, globe night imagery, and async tileProvider streaming groundwork feeding pre-tonemap linear-HDR atmospheric skyglow anywhere on Earth's night side."
 labels:
   - WebGPU
   - Showcases
   - Atmosphere
   - Visuals
+  - WIP
+thumbnail: thumbnail.jpg

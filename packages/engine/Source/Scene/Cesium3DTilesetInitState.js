@@ -75,6 +75,9 @@ function initializeCesium3DTilesetCoreState(tileset, options) {
   if (tileset._delightPhotogrammetry) {
     setPhotogrammetryDelighterActive(tileset, true);
   }
+  tileset._delightPhotogrammetryThrottle = Boolean(
+    options.delightPhotogrammetryThrottle,
+  );
   tileset._nightCityEmission = Boolean(options.nightCityEmission);
 
   tileset._cullWithChildrenBounds = options.cullWithChildrenBounds ?? true;

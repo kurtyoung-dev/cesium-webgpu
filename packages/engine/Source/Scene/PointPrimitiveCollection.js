@@ -130,6 +130,9 @@ class PointPrimitiveCollection {
     this._propertiesChanged = new Uint32Array(NUMBER_OF_PROPERTIES);
 
     this._maxPixelSize = 1.0;
+    this._frBoundsAggregatesDirty = true;
+    // Latched from frameState.skipSettledCollectionScans on every update.
+    this._skipSettledScans = false;
 
     this._baseVolume = new BoundingSphere();
     this._baseVolumeWC = new BoundingSphere();
@@ -303,6 +306,7 @@ class PointPrimitiveCollection {
 
     this._pointPrimitives.push(p);
     this._createVertexArray = true;
+    this._frBoundsAggregatesDirty = true;
 
     return p;
   }
@@ -335,6 +339,7 @@ class PointPrimitiveCollection {
       this._pointPrimitives[pointPrimitive._index] = null; // Removed later
       this._pointPrimitivesRemoved = true;
       this._createVertexArray = true;
+      this._frBoundsAggregatesDirty = true;
       pointPrimitive._destroy();
       return true;
     }
@@ -367,6 +372,7 @@ class PointPrimitiveCollection {
     this._pointPrimitivesRemoved = false;
 
     this._createVertexArray = true;
+    this._frBoundsAggregatesDirty = true;
   }
 
   /**
@@ -379,6 +385,7 @@ class PointPrimitiveCollection {
     }
 
     ++this._propertiesChanged[propertyChanged];
+    this._frBoundsAggregatesDirty = true;
   }
 
   /**
@@ -395,12 +402,39 @@ class PointPrimitiveCollection {
    * @private
    */
   _consumeDirtyState() {
-    const pointPrimitives = this._pointPrimitives;
-    const length = pointPrimitives.length;
-    for (let i = 0; i < length; ++i) {
-      const pointPrimitive = pointPrimitives[i];
-      if (defined(pointPrimitive)) {
-        pointPrimitive._dirty = false;
+    if (!this._skipSettledScans) {
+      const pointPrimitives = this._pointPrimitives;
+      const length = pointPrimitives.length;
+      for (let i = 0; i < length; ++i) {
+        const pointPrimitive = pointPrimitives[i];
+        if (defined(pointPrimitive)) {
+          pointPrimitive._dirty = false;
+        }
+      }
+    } else {
+      // Clear only what was marked: nothing on a settled frame, every point
+      // after a rebuild, otherwise the points queued for update.
+      const dirtyCount = this._pointPrimitivesToUpdateIndex;
+      if (!this._createVertexArray && dirtyCount === 0) {
+        return;
+      }
+      if (this._createVertexArray) {
+        const pointPrimitives = this._pointPrimitives;
+        const length = pointPrimitives.length;
+        for (let i = 0; i < length; ++i) {
+          const pointPrimitive = pointPrimitives[i];
+          if (defined(pointPrimitive)) {
+            pointPrimitive._dirty = false;
+          }
+        }
+      } else {
+        const toUpdate = this._pointPrimitivesToUpdate;
+        for (let i = 0; i < dirtyCount; ++i) {
+          const pointPrimitive = toUpdate[i];
+          if (defined(pointPrimitive)) {
+            pointPrimitive._dirty = false;
+          }
+        }
       }
     }
     this._pointPrimitivesToUpdate.length = 0;
@@ -1321,18 +1355,43 @@ function updateMode(pointPrimitiveCollection, frameState) {
  * @private
  */
 function computeBoundingVolumeForFeatureRenderer(collection, frameState) {
-  collection._maxPixelSize = 1.0;
-  const points = collection._pointPrimitives;
-  const length = points.length;
-  for (let i = 0; i < length; ++i) {
-    const point = points[i];
-    if (!defined(point)) {
-      continue;
+  collection._skipSettledScans = frameState.skipSettledCollectionScans === true;
+  if (!collection._skipSettledScans) {
+    collection._maxPixelSize = 1.0;
+    const points = collection._pointPrimitives;
+    const length = points.length;
+    for (let i = 0; i < length; ++i) {
+      const point = points[i];
+      if (!defined(point)) {
+        continue;
+      }
+      collection._maxPixelSize = Math.max(
+        collection._maxPixelSize,
+        point.pixelSize + point.outlineWidth,
+      );
     }
-    collection._maxPixelSize = Math.max(
-      collection._maxPixelSize,
-      point.pixelSize + point.outlineWidth,
-    );
+  } else if (
+    // With scene.skipSettledCollectionScans, the largest point size is
+    // re-derived only after a point was added, removed or changed.
+    collection._frBoundsAggregatesDirty ||
+    collection._createVertexArray ||
+    collection._pointPrimitivesToUpdateIndex > 0
+  ) {
+    let maxPixelSize = 1.0;
+    const points = collection._pointPrimitives;
+    const length = points.length;
+    for (let i = 0; i < length; ++i) {
+      const point = points[i];
+      if (!defined(point)) {
+        continue;
+      }
+      const totalSize = point._pixelSize + point._outlineWidth;
+      if (totalSize > maxPixelSize) {
+        maxPixelSize = totalSize;
+      }
+    }
+    collection._maxPixelSize = maxPixelSize;
+    collection._frBoundsAggregatesDirty = false;
   }
 
   if (collection._boundingVolumeDirty) {

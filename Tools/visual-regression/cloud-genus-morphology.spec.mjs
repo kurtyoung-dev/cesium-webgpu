@@ -57,40 +57,22 @@ import {
   genusPhaseDeltaFor,
   GENUS_PHASE_G_LIMIT,
 } from "./lib/cloud-genus-morphology-model.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 
-const cloudShaderSource =
-  defaultVariant(
-    read(
-      "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
-    ),
-  ) +
-  "\n" +
-  defaultVariant(
-    read(
-      "packages/engine/Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl",
-    ),
-  );
-const domainSource = defaultVariant(
-  read(
-    "packages/engine/Source/Shaders/WebGPU/Environment/CloudDensityDomain.wgsl",
-  ),
+// The march as the renderer compiles it: PROCEDURAL_CLOUDS_SOURCE through the
+// shared assembler (it includes CloudViewIntegration.wgsl and
+// CloudWeatherMaterial.wgsl).
+const cloudMarchSource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
 );
+const cloudShaderSource = defaultVariant(cloudMarchSource);
 const typedCloudShaderSource = preprocess(
-  [
-    read(
-      "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
-    ),
-    read(
-      "packages/engine/Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl",
-    ),
-    read(
-      "packages/engine/Source/Shaders/WebGPU/Environment/CloudWeatherMaterial.wgsl",
-    ),
-  ].join("\n"),
+  cloudMarchSource,
   0,
   0,
   shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
@@ -778,22 +760,8 @@ test("naga validates the cloud shader with the per-genus morphology", async () =
     ),
   });
   assert.doesNotThrow(() =>
-    naga.validate_wgsl(
-      `${domainSource}\n${[
-        "CloudMarchSampling.wgsl",
-        "CloudSolarLighting.wgsl",
-        "CloudAerialTransport.wgsl",
-        "CloudAirLight.wgsl",
-        "CloudRayEllipsoid.wgsl",
-        "CloudLightMarch.wgsl",
-        "CloudDeckResolve.wgsl",
-      ]
-        .map((name) =>
-          defaultVariant(
-            read("packages/engine/Source/Shaders/WebGPU/Environment/" + name),
-          ),
-        )
-        .join("\n")}\n${cloudShaderSource}`,
-    ),
+    // The default variant of the whole composed march, as the renderer
+    // compiles it.
+    naga.validate_wgsl(cloudShaderSource),
   );
 });

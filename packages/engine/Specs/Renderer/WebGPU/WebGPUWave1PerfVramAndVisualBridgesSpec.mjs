@@ -239,6 +239,7 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
           setSkyViewView() {},
           setMultipleScatterView() {},
           setUseMultiScatterLut() {},
+          setHillaireLutViews() {},
           setFroxelEnabled() {},
           setCloudShadowView() {},
           setFrameData(d) {

@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { preprocess, ShaderDefineHi as H } from "./lib/wgsl-variant.mjs";
 import { compileFunction, stripComments } from "./lib/wgsl-mini-eval.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
@@ -41,8 +42,14 @@ function model() {
       silverLiningIntensity: 0.1,
       isotropicFloor: 0.03,
     };
+  // The march as the renderer compiles it, through the shared assembler.
   const hg = compileFunction(
-    stripComments(read("ProceduralClouds.wgsl")),
+    stripComments(
+      composeRendererTemplate(
+        "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+        "PROCEDURAL_CLOUDS_SOURCE",
+      ),
+    ),
     "hgPhase",
     { PI: Math.PI },
   );

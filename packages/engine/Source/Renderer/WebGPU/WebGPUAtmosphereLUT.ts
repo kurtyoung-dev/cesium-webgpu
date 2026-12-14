@@ -78,6 +78,25 @@ export interface AtmosphereLUTResources {
   // path does not read it.
   skyView: GPUTexture;
   skyViewView: GPUTextureView;
+  // Hillaire (2020) additive LUTs: horizon-warped 256x64 transmittance and
+  // sun-independent 32x32 multi-scattering Psi_ms(cosSunZenith, altitude), both
+  // baked only when medium parameters change. They are null until the first
+  // Hillaire dispatch creates them (`ensureHillaireLUTTextures`); the default
+  // bake allocates neither. The linear transmittance and view-ray
+  // multiple-scatter tables are separate and unaffected.
+  transmittanceWarped: GPUTexture | null;
+  transmittanceWarpedView: GPUTextureView | null;
+  multiScatterPsi: GPUTexture | null;
+  multiScatterPsiView: GPUTextureView | null;
+  hillaireStaticKey: string | null;
+  hillaireStaticReady: boolean;
+  hillaireSkyViewActive: boolean;
+  hillaireTransmittanceBgl: GPUBindGroupLayout | null;
+  hillaireTransmittanceBg: GPUBindGroup | null;
+  hillaireMsPsiBgl: GPUBindGroupLayout | null;
+  hillaireMsPsiBg: GPUBindGroup | null;
+  hillaireSkyViewBgl: GPUBindGroupLayout | null;
+  hillaireSkyViewBg: GPUBindGroup | null;
   // Sampler + group-1 bind group for the extended passes (read single-scatter
   // + transmittance as sampled inputs, write multiple-scatter + irradiance).
   extendedSampler: GPUSampler | null;
@@ -122,6 +141,50 @@ export function destroyAtmosphereLUTResources(
   ];
   for (const resource of ownedResources) {
     tryDestroyGpuResource(resource);
+  }
+  // The Hillaire pair exists only after a Hillaire dispatch.
+  if (resources.transmittanceWarped) {
+    tryDestroyGpuResource(resources.transmittanceWarped);
+  }
+  if (resources.multiScatterPsi) {
+    tryDestroyGpuResource(resources.multiScatterPsi);
+  }
+}
+
+/**
+ * Creates the two Hillaire textures on the first Hillaire dispatch. The
+ * default bake never calls this, so a sky that does not take the Hillaire path
+ * holds only the seven default LUT textures.
+ */
+export function ensureHillaireLUTTextures(
+  resources: AtmosphereLUTResources,
+  device: GPUDevice,
+): void {
+  if (resources.transmittanceWarped && resources.multiScatterPsi) {
+    return;
+  }
+  const usage =
+    GPUTextureUsage.STORAGE_BINDING |
+    GPUTextureUsage.TEXTURE_BINDING |
+    GPUTextureUsage.COPY_SRC;
+  if (!resources.transmittanceWarped) {
+    resources.transmittanceWarped = device.createTexture({
+      label: "AtmosphereLUT_Hillaire_TransmittanceWarped",
+      size: { width: resources.width, height: resources.transmittanceHeight },
+      format: "rgba16float",
+      usage,
+    });
+    resources.transmittanceWarpedView =
+      resources.transmittanceWarped.createView();
+  }
+  if (!resources.multiScatterPsi) {
+    resources.multiScatterPsi = device.createTexture({
+      label: "AtmosphereLUT_Hillaire_MultiScatterPsi",
+      size: { width: 32, height: 32 },
+      format: "rgba16float",
+      usage,
+    });
+    resources.multiScatterPsiView = resources.multiScatterPsi.createView();
   }
 }
 
@@ -180,6 +243,9 @@ export function ensureAtmosphereLUTResources(
   // The separate sun-relative sky-view LUT is exposed for `useScatteringLut`;
   // the legacy inscatter view remains unchanged.
   skyViewView: GPUTextureView;
+  // The Hillaire pair, null until the first Hillaire dispatch creates it.
+  transmittanceWarpedView: GPUTextureView | null;
+  multiScatterPsiView: GPUTextureView | null;
 } | null {
   const cached = host._atmosphereLutResources;
   if (!shouldRebuildAtmosphereLUTResources(cached, device)) {
@@ -190,6 +256,8 @@ export function ensureAtmosphereLUTResources(
       moonInscatterView: cached!.moonInscatterView,
       multipleScatterView: cached!.multipleScatterView,
       skyViewView: cached!.skyViewView,
+      transmittanceWarpedView: cached!.transmittanceWarpedView,
+      multiScatterPsiView: cached!.multiScatterPsiView,
     };
   }
   host._atmosphereLutResources = null;
@@ -300,6 +368,19 @@ export function ensureAtmosphereLUTResources(
     irradianceView: irradiance.createView(),
     skyView,
     skyViewView: skyView.createView(),
+    transmittanceWarped: null,
+    transmittanceWarpedView: null,
+    multiScatterPsi: null,
+    multiScatterPsiView: null,
+    hillaireStaticKey: null,
+    hillaireStaticReady: false,
+    hillaireSkyViewActive: false,
+    hillaireTransmittanceBgl: null,
+    hillaireTransmittanceBg: null,
+    hillaireMsPsiBgl: null,
+    hillaireMsPsiBg: null,
+    hillaireSkyViewBgl: null,
+    hillaireSkyViewBg: null,
     extendedSampler: null,
     extendedBindGroupLayout: null,
     extendedBindGroup: null,
@@ -317,6 +398,9 @@ export function ensureAtmosphereLUTResources(
     moonInscatterView: host._atmosphereLutResources.moonInscatterView,
     multipleScatterView: host._atmosphereLutResources.multipleScatterView,
     skyViewView: host._atmosphereLutResources.skyViewView,
+    transmittanceWarpedView:
+      host._atmosphereLutResources.transmittanceWarpedView,
+    multiScatterPsiView: host._atmosphereLutResources.multiScatterPsiView,
   };
 }
 
@@ -686,3 +770,8 @@ export function dispatchAtmosphereExtendedLUT(
 
   return msOk && irrOk && svOk;
 }
+
+export {
+  dispatchAtmosphereHillaireLUT,
+  type AtmosphereHillaireLUTParams,
+} from "./WebGPUAtmosphereHillaireLUT.js";

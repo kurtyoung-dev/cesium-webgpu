@@ -40,6 +40,11 @@ import {
 } from "./WebGPUCloudDestroyLifecycle.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
 import {
+  computeCloudWindAdvectionDelta,
+  resolveCheckerboardBayerSlot,
+} from "./WebGPUCloudCheckerboard.js";
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
+import {
   CLOUD_ATTACHMENT_DEFAULT_DEPTH_NORMALIZATION_METERS,
   CLOUD_ATTACHMENT_UNIFORM_BYTES,
   CLOUD_EMITTED_ATTACHMENTS,
@@ -649,6 +654,7 @@ export function encodeCloudAttachmentsAndTemporalResolve(
   temporalReprojectionSupported: boolean,
   multiDeckOn: boolean,
   cloudPreset: CloudTierPreset,
+  useCheckerboard = false,
 ): GPUTextureView {
   const counters = cache.observability;
   const stages = cache.cpuStages;
@@ -661,9 +667,19 @@ export function encodeCloudAttachmentsAndTemporalResolve(
     temporalFrustum instanceof OrthographicFrustum ||
     temporalFrustum instanceof OrthographicOffCenterFrustum;
 
+  const curCameraPos = us?.cameraPosition ?? camPos;
+  const windAdv = computeCloudWindAdvectionDelta(
+    cache,
+    config,
+    cloudPreset,
+    curCameraPos,
+    temporalActive || attachmentStageActive,
+    data[35],
+  );
+
   if (attachmentStageActive) {
     if (attachmentsReady && cache.attachmentUniformBuffer) {
-      const attachmentCurrentCamera = us?.cameraPosition ?? camPos;
+      const attachmentCurrentCamera = curCameraPos;
       const attachmentPreviousCamera = us?.previousCameraPosition;
       const attachmentReprojectionValid =
         matrix4IsFinite(us?.previousViewProjectionRelativeToEye) &&
@@ -687,13 +703,13 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       inputs.cameraGeodeticHeight =
         frameState.camera?.positionCartographic?.height ?? 0.0;
       inputs.cameraDeltaX = attachmentReprojectionValid
-        ? attachmentCurrentCamera!.x - attachmentPreviousCamera!.x
+        ? attachmentCurrentCamera!.x - attachmentPreviousCamera!.x - windAdv.wdx
         : 0.0;
       inputs.cameraDeltaY = attachmentReprojectionValid
-        ? attachmentCurrentCamera!.y - attachmentPreviousCamera!.y
+        ? attachmentCurrentCamera!.y - attachmentPreviousCamera!.y - windAdv.wdy
         : 0.0;
       inputs.cameraDeltaZ = attachmentReprojectionValid
-        ? attachmentCurrentCamera!.z - attachmentPreviousCamera!.z
+        ? attachmentCurrentCamera!.z - attachmentPreviousCamera!.z - windAdv.wdz
         : 0.0;
       inputs.depthNormalizationMeters =
         data[145] > 0.0
@@ -803,14 +819,15 @@ export function encodeCloudAttachmentsAndTemporalResolve(
         Number.isFinite(previousCamera.y) &&
         Number.isFinite(previousCamera.z);
       const cameraDeltaX = transformsValid
-        ? currentCamera.x - previousCamera.x
+        ? currentCamera.x - previousCamera.x - windAdv.wdx
         : 0.0;
       const cameraDeltaY = transformsValid
-        ? currentCamera.y - previousCamera.y
+        ? currentCamera.y - previousCamera.y - windAdv.wdy
         : 0.0;
       const cameraDeltaZ = transformsValid
-        ? currentCamera.z - previousCamera.z
+        ? currentCamera.z - previousCamera.z - windAdv.wdz
         : 0.0;
+      const adaptiveBlend = windAdv.adaptiveBlend;
       const layerBottom = config.cloudLayerBottom ?? 1500.0;
       const layerTop = config.cloudLayerTop ?? 4000.0;
       const historySample = cache.temporalHistorySample;
@@ -875,10 +892,7 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       td[to++] = data[120];
       td[to++] = data[121];
       td[to++] = data[122];
-      td[to++] = Math.max(
-        1 / 16,
-        Math.min(1, cloudPreset.temporalUpdateFraction || 1 / 8),
-      );
+      td[to++] = adaptiveBlend;
       td[to++] = data[124];
       td[to++] = data[125];
       td[to++] = data[126];
@@ -890,7 +904,10 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       td[to++] = layerBottom;
       td[to++] = layerTop;
       td[to++] = cache.halfHeight;
-      td[to++] = 0.0;
+      td[to++] = resolveCheckerboardBayerSlot(
+        useCheckerboard,
+        Math.round(data[76]),
+      );
       td[to++] = deckBounds[0][0];
       td[to++] = deckBounds[0][1];
       td[to++] = deckBounds[1][0];
@@ -903,18 +920,27 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       td[to++] = temporalResetReasons;
       td[to++] = frameState.frameNumber;
       td[to++] = 0.0;
-      device.queue.writeBuffer(cache.temporalUniformBuffer, 0, td);
+      stageFrameBufferWrite(device, cache.temporalUniformBuffer, 0, td);
 
       const consumeReconstruction =
+        !useCheckerboard &&
         cache.reconstructionEnabled &&
         cache.attachmentRenderedThisFrame &&
         ensureCloudTemporalConsumeBindGroups(device, cache, lease);
-      const temporalBindGroup = consumeReconstruction
-        ? cache.temporalConsumeBindGroups[readIdx]!
-        : cache.temporalBindGroups[readIdx]!;
+      const checkerboardReady =
+        useCheckerboard &&
+        !!cache.temporalCheckerboardPipeline &&
+        !!cache.temporalCheckerboardBindGroups?.[readIdx];
+      const temporalBindGroup = checkerboardReady
+        ? cache.temporalCheckerboardBindGroups![readIdx]!
+        : consumeReconstruction
+          ? cache.temporalConsumeBindGroups[readIdx]!
+          : cache.temporalBindGroups[readIdx]!;
       const temporalPass = encoder.beginRenderPass(
         timedCloudPass(context, {
-          label: "CloudTemporalResolve pass",
+          label: checkerboardReady
+            ? "CloudTemporalResolve checkerboard pass"
+            : "CloudTemporalResolve pass",
           colorAttachments: [
             {
               view: writeView,
@@ -925,9 +951,11 @@ export function encodeCloudAttachmentsAndTemporalResolve(
         }),
       );
       temporalPass.setPipeline(
-        consumeReconstruction
-          ? cache.temporalConsumePipeline!
-          : cache.temporalPipeline,
+        checkerboardReady
+          ? cache.temporalCheckerboardPipeline!
+          : consumeReconstruction
+            ? cache.temporalConsumePipeline!
+            : cache.temporalPipeline,
       );
       temporalPass.setBindGroup(0, temporalBindGroup);
       temporalPass.draw(3);

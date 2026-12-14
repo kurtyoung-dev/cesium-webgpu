@@ -31,6 +31,16 @@ const laterKeys = [
   "cloudSingleDeckSpecialization",
   "cloudSampledShape",
 ];
+// The synoptic weather, toroidal clipmap, checkerboard march and scheduled
+// shadow dials, each off (the synoptic time scale is 1 until evolution is on).
+const intakeDefaults = {
+  cloudSynopticEvolution: false,
+  cloudSynopticTimeScale: 1.0,
+  cloudToroidalClipmap: false,
+  cloudCheckerboardMarch: false,
+  cloudShadowScheduling: false,
+};
+const intakeKeys = Object.keys(intakeDefaults);
 const regionalDefaults = {
   cloudRegionalCoverage: false,
   cloudRegionalCondensate: false,
@@ -168,6 +178,7 @@ test("nine original and two formed keys are isolated; legacy core and experiment
         !keys.includes(key) &&
         !formedKeys.includes(key) &&
         !laterKeys.includes(key) &&
+        !intakeKeys.includes(key) &&
         !regionalKeys.includes(key),
     ),
     legacyKeys,
@@ -179,6 +190,7 @@ test("nine original and two formed keys are isolated; legacy core and experiment
         !legacyKeys.includes(key) &&
         !formedKeys.includes(key) &&
         !laterKeys.includes(key) &&
+        !intakeKeys.includes(key) &&
         !regionalKeys.includes(key),
     ),
     keys,
@@ -189,6 +201,14 @@ test("nine original and two formed keys are isolated; legacy core and experiment
     assert.ok(Object.keys(experimental).includes(key), key + ": present");
     assert.equal(typeof experimental[key], "boolean", key + ": boolean");
     assert.equal(experimental[key], false, key + ": defaults to false");
+  }
+  assert.deepEqual(
+    Object.keys(experimental).filter((key) => intakeKeys.includes(key)),
+    intakeKeys,
+    "the intake's five experimental keys, in order: " + intakeKeys.join(", "),
+  );
+  for (const key of intakeKeys) {
+    assert.equal(experimental[key], intakeDefaults[key], key + ": default");
   }
   for (const key of regionalKeys) {
     assert.equal(experimental[key], regionalDefaults[key], key);
@@ -291,7 +311,20 @@ test("all 89 original constructor assignments survive unchanged", () => {
     )
     .map((node) => node.getText(parsed).replace(/\s/g, ""));
   const legacy = assignments.filter(
-    (text) => !laterKeys.some((key) => text.startsWith(`experimental.${key}=`)),
+    (text) =>
+      ![...laterKeys, ...intakeKeys].some((key) =>
+        text.startsWith(`experimental.${key}=`),
+      ),
+  );
+  assert.deepEqual(
+    assignments.filter((text) =>
+      intakeKeys.some((key) => text.startsWith(`experimental.${key}=`)),
+    ),
+    intakeKeys.map(
+      (key) =>
+        `experimental.${key}=options.experimental?.${key}??${key === "cloudSynopticTimeScale" ? "1.0" : "false"};`,
+    ),
+    "the intake's five constructor assignments: " + intakeKeys.join(", "),
   );
   assert.deepEqual(
     legacy,

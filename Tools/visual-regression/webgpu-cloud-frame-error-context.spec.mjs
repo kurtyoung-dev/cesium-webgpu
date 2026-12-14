@@ -281,13 +281,13 @@ test("restoring the untagged snapshot-copy report is caught", async () => {
     (source) =>
       source.replace(
         [
-          "            reportCloudLifecycleError(",
-          "              context,",
-          '              "Environmental snapshot copy failed.",',
-          "              error,",
-          "            );",
+          "              reportCloudLifecycleError(",
+          "                context,",
+          '                "Environmental snapshot copy failed.",',
+          "                error,",
+          "              );",
         ].join("\n"),
-        '            console.error("Environmental snapshot copy failed", error);',
+        '              console.error("Environmental snapshot copy failed", error);',
       ),
     "restore the untagged snapshot-copy console.error",
   );

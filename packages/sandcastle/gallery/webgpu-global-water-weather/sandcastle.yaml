@@ -1,7 +1,8 @@
 title: WebGPU Global Water & Weather Presets
-description: "Planetary water across all 6 vertical regimes (Orbit, Atmosphere, Flight, Sea Level, Photic Underwater, Abyssal Trench) with Cox-Munk glint, global rivers, surf swash, Snell's Window, bathymetric substrate grading, and Low/Medium/High quality presets."
+description: "Planetary water across all 6 vertical regimes (Orbit, Atmosphere, Flight, Sea Level, Photic Underwater, Abyssal Trench) with Cox-Munk glint, global ocean currents, tidal reversal, Vlachos river flow, ocean streamlines, 10 MiB toroidal clipmap presets, Snell's Window, and bathymetry."
 labels:
   - WebGPU
   - Showcases
+  - Water
   - Visuals
 thumbnail: thumbnail.jpg

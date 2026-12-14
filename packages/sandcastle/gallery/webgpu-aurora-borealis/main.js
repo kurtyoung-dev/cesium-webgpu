@@ -2,8 +2,7 @@ import * as Cesium from "cesium";
 
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
-  timeline: false,
-  animation: false,
+  shouldAnimate: true,
 });
 
 const scene = viewer.scene;
@@ -13,7 +12,8 @@ window.viewer = viewer;
 viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
   "2026-12-21T01:30:00Z",
 );
-viewer.clock.shouldAnimate = false;
+viewer.clock.shouldAnimate = true;
+viewer.clock.multiplier = 1.0;
 
 scene.globe.enableLighting = true;
 scene.highDynamicRange = true;

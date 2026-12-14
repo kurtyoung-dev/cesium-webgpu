@@ -11,7 +11,10 @@
  * @module WebGPUSceneVisibilityDepth
  */
 
-import { hasVolumetricCloudDemand } from "./WebGPUSceneRendererEnvironmentDemand.js";
+import {
+  hasCanonicalDepthDemand,
+  hasVolumetricCloudDemand,
+} from "./WebGPUSceneRendererEnvironmentDemand.js";
 
 export interface VisibilityDepthFrustumOptions {
   reverseZ?: boolean;
@@ -334,7 +337,9 @@ export function recordSceneVisibilityDepth(
  * Returns true for 3D non-picking frames (Forward Log-Depth or Reverse-Z) that
  * need multi-frustum terrain depth preserved across clears for clouds. Only a
  * context created with `retainCloudVisibilityDepth` retains it; otherwise the
- * clouds read the scene depth left by the last frustum.
+ * clouds read the scene depth left by the last frustum. With
+ * `retainCanonicalVisibilityDepth` as well, the depth is also retained for
+ * volumetric fog, ground fog and aerial perspective when no clouds are drawn.
  */
 export function shouldRetainCloudVisibilityDepth(
   scene: {
@@ -345,7 +350,10 @@ export function shouldRetainCloudVisibilityDepth(
     pickDepthFullFrustumLogEncode?: boolean;
     _reverseZ?: boolean;
     hasVolumetricCloudRequest?: boolean;
-    _options?: { retainCloudVisibilityDepth?: boolean };
+    _options?: {
+      retainCloudVisibilityDepth?: boolean;
+      retainCanonicalVisibilityDepth?: boolean;
+    };
   },
   picking: boolean,
 ): boolean {
@@ -356,7 +364,9 @@ export function shouldRetainCloudVisibilityDepth(
     ((scene._frameState?.useLogDepth === true &&
       context.pickDepthFullFrustumLogEncode === true) ||
       context._reverseZ === true) &&
-    hasVolumetricCloudDemand(scene, context)
+    (hasVolumetricCloudDemand(scene, context) ||
+      (context._options?.retainCanonicalVisibilityDepth === true &&
+        hasCanonicalDepthDemand(scene, context)))
   );
 }
 

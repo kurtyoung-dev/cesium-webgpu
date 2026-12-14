@@ -1796,6 +1796,8 @@ function resetGlobeWaterMirrors(tileProvider) {
   tileProvider.waterNearSurfaceTransparency = 0.0;
   tileProvider.waterDiveDepthMeters = 0.0;
   tileProvider.waterDisableCollision = false;
+  tileProvider.hydroFlowClipmap = undefined;
+  tileProvider.flowAdvectionEnabled = false;
 }
 
 export { resetGlobeWaterMirrors };

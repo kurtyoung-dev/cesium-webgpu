@@ -348,6 +348,83 @@ export function computeCloudShadowFrame(
 }
 
 /**
+ * Recompute an Earth-centered planetary orthographic sun-view frame for orbital
+ * cloud drop-shadows (`cameraAltitude > 250 km`).
+ *
+ * Anchoring at Earth centre `(0, 0, 0)` guarantees the ortho eye sits strictly
+ * outside the sunlit cloud shell regardless of camera longitude/terminator
+ * position, and spans 100% of the sunlit hemisphere without clipping.
+ */
+export function computePlanetaryCloudShadowFrame(
+  frame: CloudShadowFrame,
+  sunX: number,
+  sunY: number,
+  sunZ: number,
+  equatorialRadius: number,
+): boolean {
+  frame.valid = false;
+  const sunLength = Math.hypot(sunX, sunY, sunZ);
+  if (!(sunLength > 0.0) || !(equatorialRadius > 0.0)) {
+    return false;
+  }
+  const sx = sunX / sunLength;
+  const sy = sunY / sunLength;
+  const sz = sunZ / sunLength;
+
+  const halfExtent = equatorialRadius + 75000.0;
+  const distance = equatorialRadius + 650000.0;
+  const fx = -sx;
+  const fy = -sy;
+  const fz = -sz;
+  let upRefX = 0.0;
+  let upRefY = 0.0;
+  let upRefZ = 1.0;
+  if (Math.abs(fz) > 0.99) {
+    upRefX = 0.0;
+    upRefY = 1.0;
+    upRefZ = 0.0;
+  }
+  let rightX = fy * upRefZ - fz * upRefY;
+  let rightY = fz * upRefX - fx * upRefZ;
+  let rightZ = fx * upRefY - fy * upRefX;
+  const rightLength = Math.hypot(rightX, rightY, rightZ);
+  if (!(rightLength > 0.0)) {
+    return false;
+  }
+  rightX /= rightLength;
+  rightY /= rightLength;
+  rightZ /= rightLength;
+  const upX = rightY * fz - rightZ * fy;
+  const upY = rightZ * fx - rightX * fz;
+  const upZ = rightX * fy - rightY * fx;
+
+  frame.centerX = 0.0;
+  frame.centerY = 0.0;
+  frame.centerZ = 0.0;
+  frame.sunX = sx;
+  frame.sunY = sy;
+  frame.sunZ = sz;
+  frame.rightX = rightX;
+  frame.rightY = rightY;
+  frame.rightZ = rightZ;
+  frame.upX = upX;
+  frame.upY = upY;
+  frame.upZ = upZ;
+  frame.backX = sx;
+  frame.backY = sy;
+  frame.backZ = sz;
+  frame.eyeX = sx * distance;
+  frame.eyeY = sy * distance;
+  frame.eyeZ = sz * distance;
+  frame.halfExtent = halfExtent;
+  frame.distance = distance;
+  frame.near = 10000.0;
+  frame.far = distance + equatorialRadius + 100000.0;
+  frame.valid = true;
+  return true;
+}
+
+/**
  * Write the world→sun-clip matrix (column-major, 16 floats).
  *
  * Retained for the planar scene modes, whose globe fragments carry no ECEF

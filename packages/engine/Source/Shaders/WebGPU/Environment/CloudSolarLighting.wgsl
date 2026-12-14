@@ -33,7 +33,11 @@ fn cloudLocalDaylight(worldPos: vec3<f32>, sunDir: vec3<f32>) -> f32 {
 fn cloudLocalSunlight(worldPos: vec3<f32>, sunDir: vec3<f32>) -> vec3<f32> {
   let axes = cloudShellAxes(0.0);
   let mu = dot(normalize(worldPos / (axes * axes)), sunDir);
-  let noon = smoothstep(0.0, 0.35, mu);
-  return mix(vec3<f32>(1.0, 0.55, 0.25), vec3<f32>(1.0, 1.0, 0.98), noon) *
-    cloudSunVisibility(worldPos, sunDir);
+  // Multi-stop atmospheric solar scattering: deep ember-coral at the horizon,
+  // warm golden-hour amber across 2..14 deg, and crisp luminous daylight above.
+  let lowSun = smoothstep(-0.04, 0.14, mu);
+  let highSun = smoothstep(0.06, 0.38, mu);
+  let sunsetWarm = mix(vec3<f32>(1.0, 0.34, 0.14), vec3<f32>(1.0, 0.76, 0.48), lowSun);
+  let sunCol = mix(sunsetWarm, vec3<f32>(1.0, 0.99, 0.96), highSun);
+  return sunCol * cloudSunVisibility(worldPos, sunDir);
 }

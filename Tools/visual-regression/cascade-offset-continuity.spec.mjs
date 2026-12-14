@@ -99,6 +99,12 @@ const {
   DEFAULT_CASCADE_LENGTHS,
 } = metric;
 
+// The engine's default cascade lengths (patch length 379 m; detail cascades
+// of 67 m and 11 m). The metric's own DEFAULT_CASCADE_LENGTHS [250, 42, 7]
+// stays the lengths of main's resampled bands; the engine records carry their
+// own lengths and the metric reads those.
+const ENGINE_CASCADE_LENGTHS = [379, 67, 11];
+const [L0, L1, L2] = ENGINE_CASCADE_LENGTHS;
 const ORIGIN = { lon: 72.8, lat: 18.9, height: 100 };
 const POSES = [
   { label: "o" },
@@ -298,8 +304,8 @@ test("the walk records the engine's own offsets: the anchor follows the subpoint
     assert.ok(step.ocean, `${step.label} has ocean offsets`);
     assert.equal(step.ocean.cascadeUvOffsets.length, 4);
     assert.equal(step.ocean.cascadePhaseOffsets.length, 4);
-    assert.deepEqual(step.ocean.cascadeLengthsRaw, [250, 42, 7]);
-    assert.equal(step.ocean.patchLength, 250);
+    assert.deepEqual(step.ocean.cascadeLengthsRaw, ENGINE_CASCADE_LENGTHS);
+    assert.equal(step.ocean.patchLength, L0);
   }
   // The anchor of every step is the subpoint under the camera: its east offset
   // from step 0 along the first basis equals the independent truth.
@@ -325,7 +331,7 @@ test("the walk records the engine's own offsets: the anchor follows the subpoint
     assert.deepEqual(engine[k].ocean.cascadePhaseOffsets, [0, 0, 0, 0]);
   }
   const rebased = world.truth.frames[firstFrameOfStep(3)];
-  const [, l1, l2] = DEFAULT_CASCADE_LENGTHS;
+  const [, l1, l2] = ENGINE_CASCADE_LENGTHS;
   const phases = engine[3].ocean.cascadePhaseOffsets;
   near(
     tileDistance(phases[0], rebased.east / l1),
@@ -352,7 +358,7 @@ test("the walk records the engine's own offsets: the anchor follows the subpoint
     "cascade 2 north phase",
   );
   near(
-    tileDistance(engine[3].ocean.phaseOffset[0], rebased.east / 250),
+    tileDistance(engine[3].ocean.phaseOffset[0], rebased.east / L0),
     0,
     0.002,
     "cascade 0 phase",
@@ -372,7 +378,7 @@ test("the walk records the engine's own offsets: the anchor follows the subpoint
     near(tileDistance(own[2], at.east / l2), 0, 0.002, `c2 east at ${k}`);
     near(tileDistance(own[3], at.north / l2), 0, 0.002, `c2 north at ${k}`);
     near(
-      tileDistance(step.ocean.uvOffset[0], at.east / 250),
+      tileDistance(step.ocean.uvOffset[0], at.east / L0),
       0,
       0.002,
       `c0 east at ${k}`,
@@ -389,7 +395,7 @@ test("the engine's carried rebase reads GREEN: every residual of every pair of a
   assert.equal(r.reason, undefined);
   assert.deepEqual(
     r.cascades.map((c) => c.lengthM),
-    [250, 42, 7],
+    ENGINE_CASCADE_LENGTHS,
   );
   assert.equal(r.cascades.length, 3);
   assert.equal(r.cascades[1].residuals.length, POSES.length - 1);
@@ -413,7 +419,7 @@ test("NEGATIVE CONTROL: the engine with the carry of the cascade phases unreacha
   assert.equal(r.pass, false);
   assert.deepEqual(
     r.cascades.map((c) => c.lengthM),
-    [250, 42, 7],
+    ENGINE_CASCADE_LENGTHS,
   );
   const [c0, c1, c2] = r.cascades;
   assert.ok(c0.rebaseResidual < 0.002, `cascade 0 rebase ${c0.rebaseResidual}`);
@@ -433,17 +439,19 @@ test("NEGATIVE CONTROL: the engine with the carry of the cascade phases unreacha
   const east = noCarryWorld.truth.frames[lastFrameOfStep(3)].east;
   near(
     c1.rebaseResidual,
-    expectedJump(east, 42),
+    expectedJump(east, L1),
     0.002,
-    "cascade 1 against east / 42",
+    "cascade 1 against east / 67",
   );
   near(
     c2.rebaseResidual,
-    expectedJump(east, 7),
+    expectedJump(east, L2),
     0.002,
-    "cascade 2 against east / 7",
+    "cascade 2 against east / 11",
   );
-  assert.ok(c1.rebaseResidual > 0.25 && c2.rebaseResidual > 0.25);
+  // 12000.5 / 67 = 179.112 and 12000.5 / 11 = 1090.955: jumps of 0.112 and
+  // 0.045 of a tile, each more than four times the metric's 0.01 limit.
+  assert.ok(c1.rebaseResidual > 0.1 && c2.rebaseResidual > 0.04);
   assert.ok(r.maxOtherResidual < 0.002);
   assert.match(r.reason, /jumps 0\.\d+ of a tile across the rebase pair/);
 });
@@ -477,12 +485,12 @@ test("MUTANT: with the wrap into a tile removed the carried rebase and a pair of
   const r = mutant.cascadeOffsetContinuity(engine, {
     rebaseStepIndex: REBASE_STEP_INDEX,
   });
-  // Cascade 0 drops 48 whole patches at the rebase.
+  // Cascade 0 drops 31 whole patches at the rebase (12000.5 / 379 = 31.66).
   assert.ok(
-    r.cascades[0].rebaseResidual > 40,
-    `cascade 0 rebase residual ${r.cascades[0].rebaseResidual} should be the unwrapped 48`,
+    r.cascades[0].rebaseResidual > 25,
+    `cascade 0 rebase residual ${r.cascades[0].rebaseResidual} should be the unwrapped 31`,
   );
-  // The engine wraps the 7 m cascade to [0, 1) while the pair covers 1714 tiles.
+  // The engine wraps the 11 m cascade to [0, 1) while the pair covers 1090 tiles.
   assert.ok(
     Math.abs(r.cascades[2].residuals[0][0]) > 1000,
     `cascade 2 pair 0 residual ${r.cascades[2].residuals[0][0]}`,
@@ -513,17 +521,18 @@ test("MUTANT: with the per-cascade offset branch unreachable the engine's green 
     rebaseStepIndex: REBASE_STEP_INDEX,
   });
   assert.equal(r.pass, false);
-  // The cascade-0 phase drops 48 whole patches (12000 m) at the rebase, which
-  // the detail cascades, read as scaled copies of it, do not re-tile.
+  // The cascade-0 phase drops 31 whole patches (31 * 379 = 11749 m) at the
+  // rebase, which the detail cascades, read as scaled copies of it, do not
+  // re-tile.
   near(
     r.cascades[1].rebaseResidual,
-    expectedJump(12000, 42),
+    expectedJump(31 * L0, L1),
     0.002,
     "falls back to the scaled cascade-0 rule",
   );
   near(
     r.cascades[2].rebaseResidual,
-    expectedJump(12000, 7),
+    expectedJump(31 * L0, L2),
     0.002,
     "falls back to the scaled cascade-0 rule",
   );
@@ -649,7 +658,8 @@ test("MUTANT: with every pair projected on step 0's frame instead of its own, a 
 });
 
 test("an uncarried jump of more than 256 patches reads red on cascade 0 as well: the engine drops the phase by design", async () => {
-  const steps = [0, 4000, 8000, 70123].map((m) => ({
+  // 256 patches of 379 m are 97024 m: the last step lies beyond the carry.
+  const steps = [0, 4000, 8000, 100123].map((m) => ({
     label: `e${m}`,
     east: m,
   }));
@@ -661,9 +671,9 @@ test("an uncarried jump of more than 256 patches reads red on cascade 0 as well:
   const east = world.truth.frames[lastFrameOfStep(3)].east;
   near(
     r.cascades[0].rebaseResidual,
-    tileDistance(east / 250, 0),
+    tileDistance(east / L0, 0),
     0.002,
-    "cascade 0 against the truth east / 250",
+    "cascade 0 against the truth east / 379",
   );
 });
 
@@ -779,7 +789,7 @@ test("MAIN shape: with no per-cascade lengths only cascade 0, of the patch lengt
   assert.equal(r.cascadesChecked, 1);
   assert.deepEqual(
     r.cascades.map((c) => c.lengthM),
-    [250],
+    [L0],
   );
   assert.equal(r.pass, true, r.reason);
 });
@@ -833,9 +843,9 @@ test("the limit is the caller's: a limit above the largest jump passes it, one j
   const east = noCarryWorld.truth.frames[lastFrameOfStep(3)].east;
   near(
     largest,
-    expectedJump(east, 7),
+    Math.max(expectedJump(east, L1), expectedJump(east, L2)),
     0.002,
-    "the largest jump is cascade 2's",
+    "the largest jump is the larger detail cascade's",
   );
   assert.equal(
     cascadeOffsetContinuity(noCarry, {

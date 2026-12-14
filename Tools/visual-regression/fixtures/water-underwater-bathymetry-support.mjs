@@ -191,12 +191,25 @@ export function assertPhase13MultiBiomeRealism({
   const oceanSurfaceWgsl = readEngineShader(
     "Shaders/WebGPU/Ocean/OceanSurface.wgsl",
   );
-  assert.ok(
-    oceanSurfaceWgsl.includes("horizonConeGate") &&
-      oceanSurfaceWgsl.includes(
-        "mix(mix(sh, mix(OceanHalf3(OceanHalf(0.08), OceanHalf(0.18), OceanHalf(0.12)), sh, OceanHalf(0.65)), horizonConeGate), zenithH, skyUpH)",
+  const oceanOpticsChunk = fs
+    .readFileSync(
+      path.resolve(
+        root,
+        "packages/engine/Source/Renderer/WebGPU/WebGPUWgslOceanChunks.ts",
       ),
-    "OceanSurface.wgsl must wire local terrain/cliff horizon-cone sky occlusion reflection (13.5)",
+      "utf8",
+    )
+    .replace(/\r\n/g, "\n");
+  assert.ok(
+    oceanSurfaceWgsl.includes(
+      '//>>include "chunks/ocean/oceanShadingHelpers"',
+    ) &&
+      !oceanSurfaceWgsl.includes("horizonConeGate") &&
+      !oceanOpticsChunk.includes("horizonConeGate") &&
+      oceanOpticsChunk.includes(
+        "let skyColor = mix(horizonSkyH, zenithH, pow(skyUpH, OceanHalf(0.62)));",
+      ),
+    "the ocean sky optics chunk blends the horizon sky into the zenith over pow(skyUp, 0.62) with no horizon-cone sky occlusion term",
   );
 
   const galleryDir = path.resolve(

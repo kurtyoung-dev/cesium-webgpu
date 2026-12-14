@@ -19,7 +19,10 @@ import {
   MAX_CUSTOM_TEXTURES,
 } from "../../Scene/Model/CustomShaderWGSLPipelineStage.js";
 import CustomShaderTranslucencyMode from "../../Scene/Model/CustomShaderTranslucencyMode.js";
-import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
+import {
+  WebGPUMipmapGenerator,
+  isComputeMipGenerationEnabled,
+} from "./WebGPUMipmapGenerator.js";
 import { requestModelCustomShaderTranspile } from "./WebGPUModelCustomShaderTranspiler.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
 import type { StubTextureWrapper } from "./Stubs/WebGLStubTypes.js";
@@ -135,6 +138,15 @@ export function createGPUTextureFromReader(
     ? WebGPUMipmapGenerator.calculateMipLevelCount(width, height)
     : 1;
 
+  const canUseSpdStorage =
+    isComputeMipGenerationEnabled(device) &&
+    mipLevelCount > 1 &&
+    format === "rgba8unorm" &&
+    width > 0 &&
+    (width & (width - 1)) === 0 &&
+    height > 0 &&
+    (height & (height - 1)) === 0;
+
   let gpuTexture: GPUTexture | undefined;
   try {
     gpuTexture = device.createTexture({
@@ -147,7 +159,8 @@ export function createGPUTextureFromReader(
       usage:
         GPUTextureUsage.TEXTURE_BINDING |
         GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.RENDER_ATTACHMENT,
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        (canUseSpdStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
     });
 
     device.queue.copyExternalImageToTexture(

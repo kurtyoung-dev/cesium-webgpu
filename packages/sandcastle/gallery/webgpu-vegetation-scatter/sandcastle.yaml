@@ -1,6 +1,8 @@
-title: WebGPU Planetary Vegetation Scatter
-description: "Instanced foliage scatter via VegetationScatterCollection: uses GPU compute + DrawIndexedIndirect (Pass.OPAQUE) with RTE/ENU WGS84 alignment on WebGPU, and deterministic WebGL2 instanced DrawCommand fallback on WebGL."
+title: "WebGPU Global Vegetation Scatter [WIP]"
+description: "[WIP] Camera-following global instanced foliage scatter via VegetationScatterCollection: snapped WGS84 streaming cells, latitude/elevation biome classification, World Terrain elevation clamping, ocean exclusion, and async tileProvider hook (full WorldCover PMTiles land-cover streaming is WIP)."
 labels:
   - WebGPU
   - Showcases
   - Visuals
+  - WIP
+thumbnail: thumbnail.jpg

@@ -1466,10 +1466,10 @@ test("derived policy closure rejects an omitted helper import", () => {
   assert.equal(
     C12_29_S5_REPLACEMENT_SOURCE_FILES.length,
     // 27 roots, plus their split companions as `SPLIT_COMPANIONS` lists them:
-    // eight of the scene renderer, five of the globe surface renderer, and
+    // eight of the scene renderer, six of the globe surface renderer, and
     // one each of the globe surface layouts (`WebGPUPlaceholderTextures`) and
     // the scene renderer's GPU culling (`WebGPUGPUCuller`).
-    42,
+    43,
     "the replacement-device root file list changed size — update this pin deliberately",
   );
 });

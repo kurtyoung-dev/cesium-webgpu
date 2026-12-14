@@ -34,8 +34,7 @@ import * as Cesium from "cesium";
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
   terrain: Cesium.Terrain.fromWorldTerrain(),
-  timeline: false,
-  animation: false,
+  shouldAnimate: true,
   baseLayerPicker: false,
   sceneModePicker: false,
   navigationHelpButton: false,
@@ -48,7 +47,8 @@ const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
 const scene = viewer.scene;
 const conditions = scene.globe.atmosphericConditions;
 
-viewer.clock.shouldAnimate = false;
+viewer.clock.shouldAnimate = true;
+viewer.clock.multiplier = 1.0;
 
 // Shipped constants, mirrored from
 // packages/engine/Source/Renderer/WebGPU/WebGPUGroundFogBand.ts so the readout

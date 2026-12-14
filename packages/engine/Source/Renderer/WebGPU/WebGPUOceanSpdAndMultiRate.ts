@@ -42,6 +42,8 @@ export interface OceanPrimitiveLike {
   windMacroVariation?: boolean;
   enableTierCoupling?: boolean;
   spdMipPyramid?: boolean;
+  skyCloudReflectionProbe?: boolean;
+  throttleSpectrumRebake?: boolean;
   _enabled?: boolean;
   _resolutionN?: number;
   _patchLength?: number;
@@ -442,6 +444,19 @@ export function recordOceanSpdMipDispatches(
 }
 
 /**
+ * The camera's ellipsoidal height in metres for the multi-rate schedule's
+ * altitude ladder, or `undefined` when the frame state carries no camera.
+ */
+export function resolveOceanMultiRateCameraHeightM(
+  frameState: unknown,
+): number | undefined {
+  return (
+    frameState as
+      { camera?: { positionCartographic?: { height?: number } } } | undefined
+  )?.camera?.positionCartographic?.height;
+}
+
+/**
  * Advance the 1/2/4 multi-rate Stockham cascade schedule and upload the active
  * `[firstLayer, activeLayers]` slice parameters for both Stockham IFFT and the
  * 2-pass SPD mip pyramid.
@@ -452,6 +467,7 @@ export function advanceAndWriteOceanMultiRateStep(
   primitive: OceanPrimitiveLike,
   activeKernel: string,
   bake: boolean,
+  cameraHeightM?: number,
 ): { firstLayer: number; activeLayers: number } {
   let firstLayer = 0;
   let activeLayers = CASCADE_COUNT;
@@ -467,14 +483,41 @@ export function advanceAndWriteOceanMultiRateStep(
   } else {
     const nextStep = ((cache.multiRateStep ?? 0) + 1) >>> 0;
     cache.multiRateStep = nextStep;
-    if ((nextStep & 3) !== 0) {
-      firstLayer = (nextStep & 3) === 2 ? 1 : 2;
+    const phase = nextStep & 3;
+    const altM =
+      typeof cameraHeightM === "number" && Number.isFinite(cameraHeightM)
+        ? cameraHeightM
+        : -1.0;
+    if (altM > 4500.0) {
+      // High flight / regional view: cascades 1 & 2 are sub-pixel; update only
+      // macro cascade 0 every 4th frame (skip compute pass on phases 1..3).
+      firstLayer = 0;
+      activeLayers = phase === 0 ? 1 : 0;
+    } else if (altM > 600.0) {
+      // Flight altitude: cascade 2 (7-11 m) is sub-pixel; update {0, 1} on
+      // phase 0 and {1} on phase 2 (skip compute pass on phases 1 & 3).
+      if (phase === 0) {
+        firstLayer = 0;
+        activeLayers = 2;
+      } else if (phase === 2) {
+        firstLayer = 1;
+        activeLayers = 1;
+      } else {
+        firstLayer = 0;
+        activeLayers = 0;
+      }
+    } else if (phase !== 0) {
+      firstLayer = phase === 2 ? 1 : 2;
       activeLayers = CASCADE_COUNT - firstLayer;
     }
   }
   cache._multiRateMotionReset = false;
   cache.firstCascadeLayer = firstLayer;
   cache.activeCascadeLayers = activeLayers;
+
+  if (activeLayers === 0) {
+    return { firstLayer, activeLayers };
+  }
 
   if (cache.stockhamParamsBuffer && cache.stockhamParamsScratch) {
     const su = cache.stockhamParamsScratch;

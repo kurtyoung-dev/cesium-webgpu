@@ -153,7 +153,8 @@ function dispatchFoamStep(mod, grid, prev, disp, dt, tau, windSpeed = 0) {
 test("1. Three-cascade [250, 42, 7] m JONSWAP+TMA spectrum, partition of unity, TMA shoaling Hs monotonicity, and band-limited vertex mip sampling", async () => {
   const { globe } = await makeMockSceneAndGlobe();
   assert.equal(globe.water.ocean.spectrumModel, "jonswap");
-  assert.deepEqual(globe.water.ocean.cascadeLengths, [250, 42, 7]);
+  // The delivered cascade retune: 379 / 67 / 11 m (the tip's 250 / 42 / 7).
+  assert.deepEqual(globe.water.ocean.cascadeLengths, [379, 67, 11]);
   assert.equal(globe.water.ocean.foamDecayTau, 2.75);
   assert.equal(globe.water.ocean.jonswapGamma, 3.3);
   assert.equal(globe.water.ocean.jonswapFetchMeters, 120000);
@@ -161,13 +162,13 @@ test("1. Three-cascade [250, 42, 7] m JONSWAP+TMA spectrum, partition of unity, 
 
   const prim = new OceanSurfacePrimitive({ globe });
   assert.equal(prim.spectrumModel, "jonswap");
-  assert.deepEqual(prim.cascadeLengths, [250, 42, 7]);
+  assert.deepEqual(prim.cascadeLengths, [379, 67, 11]);
   prim.spectrumModel = "phillips";
   assert.equal(prim.spectrumModel, "phillips");
   prim.spectrumModel = "jonswap";
   const [l0, l1, l2] = prim.cascadeLengths;
-  assert.ok(Math.abs(l0 / l1 - 5.95238) < 1.0e-3);
-  assert.ok(Math.abs(l1 / l2 - 6.0) < 1.0e-6);
+  assert.ok(Math.abs(l0 / l1 - 379 / 67) < 1.0e-3);
+  assert.ok(Math.abs(l1 / l2 - 67 / 11) < 1.0e-6);
 
   const initRaw = SHADER_TEXT.init();
   const initClean = stripComments(initRaw);
@@ -175,10 +176,10 @@ test("1. Three-cascade [250, 42, 7] m JONSWAP+TMA spectrum, partition of unity, 
     PI: Math.PI,
     params: {
       size: 256,
-      patchLength: 250,
-      cascadeLength0: 250,
-      cascadeLength1: 42,
-      cascadeLength2: 7,
+      patchLength: 379,
+      cascadeLength0: 379,
+      cascadeLength1: 67,
+      cascadeLength2: 11,
     },
     __functions: { f32: (x) => Number(x) },
   };
@@ -201,7 +202,9 @@ test("1. Three-cascade [250, 42, 7] m JONSWAP+TMA spectrum, partition of unity, 
     assert.ok(Math.abs(sum - 1.0) < 1.0e-5, `band sum at k=${kTest}: ${sum}`);
   }
   assert.ok(bandWindow(0.08, 0, 3) > 0.99);
-  assert.ok(bandWindow(2.0, 1, 3) > 0.99);
+  // The delivered windows hand cascade 1 the band [4.5 dk1, 2 dk2] =
+  // [0.42, 1.14] rad/m at 67 / 11 m.
+  assert.ok(bandWindow(0.7, 1, 3) > 0.99);
   assert.ok(bandWindow(16.0, 2, 3) > 0.99);
 
   const { hsByDepth, h0Sample } = evaluateShoalingHsSweep(
@@ -302,7 +305,12 @@ test("3. Ping-pong OceanFoamAdvect persistence (0 FoamResolved copy texture, 0 s
   const prim = makeOceanPrimitive({ _epochPinned: true });
   await runOceanFrames(api, device, log, prim, 2);
 
-  const foamHist = log.liveTextures().filter((t) => t.label.includes("foam"));
+  // The delivered foam look adds a static foam-lace LUT; it is not foam history.
+  const foamHist = log
+    .liveTextures()
+    .filter(
+      (t) => t.label.includes("foam") && !t.label.includes("foam-lace LUT"),
+    );
   assert.equal(foamHist.length, 2);
   for (const tex of foamHist) {
     assert.equal(tex.depthOrArrayLayers, 3);
@@ -341,7 +349,13 @@ test("3. Ping-pong OceanFoamAdvect persistence (0 FoamResolved copy texture, 0 s
   assert.ok(injected[0] > 0.7);
   disp.fill(0.0);
   const decayed = dispatchFoamStep(foamMod, g, injected, disp, 1.0, 2.75, 0.0);
-  assert.ok(decayed[0] > 0.45 && decayed[0] < injected[0] * 0.78);
+  // Cascade 0 decays over 1.65 x foamDecayTau: exp(-1 / (2.75 * 1.65)) = 0.802.
+  const layer0Decay = Math.exp(-1.0 / (2.75 * 1.65));
+  assert.ok(
+    decayed[0] > 0.45 &&
+      Math.abs(decayed[0] - injected[0] * layer0Decay) < 1.0e-4,
+    `cascade 0 foam decays by ${layer0Decay} over 1 s: ${decayed[0]} from ${injected[0]}`,
+  );
 
   const composeFoam = compileFunction(
     cleanSurfaceWgsl(),
@@ -722,7 +736,7 @@ test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionE
     "M3-foam-advect-decay-inert",
     singleMut(
       SHADER_PATHS.foam(),
-      "let decayFactor = exp(-dtPos / max(params.decayTau, 1.0e-3));",
+      "let decayFactor = exp(-dtPos / max(params.decayTau * layerTauScale, 1.0e-3));",
       "let decayFactor = 1.0;",
     ),
     (ctx) => {
@@ -735,7 +749,11 @@ test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionE
       }
       const disp = new Float32Array(CASCADES * 8 * 8 * 4);
       const next = dispatchFoamStep(mod, 8, prev, disp, 1.2, 2.75, 0.0);
-      assert.ok(next[0] < 0.8 * 0.72);
+      // Cascade 0 over 1.2 s: 0.8 * exp(-1.2 / (2.75 * 1.65)) = 0.614.
+      assert.ok(
+        Math.abs(next[0] - 0.8 * Math.exp(-1.2 / (2.75 * 1.65))) < 1.0e-4,
+        `cascade 0 foam decays to ${0.8 * Math.exp(-1.2 / (2.75 * 1.65))}: ${next[0]}`,
+      );
     },
   );
 
@@ -884,7 +902,10 @@ test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionE
       const dispTex = log
         .liveTextures()
         .find((t) => t.label === "Ocean displacement");
+      // Cascades 1 and 2 inject foam only on a crest: smoothstep(0.02, 0.22,
+      // disp.y) is 1 at 0.3 m.
       for (let l = 0; l < CASCADES; l++) {
+        dispTex.data[l * N * N * 4 + 1] = 0.3;
         dispTex.data[l * N * N * 4 + 3] = 0.85;
       }
       const startIdx = log.dispatches.length;
@@ -1047,12 +1068,12 @@ function compileSpectrumFunctions(initWgsl, params) {
 }
 
 // Wavenumbers on layer 0 around the JONSWAP peak of the default sea (12 m/s
-// wind, 120 km fetch: peak k = 0.086 rad/m = 3.4 * dk for L0 = 250 m).
+// wind, 120 km fetch: peak k = 0.086 rad/m = 5.2 * dk for L0 = 379 m).
 const SELECTOR_MODES = Object.freeze([
-  [3, 0],
-  [4, 0],
-  [3, 1],
-  [4, 1],
+  [5, 0],
+  [6, 0],
+  [5, 1],
+  [6, 1],
 ]);
 const SELECTOR_MIN_RELATIVE_SPLIT = 0.5;
 const SELECTOR_MIN_POWER_SPLIT = 0.1;

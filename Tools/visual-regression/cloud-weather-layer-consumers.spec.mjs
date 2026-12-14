@@ -13,6 +13,7 @@ import {
   ShaderDefineHi as H,
 } from "./lib/wgsl-variant.mjs";
 import * as math from "./lib/wgsl-mini-eval.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -22,6 +23,11 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const gpu = "packages/engine/Source/Renderer/WebGPU/";
 const scene = "packages/engine/Source/Scene/";
 const shaders = "packages/engine/Source/Shaders/WebGPU/Environment/";
+// The march as the renderer compiles it, through the shared assembler.
+const marchSource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
+);
 import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 
 const rendererPath = gpu + "WebGPUProceduralCloudRenderer.ts";
@@ -252,12 +258,7 @@ function populationProfile(extended = 0, mutate = (source) => source) {
     ),
   );
   const main = math.stripComments(
-    preprocess(
-      mutate(read(shaders + "ProceduralClouds.wgsl")),
-      0,
-      flags,
-      extended,
-    ),
+    preprocess(mutate(marchSource), 0, flags, extended),
   );
   const globals = {
     cloud: { anvilBias: 0 },
@@ -766,6 +767,98 @@ test("actual current/prior upload paths reuse complete population epochs and inv
   assert.equal(writes.length, before + 3);
   previous.destroy();
   assert.equal(old.texture.dead, true);
+});
+
+// The GPU synoptic weather attempt belongs to `cloudSynopticEvolution`, the
+// only state in which the packer passes synoptic options. Without them the
+// procedural weather is prepared on the CPU, as before the switch existed.
+async function bundleSynopticGate(transform = (source) => source) {
+  const ensureSource = transform(
+    block(
+      renderer.replace("function ensureWeatherView(", "fn ensureWeatherView("),
+      "ensureWeatherView",
+    ).replace(/^fn /, "function "),
+  );
+  return bundle(
+    [
+      'import { validPackedWeatherVertical } from "./' +
+        scene +
+        'Weather/WeatherVerticalField.ts";',
+      'import { validPackedWeatherCloudLayers } from "./' +
+        scene +
+        'Weather/WeatherCloudLayers.ts";',
+      "const WEATHER_TEX_W=4,WEATHER_TEX_H=3,CLOUD_TEMPORAL_RESET_RESOURCE=2;",
+      "const GPUTextureUsage={TEXTURE_BINDING:1,COPY_DST:2,STORAGE_BINDING:8};",
+      "export const calls={preparations:0,gpuAttempts:0};",
+      "function verifyCloudMutationLease(){}",
+      "function requestCloudWeatherPreparation(){calls.preparations++;}",
+      "function destroyCloudGpuResource(context,texture){texture.destroy();}",
+      "function tryGenerateProceduralWeatherGpu(device){calls.gpuAttempts++;device.createComputePipeline({label:'ProceduralWeatherMap'});return 'dispatched';}",
+      ensureSource,
+      "export {ensureWeatherView};",
+    ].join("\n"),
+  );
+}
+
+async function synopticGateOutcome(module, synopticOptions) {
+  const { device, context } = fixture();
+  const pipelines = [];
+  device.createComputePipeline = (description) => {
+    pipelines.push(description.label);
+    return {};
+  };
+  const cache = {
+    weatherTexture: null,
+    weatherTextureLayers: 0,
+    weatherContentVersion: -2,
+    temporalHistoryPendingResetReasons: 0,
+    observability: {
+      weatherLiveBytes: 0,
+      weatherCacheHits: 0,
+      weatherCacheMisses: 0,
+      weatherUploads: 0,
+      weatherUploadBytes: 0,
+    },
+  };
+  module.calls.preparations = 0;
+  module.calls.gpuAttempts = 0;
+  const view = module.ensureWeatherView(
+    context,
+    device,
+    cache,
+    true,
+    null,
+    -1,
+    {},
+    false,
+    undefined,
+    -1,
+    undefined,
+    undefined,
+    synopticOptions,
+  );
+  return {
+    preparations: module.calls.preparations,
+    gpuAttempts: module.calls.gpuAttempts,
+    pipelines,
+    fallback: view === cache.weatherFallbackView,
+  };
+}
+
+test("with cloudSynopticEvolution off the weather map is prepared on the CPU and no compute pipeline is created", async () => {
+  const module = await bundleSynopticGate();
+  // Switch off: the packer passes no synoptic options.
+  assert.deepEqual(await synopticGateOutcome(module, undefined), {
+    preparations: 1,
+    gpuAttempts: 0,
+    pipelines: [],
+    fallback: true,
+  });
+  // Switch on: the same device takes the GPU path, so the harness can see it.
+  const on = await synopticGateOutcome(module, { evolutionEnabled: true });
+  assert.equal(on.gpuAttempts, 1);
+  assert.deepEqual(on.pipelines, ["ProceduralWeatherMap"]);
+  assert.equal(on.preparations, 0);
 });
 
 test("only the scene-owned procedural source changes its layer request policy", async () => {

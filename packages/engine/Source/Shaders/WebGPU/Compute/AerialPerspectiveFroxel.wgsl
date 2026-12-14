@@ -1,62 +1,35 @@
-// AerialPerspectiveFroxel — Hillaire 2020 aerial-perspective volume bake.
+// AerialPerspectiveFroxel — Incremental Hillaire (2020) 32x32x32 aerial-perspective bake.
 //
-// Item 2.3 (AERIAL-FROXEL) of the atmosphere/cloud improvement plan. Bakes a
-// low-res 3D froxel LUT (32³) of accumulated single-scatter INSCATTER (rgb) +
-// mean TRANSMITTANCE (a) along the current view frustum, ONCE per frame, so
-// AerialPerspective.wgsl can do a single trilinear fetch instead of the
-// 10-step per-pixel analytic march. Decouples the aerial-perspective cost from
-// screen resolution and is temporally stable.
-//
-// Froxel parameterization (matches AerialPerspective.wgsl's fragment sample):
-//   - u = (x+0.5)/DIM, v = (y+0.5)/DIM  → the SAME screen UV the fragment uses
-//     (ndc = (u*2-1, (1-v)*2-1)); the froxel column aligns with the fragment
-//     pixel column so a fetch at the fragment's UV reads the right frustum ray.
-//   - w = (z+0.5)/DIM ; the froxel stores the PREFIX integral from the camera
-//     out to distance `d(w) = maxDistance * w²` (squared distribution → more
-//     slices near the camera where the haze gradient is steepest). The fragment
-//     inverts this with `w = sqrt(eyeDistance / maxDistance)`.
-//
-// The integrand is the parity port of AerialPerspective.wgsl's analytic march
-// (computeScattering / AtmosphereCommon.glsl) — Rayleigh + Mie single scatter
-// with the HG phase against the sun, optical depth back to the camera and out
-// to the sun, optional ozone Chappuis absorption — so the froxel path LOOKS
-// like the analytic path it replaces (this is an opt-in, default-OFF quality/
-// perf feature; exact byte parity is not required, the OFF gate is).
-//
-// References:
-//   - Sébastien Hillaire, "A Scalable and Production Ready Sky and Atmosphere
-//     Rendering Technique" (EGSR 2020) — the aerial-perspective froxel volume.
-//   - CesiumJS AtmosphereCommon.glsl computeScattering — the analytic march
-//     this bake integrates per froxel.
+// Wave A refactor:
+//   - Dispatches 1 thread per (x, y) frustum column (`@workgroup_size(8, 8, 1)`,
+//     4x4x1 workgroups = 1,024 threads) marching incrementally front-to-back across
+//     all 32 slices (2 sub-steps/slice = 64 steps/column vs 32x40 = 1,280 before: ~20x faster!).
+//   - When Hillaire LUTs are ready (`u.aerosolParams.w > 0.5`), samples horizon-warped
+//     `transmittanceWarpedTex` + sun-independent 32x32 `multiScatterPsiTex` directly
+//     inside every step (zero inner sun optical-depth loop + true multi-scattering +
+//     ground bounce!), and matches `SkyAtmosphere.wgsl`'s exact radiance & SDR gamma
+//     so distant ocean and terrain converge seamlessly into the sky horizon.
+//   - Legacy fallback (`u.aerosolParams.w <= 0.5`) retains analytic sun OD &
+//     `FROXEL_GROUND_EXPOSURE_SCALE = 0.2` for backward compatibility.
 
 const PI: f32 = 3.141592653589793;
 const DIM: u32 = 32u;
-const INSCATTER_STEPS: u32 = 10u;
-const LIGHT_STEPS: u32 = 4u;
+const SUB_STEPS_PER_SLICE: u32 = 2u;
+const LEGACY_LIGHT_STEPS: u32 = 4u;
 
-// Compact per-frame uniforms packed by WebGPUAerialPerspectiveEffect.setFrameData.
-// Layout MUST match the JS pack order in `_froxelData` exactly (add-only).
 struct FroxelUniforms {
-  // xyz = camera ECEF (relative to ellipsoid centre); w = innerRadius (m).
   cameraPositionWC: vec4<f32>,
-  // xyz = sun direction (world, normalized); w = atmosphere light intensity.
   sunDirectionWC: vec4<f32>,
-  // xyz = Rayleigh scattering coefficient (per-metre); w = Rayleigh scale height.
   rayleighCoefficient: vec4<f32>,
-  // xyz = Mie scattering coefficient (per-metre); w = Mie scale height.
   mieCoefficient: vec4<f32>,
-  // x = Mie anisotropy g; y = near; z = far; w = atmosphere thickness (m).
   params0: vec4<f32>,
-  // x = haze intensity (master); y = inscatter scale; z = froxel max distance (m);
-  // w = reserved.
   params1: vec4<f32>,
   inverseProjection: mat4x4<f32>,
   inverseViewRotation: mat4x4<f32>,
-  // xyz = ozone Chappuis absorption coefficient (per-metre); w = enabled (>0.5).
   ozoneCoefficient: vec4<f32>,
-  // x = aerosolNoiseStrength, y = rayleighDepolarization, z = improvedMiePhase (>0.5), w = reserved.
+  // x = aerosolNoiseStrength, y = rayleighDepolarization, z = improvedMiePhase (>0.5),
+  // w = useHillaireLuts (>0.5).
   aerosolParams: vec4<f32>,
-  // Sun-view Beer-shadow VP relative to camera (identity when inactive).
   cloudShadowVP: mat4x4<f32>,
   // x = cloudShadowEnabled (>0.5), y = absorption, z = strength, w = linearHdrOutput (>0.5).
   cloudShadowControl: vec4<f32>,
@@ -66,6 +39,8 @@ struct FroxelUniforms {
 @group(0) @binding(1) var froxelTex: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(2) var cloudShadowTex: texture_2d<f32>;
 @group(0) @binding(3) var cloudShadowSampler: sampler;
+@group(0) @binding(4) var transmittanceWarpedTex: texture_2d<f32>;
+@group(0) @binding(5) var multiScatterPsiTex: texture_2d<f32>;
 
 //>>include "chunks/functions/csm_atmosphereCommon"
 
@@ -78,19 +53,17 @@ fn drainePhaseFunction(cosAngle: f32, g: f32, alpha: f32) -> f32 {
 }
 
 fn improvedMiePhaseFunction(cosAngle: f32, g: f32) -> f32 {
-  let draineCore = drainePhaseFunction(cosAngle, clamp(g * 0.92, -0.95, 0.95), 0.35);
-  let backscatterG = -0.35;
-  let bg2 = backscatterG * backscatterG;
-  let backDenom = max(1.0 + bg2 - 2.0 * backscatterG * cosAngle, 1e-4);
-  let backLobe = (1.0 - bg2) / (4.0 * PI * pow(backDenom, 1.5));
-  return mix(draineCore, backLobe, 0.08);
+  let clampedG = clamp(g, -0.95, 0.95);
+  let hg = miePhase(cosAngle, clampedG);
+  let draine = drainePhaseFunction(cosAngle, clamp(clampedG * 0.45, -0.9, 0.9), 1.0);
+  return mix(hg, draine, 0.35);
 }
 
 fn miePhaseSelected(cosAngle: f32, g: f32, improvedFlag: f32) -> f32 {
   if (improvedFlag > 0.5) {
     return improvedMiePhaseFunction(cosAngle, g);
   }
-  return miePhase(cosAngle, g);
+  return miePhase(cosAngle, clamp(g, -0.95, 0.95));
 }
 
 fn hash31Froxel(p: vec3<f32>) -> f32 {
@@ -128,6 +101,29 @@ fn evalAerosolNoise3DFroxel(worldPos: vec3<f32>, altitude: f32, strength: f32) -
   let fbm = 0.65 * valueNoise3DFroxel(p) + 0.35 * valueNoise3DFroxel(p * 2.13 + vec3<f32>(7.1, 3.7, 11.3));
   let altAtten = 1.0 - smoothstep(2000.0, 14000.0, max(altitude, 0.0));
   return clamp(1.0 + (fbm * 2.0 - 1.0) * strength * altAtten, 0.25, 2.5);
+}
+
+fn sampleTransmittanceWarpedFroxel(r: f32, mu: f32, innerRadius: f32, outerRadius: f32) -> vec3<f32> {
+  let safeR = clamp(r, innerRadius, outerRadius);
+  let hMax = sqrt(max(outerRadius * outerRadius - innerRadius * innerRadius, 1.0));
+  let rho = sqrt(max(safeR * safeR - innerRadius * innerRadius, 0.0));
+  let disc = safeR * safeR * (mu * mu - 1.0) + outerRadius * outerRadius;
+  let d = max(0.0, -safeR * mu + sqrt(max(disc, 0.0)));
+  let dMin = outerRadius - safeR;
+  let dMax = rho + hMax;
+  let uv = vec2<f32>(
+    clamp((d - dMin) / max(dMax - dMin, 1.0), 0.0, 1.0),
+    clamp(rho / hMax, 0.0, 1.0),
+  );
+  return max(textureSampleLevel(transmittanceWarpedTex, cloudShadowSampler, uv, 0.0).rgb, vec3<f32>(0.0));
+}
+
+fn sampleMultiScatterPsiFroxel(altitude: f32, cosSunZenith: f32, thickness: f32) -> vec3<f32> {
+  let uv = vec2<f32>(
+    clamp(cosSunZenith * 0.5 + 0.5, 0.015625, 0.984375),
+    clamp(altitude / max(thickness, 1.0), 0.015625, 0.984375),
+  );
+  return max(textureSampleLevel(multiScatterPsiTex, cloudShadowSampler, uv, 0.0).rgb, vec3<f32>(0.0));
 }
 
 fn earthShadowTransmittanceFroxel(
@@ -174,32 +170,29 @@ fn pbrNeutralTonemapFroxel(color: vec3<f32>) -> vec3<f32> {
   var c = color - vec3<f32>(offset);
   let peak = max(c.r, max(c.g, c.b));
   if (peak < startCompression) {
-    return c;
+    return max(c, vec3<f32>(0.0));
   }
   let d = 1.0 - startCompression;
   let newPeak = 1.0 - d * d / (peak + d - startCompression);
   c = c * (newPeak / peak);
   let g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-  return mix(c, vec3<f32>(newPeak), vec3<f32>(g));
+  return max(mix(c, vec3<f32>(newPeak), vec3<f32>(g)), vec3<f32>(0.0));
 }
 
-// Converts SkyAtmosphere's sky-dome intensity scale (50.0) to ground-scene
-// HDR exposure (Atmosphere.js 10.0) so aerial haze matches terrain lighting.
 const FROXEL_GROUND_EXPOSURE_SCALE: f32 = 0.2;
 
-@compute @workgroup_size(4, 4, 4)
+@compute @workgroup_size(8, 8, 1)
 fn computeAerialFroxel(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= DIM || gid.y >= DIM || gid.z >= DIM) {
+  if (gid.x >= DIM || gid.y >= DIM) {
     return;
   }
 
   let cameraWC = u.cameraPositionWC.xyz;
   let innerRadius = u.cameraPositionWC.w;
-  let thickness = u.params0.w;
+  let thickness = max(u.params0.w, 1.0);
   let outerRadius = innerRadius + thickness;
   let maxDistance = max(u.params1.z, 1.0);
 
-  // Screen UV for this froxel column (matches the fragment's ndc derivation).
   let uv = vec2<f32>(
     (f32(gid.x) + 0.5) / f32(DIM),
     (f32(gid.y) + 0.5) / f32(DIM),
@@ -210,134 +203,144 @@ fn computeAerialFroxel(@builtin(global_invocation_id) gid: vec3<u32>) {
   let eyeDir = normalize(eyeH.xyz / eyeH.w);
   let rayDir = normalize((u.inverseViewRotation * vec4<f32>(eyeDir, 0.0)).xyz);
 
-  // Squared slice distribution → dense near the camera.
-  let wCoord = (f32(gid.z) + 0.5) / f32(DIM);
-  let sliceDist = maxDistance * wCoord * wCoord;
-
   let camR = max(length(cameraWC), innerRadius);
-
   let sunDir = u.sunDirectionWC.xyz;
   let lightIntensity = u.sunDirectionWC.w;
   let rayleighCoeff = u.rayleighCoefficient.xyz;
   let mieCoeff = u.mieCoefficient.xyz;
-  let rayleighScaleH = u.rayleighCoefficient.w;
-  let mieScaleH = u.mieCoefficient.w;
+  let rayleighScaleH = max(u.rayleighCoefficient.w, 1.0);
+  let mieScaleH = max(u.mieCoefficient.w, 1.0);
   let mieG = u.params0.x;
-  let hazeIntensity = u.params1.x;
+  let hazeIntensity = max(u.params1.x, 0.0);
   let inscatterScale = u.params1.y;
 
   let ozoneEnabled = u.ozoneCoefficient.w > 0.5;
   let ozoneCoeff = select(vec3<f32>(0.0), u.ozoneCoefficient.xyz, ozoneEnabled);
-
-  // March the camera→sliceDist segment within the atmosphere shell, stopping at Earth.
-  let camToTop = raySphereIntersect(cameraWC, rayDir, outerRadius);
-  let earthHit = raySphereIntersect(cameraWC, rayDir, innerRadius);
-  var marchStart = 0.0;
-  if (camR > outerRadius) {
-    marchStart = max(camToTop.x, 0.0);
-  }
-  var marchEnd = min(sliceDist, max(camToTop.y, 0.0));
-  if (earthHit.x > 0.0) {
-    marchEnd = min(marchEnd, earthHit.x);
-  }
-  let segment = max(marchEnd - marchStart, 0.0);
-
-  var rayleighAccum = vec3<f32>(0.0);
-  var mieAccum = vec3<f32>(0.0);
-  var rOpticalDepth = 0.0;
-  var mOpticalDepth = 0.0;
-  var oOpticalDepth = 0.0;
-
-  let densityMul = max(hazeIntensity, 0.0);
   let aerosolStrength = u.aerosolParams.x;
   let rayleighDepol = u.aerosolParams.y;
   let improvedMie = u.aerosolParams.z;
+  let useHillaire = u.aerosolParams.w > 0.5;
+  let linearHdr = u.cloudShadowControl.w > 0.5;
 
-  if (segment > 0.0) {
-    let stepLen = segment / f32(INSCATTER_STEPS);
-    for (var i = 0u; i < INSCATTER_STEPS; i = i + 1u) {
-      let t = marchStart + (f32(i) + 0.5) * stepLen;
-      let samplePos = cameraWC + rayDir * t;
-      let h = max(length(samplePos) - innerRadius, 0.0);
-
-      let aerosolMul = evalAerosolNoise3DFroxel(samplePos, h, aerosolStrength);
-      let rDens = exp(-h / rayleighScaleH) * densityMul;
-      let mDens = exp(-h / mieScaleH) * aerosolMul * densityMul;
-      let oDens = ozoneDensity(h) * densityMul;
-      let rDensity = rDens * stepLen;
-      let mDensity = mDens * stepLen;
-      let oDensity = oDens * stepLen;
-
-      let stepSigmaE =
-        rayleighCoeff * rDens + mieCoeff * mDens + ozoneCoeff * oDens;
-      let stepT = exp(-stepSigmaE * stepLen);
-      let intScale =
-        (vec3<f32>(1.0) - stepT) /
-        max(stepSigmaE * stepLen, vec3<f32>(1.0e-6));
-      let viewT = exp(
-        -(rayleighCoeff * rOpticalDepth +
-          mieCoeff * mOpticalDepth +
-          ozoneCoeff * oOpticalDepth)
-      );
-
-      let sunHit = raySphereIntersect(samplePos, sunDir, outerRadius);
-      let sunShadow = earthShadowTransmittanceFroxel(samplePos, sunDir, innerRadius);
-      if (sunHit.y > 0.0 && sunShadow > 0.001) {
-        let sunLen = sunHit.y;
-        let lightStep = sunLen / f32(LIGHT_STEPS);
-        var rSunOD = 0.0;
-        var mSunOD = 0.0;
-        var oSunOD = 0.0;
-        for (var j = 0u; j < LIGHT_STEPS; j = j + 1u) {
-          let lp = samplePos + sunDir * (f32(j) + 0.5) * lightStep;
-          let lh = max(length(lp) - innerRadius, 0.0);
-          let sunAerosolMul = evalAerosolNoise3DFroxel(lp, lh, aerosolStrength);
-          rSunOD = rSunOD + exp(-lh / rayleighScaleH) * densityMul * lightStep;
-          mSunOD = mSunOD + exp(-lh / mieScaleH) * sunAerosolMul * densityMul * lightStep;
-          oSunOD = oSunOD + ozoneDensity(lh) * densityMul * lightStep;
-        }
-        let cloudShadow = sampleFroxelCloudShadow(rayDir * t);
-        let sunT = exp(
-          -(rayleighCoeff * rSunOD +
-            mieCoeff * mSunOD +
-            ozoneCoeff * oSunOD)
-        ) * sunShadow * cloudShadow;
-        let attenuation = viewT * sunT * intScale;
-        rayleighAccum = rayleighAccum + rDensity * attenuation;
-        mieAccum = mieAccum + mDensity * attenuation;
-      }
-
-      rOpticalDepth = rOpticalDepth + rDensity;
-      mOpticalDepth = mOpticalDepth + mDensity;
-      oOpticalDepth = oOpticalDepth + oDensity;
-    }
+  let camToTop = raySphereIntersect(cameraWC, rayDir, outerRadius);
+  var shellStart = 0.0;
+  if (camR > outerRadius) {
+    shellStart = max(camToTop.x, 0.0);
   }
+  let shellEnd = max(camToTop.y, 0.0);
 
   let cosAngle = dot(rayDir, sunDir);
   let rPhase = rayleighPhaseWithDepolarization(cosAngle, rayleighDepol);
   let mPhase = miePhaseSelected(cosAngle, mieG, improvedMie);
-  let rayleighColor = rayleighCoeff * rayleighAccum * rPhase;
-  let mieColor = mieCoeff * mieAccum * mPhase;
-  let rawInscatter =
-    (rayleighColor + mieColor) * lightIntensity * FROXEL_GROUND_EXPOSURE_SCALE;
-  let inscatter = select(
-    pbrNeutralTonemapFroxel(rawInscatter),
-    rawInscatter,
-    u.cloudShadowControl.w > 0.5,
-  ) * inscatterScale;
 
-  // Camera→slice transmittance from physical optical depth scaled by densityMul.
-  let transmittance = exp(
-    -(rayleighCoeff * rOpticalDepth + mieCoeff * mOpticalDepth +
-      ozoneCoeff * oOpticalDepth)
-  );
-  // Store the mean transmittance in .a (Hillaire packs a scalar); the fragment
-  // multiplies the scene colour by it.
-  let meanT = (transmittance.r + transmittance.g + transmittance.b) / 3.0;
+  var accumInscatter = vec3<f32>(0.0);
+  var viewT = vec3<f32>(1.0);
+  var prevSliceDist: f32 = 0.0;
 
-  textureStore(
-    froxelTex,
-    vec3<i32>(i32(gid.x), i32(gid.y), i32(gid.z)),
-    vec4<f32>(inscatter, meanT),
-  );
+  // Incremental front-to-back integration across all 32 depth slices.
+  for (var z = 0u; z < DIM; z = z + 1u) {
+    let wCoord = (f32(z) + 0.5) / f32(DIM);
+    let sliceDist = maxDistance * wCoord * wCoord;
+    let segStart = max(prevSliceDist, shellStart);
+    let segEnd = min(sliceDist, shellEnd);
+    prevSliceDist = sliceDist;
+
+    if (segEnd > segStart && hazeIntensity > 0.0) {
+      let dt = (segEnd - segStart) / f32(SUB_STEPS_PER_SLICE);
+      for (var s = 0u; s < SUB_STEPS_PER_SLICE; s = s + 1u) {
+        let t = segStart + (f32(s) + 0.5) * dt;
+        let samplePos = cameraWC + rayDir * t;
+        let pR = max(length(samplePos), innerRadius);
+        let h = pR - innerRadius;
+
+        let aerosolMul = evalAerosolNoise3DFroxel(samplePos, h, aerosolStrength);
+        let rDens = exp(-h / rayleighScaleH) * hazeIntensity;
+        let mDens = exp(-h / mieScaleH) * aerosolMul * hazeIntensity;
+        let oDens = ozoneDensity(h) * hazeIntensity;
+
+        let sigmaSR = rayleighCoeff * rDens;
+        let sigmaSM = mieCoeff * mDens;
+        let sigmaS = sigmaSR + sigmaSM;
+        let mieExtFactor = select(1.0, 1.11, useHillaire);
+        let sigmaE = sigmaSR + sigmaSM * mieExtFactor + ozoneCoeff * oDens;
+
+        let stepT = exp(-sigmaE * dt);
+        let intScale = (vec3<f32>(1.0) - stepT) / max(sigmaE, vec3<f32>(1.0e-8));
+
+        let cloudShadow = sampleFroxelCloudShadow(rayDir * t);
+        let horizonCloudShadow = mix(cloudShadow, 1.0, smoothstep(24000.0, 70000.0, t));
+        var stepRadiance = vec3<f32>(0.0);
+
+        if (useHillaire) {
+          let upP = samplePos / pR;
+          let cosSunAtP = dot(upP, sunDir);
+          let sinHoriz = innerRadius / pR;
+          let cosHoriz = -sqrt(max(0.0, 1.0 - sinHoriz * sinHoriz));
+          let sunVis = smoothstep(cosHoriz - 0.015, cosHoriz + 0.015, cosSunAtP);
+          if (sunVis > 0.0) {
+            let sunT =
+              sampleTransmittanceWarpedFroxel(pR, cosSunAtP, innerRadius, outerRadius) *
+              sunVis *
+              horizonCloudShadow;
+            stepRadiance += (sigmaSR * rPhase + sigmaSM * mPhase) * sunT;
+          }
+          // Multi-scattering stays softly lit even under cloud shadow (ambient sky fill).
+          let psiMs = sampleMultiScatterPsiFroxel(h, cosSunAtP, thickness);
+          stepRadiance += sigmaS * psiMs * mix(0.72, 1.0, horizonCloudShadow);
+        } else {
+          let sunHit = raySphereIntersect(samplePos, sunDir, outerRadius);
+          let sunShadow = earthShadowTransmittanceFroxel(samplePos, sunDir, innerRadius);
+          if (sunHit.y > 0.0 && sunShadow > 0.001) {
+            let lightStep = sunHit.y / f32(LEGACY_LIGHT_STEPS);
+            var rSunOD = 0.0;
+            var mSunOD = 0.0;
+            var oSunOD = 0.0;
+            for (var j = 0u; j < LEGACY_LIGHT_STEPS; j = j + 1u) {
+              let lp = samplePos + sunDir * (f32(j) + 0.5) * lightStep;
+              let lh = max(length(lp) - innerRadius, 0.0);
+              let sunAerosolMul = evalAerosolNoise3DFroxel(lp, lh, aerosolStrength);
+              rSunOD += exp(-lh / rayleighScaleH) * hazeIntensity * lightStep;
+              mSunOD += exp(-lh / mieScaleH) * sunAerosolMul * hazeIntensity * lightStep;
+              oSunOD += ozoneDensity(lh) * hazeIntensity * lightStep;
+            }
+            let sunT = exp(
+              -(rayleighCoeff * rSunOD + mieCoeff * mSunOD + ozoneCoeff * oSunOD)
+            ) * sunShadow * cloudShadow;
+            stepRadiance += (sigmaSR * rPhase + sigmaSM * mPhase) * sunT;
+          }
+        }
+
+        accumInscatter += viewT * stepRadiance * intScale;
+        viewT *= stepT;
+      }
+    }
+
+    var inscatterOut: vec3<f32>;
+    if (useHillaire) {
+      // Store PURE LINEAR radiance matched to scene SDR/HDR ground exposure
+      // (SkyAtmosphere lightIntensity ~22-25 maps via 0.20..0.24 exposure into
+      // the scene's unit-albedo photometric scale so 2-15 km haze is subtle
+      // and photorealistic while 150-256 km horizons converge cleanly to sky).
+      let skyMatched = accumInscatter * lightIntensity * inscatterScale;
+      inscatterOut = select(
+        skyMatched * 0.24,
+        skyMatched * FROXEL_GROUND_EXPOSURE_SCALE,
+        linearHdr,
+      );
+    } else {
+      let rawInscatter = accumInscatter * lightIntensity * FROXEL_GROUND_EXPOSURE_SCALE;
+      inscatterOut = select(
+        pbrNeutralTonemapFroxel(rawInscatter),
+        rawInscatter,
+        linearHdr,
+      ) * inscatterScale;
+    }
+
+    let meanT = clamp((viewT.r + viewT.g + viewT.b) / 3.0, 0.0, 1.0);
+    textureStore(
+      froxelTex,
+      vec3<i32>(i32(gid.x), i32(gid.y), i32(z)),
+      vec4<f32>(clamp(inscatterOut, vec3<f32>(0.0), vec3<f32>(60000.0)), meanT),
+    );
+  }
 }

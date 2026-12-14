@@ -318,6 +318,40 @@ export function captureSceneRefraction(
   if (!context._sceneHasTransmission || !host._sceneFramebuffer) {
     return;
   }
+  const oceanOnly =
+    (context as unknown as { _oceanOnlyRefractionCapture?: boolean })
+      ._oceanOnlyRefractionCapture === true;
+  if (oceanOnly) {
+    const camHeight = (
+      config.scene?.camera as unknown as {
+        positionCartographic?: { height?: number };
+      }
+    )?.positionCartographic?.height;
+    const waterSurfaceHeightM =
+      (
+        config.scene as unknown as {
+          frameState?: {
+            _oceanSceneWaterPrimitive?: { _anchorHeightM?: number };
+          };
+          globe?: { _surface?: { _waterHeightM?: number } };
+        }
+      )?.frameState?._oceanSceneWaterPrimitive?._anchorHeightM ??
+      (
+        config.scene as unknown as {
+          globe?: { _surface?: { _waterHeightM?: number } };
+        }
+      )?.globe?._surface?._waterHeightM ??
+      0.0;
+    const heightAboveWater =
+      typeof camHeight === "number" && Number.isFinite(camHeight)
+        ? camHeight -
+          (Number.isFinite(waterSurfaceHeightM) ? waterSurfaceHeightM : 0.0)
+        : 0.0;
+    if (heightAboveWater > 450.0) {
+      context._refractionSceneView = null;
+      return;
+    }
+  }
   const device: GPUDevice | undefined = context._device;
   if (!device) {
     return;

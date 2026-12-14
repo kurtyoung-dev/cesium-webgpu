@@ -271,6 +271,17 @@ const REAL_MASK_PATHS = [
   "WebGPUPostProcessUserStages.ts",
   "WebGPUPostProcessFrameData.ts",
   "WebGPUPostProcessTonemapMode.ts",
+  // Modules the cloud frame path calls on every frame: the checkerboard
+  // module that builds the march attachments and upscale uniforms, the frame
+  // upload ring every uniform write goes through, the synoptic-weather
+  // predicate, the toroidal-clipmap and shadow-scheduling switches, and the
+  // collection's grouped dials.
+  "WebGPUCloudCheckerboard.ts",
+  "WebGPUFrameUploadRing.ts",
+  "WebGPUProceduralWeatherMapCompute.ts",
+  "WebGPUCloudClipmapFrame.ts",
+  "WebGPUCloudShadowScheduled.ts",
+  "CloudVolumetricsGroups.ts",
 ];
 
 const REAL_INTEGRATION_PATHS = [
@@ -749,6 +760,9 @@ const SCENE_FRAME_STUB_SOURCES = {
   "./WebGPUSceneRendererEnvironmentDemand.js": [
     "export function shouldExecuteWebGPUSceneFrame() { return true; }",
     "export function hasEnvironmentalEffectDemand() { return true; }",
+    // These scenes set no volumetric fog, ground fog or aerial perspective,
+    // the only demand the cloud-inactive canonical depth resolve serves.
+    "export function hasCanonicalDepthDemand() { return false; }",
     "export function consumeActiveWeatherView() { return undefined; }",
     "export function markWeatherViewActive() {}",
   ].join("\n"),
@@ -2829,8 +2843,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            '            reportCloudLifecycleError(\n              context,\n              "Environmental snapshot copy failed.",\n              error,\n            );',
-            '            reportCloudLifecycleError(\n              context,\n              "Environmental snapshot copy failed.",\n              error,\n            );\n            copiedSnapshotView = context._sceneColorView;',
+            '              reportCloudLifecycleError(\n                context,\n                "Environmental snapshot copy failed.",\n                error,\n              );',
+            '              reportCloudLifecycleError(\n                context,\n                "Environmental snapshot copy failed.",\n                error,\n              );\n              copiedSnapshotView = context._sceneColorView;',
             "feed raw color after snapshot copy failure",
           ),
         label: "feed raw color after snapshot copy failure",
@@ -2898,8 +2912,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "      const commandBuffer = submittedEncoder.finish();\n      this._device.queue.submit([commandBuffer]);",
-            "      const commandBuffer = submittedEncoder.finish();\n      this._drainCommandEncoderSubmitCallbacks(submittedEncoder, true);\n      this._device.queue.submit([commandBuffer]);",
+            "        const commandBuffer = submittedEncoder.finish();\n        this._device.queue.submit(\n          uploadCmdBuffer ? [uploadCmdBuffer, commandBuffer] : [commandBuffer],\n        );",
+            "        const commandBuffer = submittedEncoder.finish();\n        this._drainCommandEncoderSubmitCallbacks(submittedEncoder, true);\n        this._device.queue.submit(\n          uploadCmdBuffer ? [uploadCmdBuffer, commandBuffer] : [commandBuffer],\n        );",
             "fabricate submit disposition before queue submission",
           ),
         label: "fabricate disposition before submit",
@@ -5103,7 +5117,8 @@ test("the population cull check fails when the shell radius falls back to the la
       "config.cloudIndependentWeatherLayers === true ? 0.0 : 0.0,",
     ],
     "population shell cull radius dropped",
-    "WebGPUProceduralCloudRenderer.ts",
+    // The shell cull test moved to the lifecycle companion with the renderer split.
+    "WebGPUCloudDestroyLifecycle.ts",
   );
   await assert.rejects(
     assertPopulationShellCull(mutant),

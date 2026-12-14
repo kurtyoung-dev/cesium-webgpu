@@ -7,7 +7,10 @@ import {
   sampler as samplerEntry,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
-import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
+import {
+  isComputeMipGenerationEnabled,
+  WebGPUMipmapGenerator,
+} from "./WebGPUMipmapGenerator.js";
 // The shader's single source is
 // `packages/engine/Source/Shaders/WebGPU/ReprojectWebMercator.wgsl`; the gulp
 // build emits a `.js` wrapper exporting it as a default string. Importing that
@@ -59,9 +62,47 @@ interface ReprojectBatchState {
   slotsUsed: number;
 }
 
+interface PendingReprojectJob {
+  sourceTexture: GPUTexture;
+  outputTexture: GPUTexture;
+  southLatitude: number;
+  northLatitude: number;
+  preserveAlpha: boolean;
+}
+
+export interface ImageryMipQueueContext {
+  enqueueTextureMipGeneration(
+    texture: GPUTexture,
+    format: GPUTextureFormat,
+    mipLevelCount: number,
+  ): boolean;
+}
+
+/**
+ * Storage binding usage for an imagery texture. It is set only for a device
+ * whose context was created with `computeMipGeneration`, where a compute pass
+ * writes the mip chain; otherwise the mips are blitted and the usage is absent.
+ *
+ * @param device - The GPU device the texture is created on
+ * @returns `GPUTextureUsage.STORAGE_BINDING`, or 0
+ * @private
+ */
+function imageryStorageUsage(device: GPUDevice): number {
+  if (!isComputeMipGenerationEnabled(device)) {
+    return 0;
+  }
+  return typeof GPUTextureUsage !== "undefined"
+    ? GPUTextureUsage.STORAGE_BINDING
+    : 0x08;
+}
+
 const MAX_REPROJECT_BATCH_SLOTS = 32;
 let _cacheByDevice = new WeakMap<GPUDevice, ReprojectCache>();
 let _batchByDevice = new WeakMap<GPUDevice, ReprojectBatchState>();
+let _pendingReprojectsByDevice = new WeakMap<
+  GPUDevice,
+  PendingReprojectJob[]
+>();
 const _trackedCaches = new Set<ReprojectCache>();
 
 /**
@@ -259,6 +300,7 @@ export function reprojectWebMercatorWebGPU(
   );
 
   // Allocate the output with a full mipmap chain.
+  const storageBit = imageryStorageUsage(device);
   const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
   const outputTexture = device.createTexture({
     label: "ReprojectWebMercator Output",
@@ -268,7 +310,8 @@ export function reprojectWebMercatorWebGPU(
     usage:
       GPUTextureUsage.RENDER_ATTACHMENT |
       GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_SRC,
+      GPUTextureUsage.COPY_SRC |
+      storageBit,
   });
 
   // Create source texture view
@@ -456,6 +499,7 @@ export function uploadAndReprojectMercatorImage(
 
   const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
 
+  const storageBit = imageryStorageUsage(device);
   // Mercator source — retained as the bindable texture for any tile whose
   // skeleton was created with `useWebMercatorT === true` (the common case
   // for mid-latitude tiles served by Bing / Esri / other Mercator
@@ -470,6 +514,7 @@ export function uploadAndReprojectMercatorImage(
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.COPY_DST |
       GPUTextureUsage.RENDER_ATTACHMENT |
+      storageBit |
       // COPY_SRC for diagnostic readback (probe-source-mercator-compare).
       // No runtime cost when not exercised; adds the spec-required flag
       // for `copyTextureToBuffer` so the source pixels can be inspected.
@@ -519,6 +564,289 @@ export function uploadAndReprojectMercatorImage(
 }
 
 /**
+ * Fast Mercator-only imagery upload for tiles using `useWebMercatorT === true`.
+ * Uploads mip 0 via `copyExternalImageToTexture` and enqueues mipmap generation
+ * onto the context's frame-owned `"TextureMipPreparation"` batch — zero
+ * geographic reprojection pass, zero private `queue.submit()`, half VRAM.
+ */
+export function uploadMercatorImageWebGPU(
+  device: GPUDevice,
+  imageSource:
+    ImageBitmap | HTMLCanvasElement | HTMLImageElement | OffscreenCanvas,
+  width: number,
+  height: number,
+  mipContext?: ImageryMipQueueContext | null,
+): GPUTexture {
+  if (
+    typeof HTMLImageElement !== "undefined" &&
+    imageSource instanceof HTMLImageElement
+  ) {
+    if (!imageSource.complete || imageSource.naturalWidth === 0) {
+      throw new Error(
+        "[CesiumJS:webgpu] uploadMercatorImageWebGPU: HTMLImageElement " +
+          "is not fully decoded. Await img.decode() or img.complete === true " +
+          "before handing the image off to the imagery pipeline.",
+      );
+    }
+  }
+
+  const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  const storageBit = imageryStorageUsage(device);
+  const mercator = device.createTexture({
+    label: "ImageryMercatorSource",
+    size: { width, height },
+    format: getOutputFormat(),
+    mipLevelCount,
+    usage:
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_DST |
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      storageBit |
+      GPUTextureUsage.COPY_SRC,
+  });
+
+  try {
+    device.queue.copyExternalImageToTexture(
+      { source: imageSource as ImageBitmap },
+      { texture: mercator, colorSpace: "srgb" },
+      { width, height },
+    );
+  } catch (error) {
+    try {
+      mercator.destroy();
+    } catch {
+      // Preserve upload failure.
+    }
+    throw error;
+  }
+
+  if (mipLevelCount > 1) {
+    if (
+      mipContext &&
+      typeof mipContext.enqueueTextureMipGeneration === "function"
+    ) {
+      mipContext.enqueueTextureMipGeneration(
+        mercator,
+        getOutputFormat(),
+        mipLevelCount,
+      );
+    } else {
+      ensureReprojectionMipmapGenerator(device).generateMipmapsAndSubmit(
+        mercator,
+        getOutputFormat(),
+        mipLevelCount,
+      );
+    }
+  }
+
+  return mercator;
+}
+
+/**
+ * Queue a Geographic reprojection from an already-uploaded Mercator texture
+ * onto the device's per-frame preparation batch so it encodes into the single
+ * `"TextureMipPreparation"` encoder in `WebGPUContext.endFrame()` (zero
+ * mid-frame `queue.submit()` calls). Falls back to synchronous reprojection
+ * when no `mipContext` is supplied.
+ */
+export function enqueueMercatorReprojectionWebGPU(
+  device: GPUDevice,
+  mercatorTexture: GPUTexture,
+  width: number,
+  height: number,
+  southLatitude: number,
+  northLatitude: number,
+  preserveAlpha: boolean = false,
+  mipContext?: ImageryMipQueueContext | null,
+): GPUTexture {
+  if (
+    !mipContext ||
+    typeof mipContext.enqueueTextureMipGeneration !== "function"
+  ) {
+    return reprojectWebMercatorWebGPU(
+      device,
+      mercatorTexture,
+      width,
+      height,
+      southLatitude,
+      northLatitude,
+      undefined,
+      preserveAlpha,
+    );
+  }
+
+  const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
+  const storageBit = imageryStorageUsage(device);
+  const outputTexture = device.createTexture({
+    label: "ReprojectWebMercator Output",
+    size: { width, height },
+    format: getOutputFormat(),
+    mipLevelCount,
+    usage:
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_SRC |
+      storageBit,
+  });
+
+  let queue = _pendingReprojectsByDevice.get(device);
+  if (!queue) {
+    queue = [];
+    _pendingReprojectsByDevice.set(device, queue);
+  }
+  queue.push({
+    sourceTexture: mercatorTexture,
+    outputTexture,
+    southLatitude,
+    northLatitude,
+    preserveAlpha,
+  });
+
+  if (mipLevelCount > 1) {
+    mipContext.enqueueTextureMipGeneration(
+      outputTexture,
+      getOutputFormat(),
+      mipLevelCount,
+    );
+  }
+
+  return outputTexture;
+}
+
+/** Whether `device` has queued Mercator->Geographic reprojection jobs. */
+export function hasPendingImageryReprojections(
+  device: GPUDevice | null | undefined,
+): boolean {
+  if (!device) {
+    return false;
+  }
+  const queue = _pendingReprojectsByDevice.get(device);
+  return Boolean(queue && queue.length > 0);
+}
+
+/**
+ * Encode all queued Mercator->Geographic reprojection passes for `device`
+ * into `encoder` (mip 0 only; mipmaps follow in the same encoder's compute
+ * SPD batch). Returns the drained job list so the caller can restore them
+ * via `requeuePendingImageryReprojections` if submit fails.
+ */
+export function encodePendingImageryReprojections(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  inlineDestroyed?: WeakSet<GPUTexture>,
+): PendingReprojectJob[] {
+  const queue = _pendingReprojectsByDevice.get(device);
+  if (!queue || queue.length === 0) {
+    return [];
+  }
+  _pendingReprojectsByDevice.set(device, []);
+
+  const cache = ensureCache(device);
+  const encodedJobs: PendingReprojectJob[] = [];
+  for (let i = 0; i < queue.length; ++i) {
+    const job = queue[i];
+    if (
+      inlineDestroyed &&
+      (inlineDestroyed.has(job.sourceTexture) ||
+        inlineDestroyed.has(job.outputTexture))
+    ) {
+      continue;
+    }
+    const slotIdx = encodedJobs.length;
+    let targetUniformBuffer = cache.uniformBuffer;
+    if (slotIdx > 0) {
+      while (cache.batchUniformBuffers.length < slotIdx) {
+        cache.batchUniformBuffers.push(
+          device.createBuffer({
+            label: "ReprojectWebMercator BatchUniform",
+            size: 32,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        );
+      }
+      targetUniformBuffer = cache.batchUniformBuffers[slotIdx - 1];
+    }
+
+    const sinSouth = Math.max(
+      -0.999999,
+      Math.min(0.999999, Math.sin(job.southLatitude)),
+    );
+    const southMercatorY = 0.5 * Math.log((1.0 + sinSouth) / (1.0 - sinSouth));
+    const sinNorth = Math.max(
+      -0.999999,
+      Math.min(0.999999, Math.sin(job.northLatitude)),
+    );
+    const northMercatorY = 0.5 * Math.log((1.0 + sinNorth) / (1.0 - sinNorth));
+    const oneOverMercHeight =
+      1.0 / Math.max(1e-12, northMercatorY - southMercatorY);
+
+    const uniformData = cache.uniformScratch;
+    uniformData[0] = job.southLatitude;
+    uniformData[1] = job.northLatitude;
+    uniformData[2] = southMercatorY;
+    uniformData[3] = oneOverMercHeight;
+    uniformData[4] = job.preserveAlpha ? 1.0 : 0.0;
+    uniformData[5] = 0.0;
+    uniformData[6] = 0.0;
+    uniformData[7] = 0.0;
+    device.queue.writeBuffer(
+      targetUniformBuffer,
+      0,
+      uniformData as Float32Array<ArrayBuffer>,
+    );
+
+    const sourceView = job.sourceTexture.createView({
+      label: "ReprojectWebMercator SourceView",
+      baseMipLevel: 0,
+      mipLevelCount: 1,
+    });
+    const bindGroup = device.createBindGroup({
+      label: "ReprojectWebMercator BindGroup",
+      layout: cache.bindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: targetUniformBuffer } },
+        { binding: 1, resource: sourceView },
+        { binding: 2, resource: cache.sampler },
+      ],
+    });
+    const outputView = job.outputTexture.createView({
+      label: "ReprojectWebMercator OutputView",
+      baseMipLevel: 0,
+      mipLevelCount: 1,
+    });
+    const pass = encoder.beginRenderPass({
+      label: "ReprojectWebMercator RenderPass",
+      colorAttachments: [
+        {
+          view: outputView,
+          loadOp: "clear" as GPULoadOp,
+          storeOp: "store" as GPUStoreOp,
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+    });
+    pass.setPipeline(cache.pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.draw(3);
+    pass.end();
+    encodedJobs.push(job);
+  }
+  return encodedJobs;
+}
+
+/** Restore drained reprojection jobs after a transactional prep encode/submit failure. */
+export function requeuePendingImageryReprojections(
+  device: GPUDevice,
+  jobs: PendingReprojectJob[],
+): void {
+  if (!jobs.length) {
+    return;
+  }
+  const current = _pendingReprojectsByDevice.get(device) ?? [];
+  _pendingReprojectsByDevice.set(device, jobs.concat(current));
+}
+
+/**
  * Initialize the reprojection feature renderer.
  * Called from WebGPUFeatureRenderers registration.
  */
@@ -536,6 +864,7 @@ export function destroyWebGPUImageryReprojectionResources(
 ): void {
   if (device) {
     _batchByDevice.delete(device);
+    _pendingReprojectsByDevice.delete(device);
     const entry = _cacheByDevice.get(device);
     if (entry) {
       entry.uniformBuffer.destroy();
@@ -559,5 +888,6 @@ export function destroyWebGPUImageryReprojectionResources(
   _trackedCaches.clear();
   _cacheByDevice = new WeakMap();
   _batchByDevice = new WeakMap();
+  _pendingReprojectsByDevice = new WeakMap();
   _reprojMipmapGenerators = new WeakMap();
 }

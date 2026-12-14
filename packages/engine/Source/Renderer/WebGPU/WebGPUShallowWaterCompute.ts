@@ -39,7 +39,7 @@ import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 
 export { destroyShallowWaterComputeHandles };
 
-export const COASTAL_SWE_UNIFORM_BYTES = 80;
+export const COASTAL_SWE_UNIFORM_BYTES = 96;
 export const COASTAL_SWE_WORKGROUP_XY = 16;
 const DEFAULT_DESINGULARIZATION_EPS_H4 = 1.0e-16;
 
@@ -373,6 +373,8 @@ function packCoastalSweUniforms(
   f32: Float32Array,
   solver: CoastalShallowWaterSolver,
   substepDt: number,
+  inflowU: number = 0.0,
+  inflowV: number = 0.0,
 ): void {
   const n = solver.gridSize;
   const dx = solver.cellSizeMeters;
@@ -404,6 +406,10 @@ function packCoastalSweUniforms(
   f32[17] = hasSwell ? swell.directionX : 1.0;
   f32[18] = hasSwell ? swell.directionY : 0.0;
   f32[19] = hasSwell ? swell.phaseRadians : 0.0;
+  f32[20] = Number.isFinite(inflowU) ? inflowU : 0.0;
+  f32[21] = Number.isFinite(inflowV) ? inflowV : 0.0;
+  f32[22] = 0.0;
+  f32[23] = 0.0;
 }
 
 /**
@@ -539,6 +545,8 @@ export function dispatchCoastalShallowWaterCompute(
       cache.coastalSweParamsF32,
       solver,
       plan.substepDt,
+      cache._hydroFlowAnchorU ?? 0.0,
+      cache._hydroFlowAnchorV ?? 0.0,
     );
     device.queue.writeBuffer(
       cache.coastalSweParamsBuffer,

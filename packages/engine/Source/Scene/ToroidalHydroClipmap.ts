@@ -25,13 +25,35 @@ import {
   resampleHydroSquare,
 } from "./ToroidalHydroHelpers.ts";
 import WasmHydroBridge from "./WasmHydroBridge.ts";
+import {
+  computeToroidalDirtyWorldStrips,
+  positiveMod,
+  resolveHydroClipmapPresetOptions,
+  splitWorldStripIntoToroidalSubRects,
+  type HydroClipmapQualityPresetValue,
+  type PendingWorldStrip,
+  type PhysicalSubRect,
+  wrapClipmapLongitudeDelta,
+} from "./ToroidalHydroClipmapGeometry.ts";
 
 export const HYDRO_CLIPMAP_RING_COUNT = 5;
 export const HYDRO_CLIPMAP_RING_TEXELS = 1024;
+export const HYDRO_CLIPMAP_MAX_GPU_BAKE_TEXELS = 1024;
 export const HYDRO_CLIPMAP_LAYER_COUNT = HYDRO_CLIPMAP_RING_COUNT * 2;
 export const HYDRO_CLIPMAP_UNIFORM_FLOATS = HYDRO_CLIPMAP_RING_COUNT * 8;
 
-const TWO_PI = Math.PI * 2.0;
+export {
+  computeToroidalDirtyWorldStrips,
+  HYDRO_CLIPMAP_DEFAULT_RING_TEXEL_METERS,
+  HYDRO_CLIPMAP_MEDIUM_RING_TEXELS,
+  HydroClipmapQualityPreset,
+  positiveMod,
+  resolveHydroClipmapPresetOptions,
+  splitWorldStripIntoToroidalSubRects,
+  wrapClipmapLongitudeDelta,
+} from "./ToroidalHydroClipmapGeometry.ts";
+export type { HydroClipmapQualityPresetValue } from "./ToroidalHydroClipmapGeometry.ts";
+
 const HALF_PI = Math.PI * 0.5;
 const WGS84_R = 6378137.0;
 
@@ -120,9 +142,13 @@ export interface ToroidalHydroClipmapOptions {
   ringCount?: number;
   baseTexelMeters?: number;
   ringScaleFactor?: number;
+  ringTexelMeters?: readonly number[];
+  qualityPreset?: HydroClipmapQualityPresetValue | string;
   maxStripUploadsPerFrame?: number;
   useWorker?: boolean;
   gpuComputeBake?: boolean;
+  /** When true, clipmap feeds `OceanSurface.wgsl` without enabling `WATER_TOROIDAL_CLIPMAP` on `GlobeTerrain.wgsl`. */
+  oceanOnly?: boolean;
   archive?: PMTilesHydroArchive | null;
   pmtilesProvider?: PMTilesWaterAndBathymetryProvider | null;
   classificationProvider?: WaterClassificationProvider | null;
@@ -140,19 +166,6 @@ export interface ToroidalClipmapGpuBakeJob {
   height: number;
   params: RasterizeWaterMaskTileParams;
 }
-type PendingWorldStrip = Record<
-  "ringIndex" | "worldX" | "worldY" | "width" | "height",
-  number
-> & { isFullRing: boolean };
-type PhysicalSubRect = Record<
-  "dstX" | "dstY" | "width" | "height" | "worldX" | "worldY",
-  number
-> & { isFullRing: boolean; completesFullRing: boolean };
-
-export const positiveMod = (v: number, m: number): number => ((v % m) + m) % m;
-export const wrapClipmapLongitudeDelta = (d: number): number =>
-  d - Math.round(d / TWO_PI) * TWO_PI;
-
 export function shouldSkipToroidalTileInvalidation(
   _frameState: unknown,
   clipmap:
@@ -161,111 +174,12 @@ export function shouldSkipToroidalTileInvalidation(
   return clipmap?._gpuUploadActive === true && Boolean(clipmap?.isActive);
 }
 
-export function splitWorldStripIntoToroidalSubRects(
-  wx: number,
-  wy: number,
-  w: number,
-  h: number,
-  sz: number,
-  full: boolean,
-): PhysicalSubRect[] {
-  if (w <= 0 || h <= 0) {
-    return [];
-  }
-  const sx = positiveMod(wx, sz);
-  const sy = positiveMod(wy, sz);
-  const xs =
-    sx + w <= sz
-      ? [{ dstX: sx, subW: w, wx }]
-      : [
-          { dstX: sx, subW: sz - sx, wx },
-          { dstX: 0, subW: w - (sz - sx), wx: wx + sz - sx },
-        ];
-  const ys =
-    sy + h <= sz
-      ? [{ dstY: sy, subH: h, wy }]
-      : [
-          { dstY: sy, subH: sz - sy, wy },
-          { dstY: 0, subH: h - (sz - sy), wy: wy + sz - sy },
-        ];
-  const out: PhysicalSubRect[] = [];
-  for (const y of ys) {
-    for (const x of xs) {
-      out.push({
-        dstX: x.dstX,
-        dstY: y.dstY,
-        width: x.subW,
-        height: y.subH,
-        worldX: x.wx,
-        worldY: y.wy,
-        isFullRing: full,
-        completesFullRing: false,
-      });
-    }
-  }
-  if (full && out.length > 0) {
-    out[out.length - 1].completesFullRing = true;
-  }
-  return out;
-}
-
-export function computeToroidalDirtyWorldStrips(
-  ringIndex: number,
-  prevWx: number,
-  prevWy: number,
-  nextWx: number,
-  nextWy: number,
-  sz: number,
-  wasInit: boolean,
-): PendingWorldStrip[] {
-  const dx = nextWx - prevWx;
-  const dy = nextWy - prevWy;
-  if (!wasInit || Math.abs(dx) >= sz || Math.abs(dy) >= sz) {
-    return [
-      {
-        ringIndex,
-        worldX: nextWx,
-        worldY: nextWy,
-        width: sz,
-        height: sz,
-        isFullRing: true,
-      },
-    ];
-  }
-  if (dx === 0 && dy === 0) {
-    return [];
-  }
-  const out: PendingWorldStrip[] = [];
-  if (dx !== 0) {
-    out.push({
-      ringIndex,
-      worldX: dx > 0 ? prevWx + sz : nextWx,
-      worldY: nextWy,
-      width: Math.abs(dx),
-      height: sz,
-      isFullRing: false,
-    });
-  }
-  const remW = sz - Math.abs(dx);
-  const remWx = dx < 0 ? nextWx - dx : nextWx;
-  if (dy !== 0 && remW > 0) {
-    out.push({
-      ringIndex,
-      worldX: remWx,
-      worldY: dy > 0 ? prevWy + sz : nextWy,
-      width: remW,
-      height: Math.abs(dy),
-      isFullRing: false,
-    });
-  }
-  return out;
-}
-
 export class ToroidalHydroClipmap {
   readonly ringSizeTexels: number;
   readonly ringCount: number;
   maxStripUploadsPerFrame: number;
   gpuComputeBake: boolean;
+  oceanOnly: boolean;
   _gpuUploadActive = false;
   private readonly _gpuBakeOpt: boolean | undefined;
   private _archive: PMTilesHydroArchive | null;
@@ -279,6 +193,8 @@ export class ToroidalHydroClipmap {
   private readonly _useWorker: boolean;
   private _taskProc: TaskProcessor | null = null;
   private _regionsVer = -1;
+  private _lastProviderReady = false;
+  private _lastProviderRef: WaterClassificationProvider | null = null;
   private readonly _rings: ToroidalClipmapRingState[] = [];
   private readonly _pending: Array<PhysicalSubRect & { ringIndex: number }> =
     [];
@@ -292,9 +208,17 @@ export class ToroidalHydroClipmap {
   private _destroyed = false;
 
   constructor(opt: ToroidalHydroClipmapOptions = {}) {
+    const presetCfg =
+      opt.qualityPreset !== undefined
+        ? resolveHydroClipmapPresetOptions(opt.qualityPreset)
+        : undefined;
     this.ringSizeTexels = Math.max(
       16,
-      Math.trunc(opt.ringSizeTexels ?? HYDRO_CLIPMAP_RING_TEXELS),
+      Math.trunc(
+        opt.ringSizeTexels ??
+          presetCfg?.ringSizeTexels ??
+          HYDRO_CLIPMAP_RING_TEXELS,
+      ),
     );
     this.ringCount = Math.max(
       1,
@@ -307,6 +231,7 @@ export class ToroidalHydroClipmap {
     this._useWorker = opt.useWorker === true;
     this._gpuBakeOpt = opt.gpuComputeBake;
     this.gpuComputeBake = opt.gpuComputeBake === true;
+    this.oceanOnly = opt.oceanOnly === true;
     this._archive = opt.archive ?? opt.pmtilesProvider?.archive ?? null;
     this._pmtiles = null;
     this._bindPmtiles(opt.pmtilesProvider ?? null);
@@ -332,10 +257,25 @@ export class ToroidalHydroClipmap {
         this._readyUploads.push(u);
       },
     };
-    const baseM = Math.max(1.0, opt.baseTexelMeters ?? 15.0);
-    const scale = Math.max(2.0, opt.ringScaleFactor ?? 4.0);
+    const explicitGeometric =
+      opt.baseTexelMeters !== undefined || opt.ringScaleFactor !== undefined;
+    const customLadder =
+      opt.ringTexelMeters ??
+      (!explicitGeometric ? presetCfg?.ringTexelMeters : undefined);
+    const baseM = Math.max(
+      1.0,
+      opt.baseTexelMeters ?? presetCfg?.baseTexelMeters ?? 15.0,
+    );
+    const scale = Math.max(
+      2.0,
+      opt.ringScaleFactor ?? presetCfg?.ringScaleFactor ?? 4.0,
+    );
     for (let r = 0; r < this.ringCount; r++) {
-      const step = (baseM * Math.pow(scale, r)) / WGS84_R;
+      const texelM =
+        customLadder && r < customLadder.length && customLadder[r] > 0
+          ? customLadder[r]
+          : baseM * Math.pow(scale, r);
+      const step = texelM / WGS84_R;
       const span = step * this.ringSizeTexels;
       this._rings.push({
         ringIndex: r,
@@ -536,6 +476,18 @@ export class ToroidalHydroClipmap {
     if (this._destroyed) {
       return 0;
     }
+    const activeProv = this._pmtiles ?? this._classifier;
+    const provReady = Boolean(activeProv?.ready);
+    if (
+      (provReady && !this._lastProviderReady) ||
+      (provReady && activeProv !== this._lastProviderRef)
+    ) {
+      this._lastProviderReady = true;
+      this._lastProviderRef = activeProv;
+      this.resetAllRings();
+    } else if (!provReady) {
+      this._lastProviderReady = false;
+    }
     this.syncWaterRegions();
     const halfN = this.ringSizeTexels >>> 1;
     const cLat = Math.min(HALF_PI, Math.max(-HALF_PI, latRad));
@@ -645,8 +597,8 @@ export class ToroidalHydroClipmap {
         !this._useWorker &&
         (params.polygons?.length ?? 0) === 0 &&
         (params.rivers?.length ?? 0) === 0 &&
-        sub.width <= HYDRO_CLIPMAP_RING_TEXELS &&
-        sub.height <= HYDRO_CLIPMAP_RING_TEXELS;
+        sub.width <= HYDRO_CLIPMAP_MAX_GPU_BAKE_TEXELS &&
+        sub.height <= HYDRO_CLIPMAP_MAX_GPU_BAKE_TEXELS;
       if (gpuEligible) {
         this._recordSubStats(sub);
         jobs.push({
@@ -707,10 +659,17 @@ export class ToroidalHydroClipmap {
         const sz = this.ringSizeTexels;
         const ox = r.originWorldX,
           oy = r.originWorldY;
-        const wx0 = Math.max(ox, Math.floor(west / r.texelSizeRadLon));
-        const wx1 = Math.min(ox + sz, Math.ceil(east / r.texelSizeRadLon));
-        const wy0 = Math.max(oy, Math.floor(south / r.texelSizeRadLat));
-        const wy1 = Math.min(oy + sz, Math.ceil(north / r.texelSizeRadLat));
+        const pad = this.oceanOnly ? (i === 0 ? 12 : i === 1 ? 8 : 2) : 0;
+        const wx0 = Math.max(ox, Math.floor(west / r.texelSizeRadLon) - pad);
+        const wx1 = Math.min(
+          ox + sz,
+          Math.ceil(east / r.texelSizeRadLon) + pad,
+        );
+        const wy0 = Math.max(oy, Math.floor(south / r.texelSizeRadLat) - pad);
+        const wy1 = Math.min(
+          oy + sz,
+          Math.ceil(north / r.texelSizeRadLat) + pad,
+        );
         if (wx1 > wx0 && wy1 > wy0) {
           const w = wx1 - wx0,
             h = wy1 - wy0;
@@ -748,7 +707,7 @@ export class ToroidalHydroClipmap {
     let baseRgbaHydro: Uint8Array | undefined;
     const prov = this._pmtiles ?? this._classifier;
     if (prov && prov.ready) {
-      const sq = Math.max(16, Math.min(128, Math.max(sub.width, sub.height)));
+      const sq = Math.max(16, Math.min(256, Math.max(sub.width, sub.height)));
       const aug = prov.augmentWaterMask(new Uint8Array([0]), nr, sq);
       if (aug && aug.length > 0) {
         const dim = Math.max(1, Math.round(Math.sqrt(aug.length)));
@@ -781,7 +740,16 @@ export class ToroidalHydroClipmap {
       defaultWaterTypeCode: f.defaultWaterTypeCode,
       defaultOpticalClass: f.defaultOpticalClass,
       defaultDepthMeters: defDepth,
-      sdfRadiusTexels: f.sdfRadiusTexels,
+      sdfRadiusTexels:
+        f.sdfRadiusTexels ??
+        (this.oceanOnly
+          ? sub.ringIndex <= 1
+            ? 12
+            : sub.ringIndex === 2
+              ? 10
+              : 4
+          : undefined),
+      wetSideCoastEdt: this.oceanOnly === true,
       baseMask,
       baseRgbaHydro,
       polygons,

@@ -41,6 +41,7 @@ import {
   packToroidalClipmapUniformFloats,
   type ToroidalClipmapRendererHost,
 } from "./WebGPUGlobeToroidalClipmap.js";
+import { syncHydroFlowGpuBuffer } from "./WebGPUHydroFlowBuffer.js";
 import { getOrCreateWaterMaskTexture as getOrCreateWaterMaskTextureHelper } from "./WebGPUGlobeSurfaceWaterMasks.js";
 import {
   resolveVectorTileBuffer,
@@ -75,6 +76,7 @@ export interface GlobeWaterMaterialBindGroupHost extends ToroidalClipmapRenderer
   _cloudShadowView: GPUTextureView | null;
   _cloudShadowSampler: GPUSampler | null;
   _toroidalClipmapEnabled: boolean;
+  _enhancedOceanEnabled: boolean;
   _toroidalUniformScratch: Float32Array;
   _toroidalFallbackTileUBOs: WeakMap<object, GPUBuffer>;
   _toroidalNullTileFallbackUBO: GPUBuffer | null;
@@ -96,6 +98,7 @@ export type ResolvedGlobeGroup2Result =
       cloudShadowSampler: GPUSampler;
       vectorBuffer: GPUBuffer;
       clippingBuffer: GPUBuffer;
+      hydroFlowBuffer: GPUBuffer;
     };
 
 /**
@@ -467,6 +470,16 @@ export function resolveGlobeGroup2Resources(
       ?.clippingPolygonData,
     host._placeholderVectorBuffer,
   );
+  // Binding 14 is declared only by the enhanced-ocean shader. With no enabled
+  // flow source and the enhanced ocean off, no compiled variant reads it, so
+  // the vector placeholder fills the layout slot and no hydro-flow buffer is
+  // created.
+  const hydroFlowSource = tileProvider?.hydroFlowClipmap;
+  const hydroFlowBuffer =
+    host._enhancedOceanEnabled ||
+    (hydroFlowSource?.enabled === true && !hydroFlowSource.isDestroyed())
+      ? syncHydroFlowGpuBuffer(device, hydroFlowSource)
+      : host._placeholderVectorBuffer;
 
   const activeClipmap = tileProvider?.toroidalHydroClipmap;
   if (host._toroidalClipmapEnabled && activeClipmap?.anyRingReady) {
@@ -536,6 +549,7 @@ export function resolveGlobeGroup2Resources(
       cloudShadowSampler,
       vectorBuffer,
       clippingBuffer,
+      hydroFlowBuffer,
     });
     if (toroidalBG) {
       return { kind: "toroidal", bindGroup: toroidalBG };
@@ -546,7 +560,8 @@ export function resolveGlobeGroup2Resources(
   const key =
     `2|${cache.idOf(waterMaskView)}|${cache.idOf(normalMapView)}|` +
     `${cache.idOf(matUBO)}|${cache.idOf(matImage)}|${cache.idOf(matHeights)}|` +
-    `${cache.idOf(cloudShadowView)}|${cache.idOf(vectorBuffer)}|${cache.idOf(clippingBuffer)}`;
+    `${cache.idOf(cloudShadowView)}|${cache.idOf(vectorBuffer)}|${cache.idOf(clippingBuffer)}|` +
+    `${cache.idOf(hydroFlowBuffer)}`;
   return {
     kind: "standard",
     key,
@@ -559,6 +574,7 @@ export function resolveGlobeGroup2Resources(
     cloudShadowSampler,
     vectorBuffer,
     clippingBuffer,
+    hydroFlowBuffer,
   };
 }
 
@@ -801,6 +817,7 @@ export function createGlobeWaterOceanMaterialBindGroup(
   }
   const vectorBuffer = resolved.vectorBuffer;
   const clippingBuffer = resolved.clippingBuffer;
+  const hydroFlowBuffer = resolved.hydroFlowBuffer;
   return host._bindGroupCache.getOrCreate(resolved.key, () =>
     host._device!.createBindGroup({
       layout: host._bindGroupLayout2!,
@@ -808,6 +825,7 @@ export function createGlobeWaterOceanMaterialBindGroup(
         ...buildStandardGlobeGroup2LeadingEntries(host, resolved),
         { binding: 11, resource: { buffer: vectorBuffer } },
         { binding: 13, resource: { buffer: clippingBuffer } },
+        { binding: 14, resource: { buffer: hydroFlowBuffer } },
       ],
     }),
   );

@@ -4,6 +4,7 @@ import * as Cesium from "cesium";
 // so pin the backend.
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
+  shouldAnimate: true,
 });
 const scene = viewer.scene;
 const globe = scene.globe;
@@ -64,7 +65,8 @@ function setHourUtc(hour) {
   )}:00Z`;
   const t = Cesium.JulianDate.fromIso8601(iso);
   viewer.clock.currentTime = t.clone();
-  viewer.clock.shouldAnimate = false;
+  viewer.clock.multiplier = 1.0;
+  viewer.clock.shouldAnimate = true;
 }
 // Wind direction is a vec2 driven by two sliders.
 const windDir = { x: 0.7, y: 0.3 };
@@ -146,6 +148,24 @@ const GROUPS = [
         max: 0.25,
         step: 0.01,
         def: 0.18,
+      },
+      {
+        label: "Cirrus deck",
+        type: "range",
+        path: "globe.defaultCloudCollection.volumetric.cloudCirrusCoverage",
+        min: 0,
+        max: 1,
+        step: 0.02,
+        def: 0.35,
+      },
+      {
+        label: "Cirrus density",
+        type: "range",
+        path: "globe.defaultCloudCollection.volumetric.cloudCirrusDensity",
+        min: 0,
+        max: 1,
+        step: 0.02,
+        def: 0.25,
       },
       {
         label: "Weather map",
@@ -232,6 +252,11 @@ const GROUPS = [
         step: 0.05,
         def: 1.0,
       },
+      {
+        label: "Cloud shadows",
+        type: "toggle",
+        path: "globe.defaultCloudCollection.volumetric.cloudCastShadows",
+      },
     ],
   },
   {
@@ -291,7 +316,7 @@ const GROUPS = [
         label: "Quality",
         type: "select",
         path: "globe.defaultCloudCollection.volumetric.cloudVolumetricQuality",
-        options: ["low", "medium", "high", "auto"],
+        options: ["low", "medium", "high", "interactive", "auto"],
       },
     ],
   },
@@ -377,6 +402,10 @@ const GROUPS = [
         max: 0.001,
         step: 0.00002,
         def: 0.0002,
+      },
+      {
+        label: "Volumetric god rays",
+        type: "godRays",
       },
     ],
   },
@@ -546,38 +575,85 @@ const PRESETS = [
     key: "Cb",
     label: "Cb Storm",
     title:
-      "Cumulonimbus — TCU/CB, ww 95 (thunderstorm). Deep convective tower, dark base, strong wind.",
+      "Cumulonimbus — TCU/CB, ww 95 (thunderstorm). Real 3D Supercell Anvil stamp with lightning, dark base, and strong wind.",
+    stormPreset: "supercell",
     values: {
       "globe.defaultCloudCollection.enableVolumetric": true,
-      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.9,
-      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.68,
+      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.42,
+      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.45,
       "globe.defaultCloudCollection.volumetric.cloudLayerBottom": 1300,
-      "globe.defaultCloudCollection.volumetric.cloudLayerTop": 9000,
+      "globe.defaultCloudCollection.volumetric.cloudLayerTop": 4200,
+      "globe.defaultCloudCollection.volumetric.cloudCirrusCoverage": 0.4,
       "globe.defaultCloudCollection.volumetric.cloudErosionStrength": 0.15,
       "globe.defaultCloudCollection.volumetric.cloudVolumetricQuality": "high",
       "globe.defaultCloudCollection.volumetric.cloudWeatherMap": false,
-      "globe.defaultCloudCollection.volumetric.cloudPhaseBackG": -0.5,
-      "globe.defaultCloudCollection.volumetric.cloudAmbientIntensity": 0.9,
-      "globe.defaultCloudCollection.volumetric.cloudAerialStrength": 0.6,
+      "globe.defaultCloudCollection.volumetric.cloudPhaseBackG": -0.45,
+      "globe.defaultCloudCollection.volumetric.cloudAmbientIntensity": 1.0,
+      "globe.defaultCloudCollection.volumetric.cloudAerialStrength": 0.65,
       "globe.defaultCloudCollection.volumetric.cloudWindSpeed": 30.0,
       "scene.fog.enabled": true,
-      "scene.fog.density": 0.0004,
-      "globe.atmosphereLightIntensity": 5.0,
-      "globe.atmosphereSaturationShift": -0.1,
-      "globe.atmosphereBrightnessShift": -0.12,
+      "scene.fog.density": 0.00025,
+      "globe.atmosphereLightIntensity": 6.5,
+      "globe.atmosphereSaturationShift": -0.08,
+      "globe.atmosphereBrightnessShift": -0.08,
+    },
+  },
+  {
+    key: "Hurricane",
+    label: "Hurricane",
+    title:
+      "Category 5 Tropical Cyclone — 3D Nubis3 storm stamp with eye, eyewall, and logarithmic spiral bands.",
+    stormPreset: "hurricane",
+    values: {
+      "globe.defaultCloudCollection.enableVolumetric": true,
+      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.2,
+      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.35,
+      "globe.defaultCloudCollection.volumetric.cloudCirrusCoverage": 0.35,
+      "globe.defaultCloudCollection.volumetric.cloudVolumetricQuality":
+        "interactive",
+      "globe.defaultCloudCollection.volumetric.cloudWeatherMap": false,
+      "globe.defaultCloudCollection.volumetric.cloudWindSpeed": 28.0,
+      "scene.fog.enabled": false,
+      "globe.atmosphereLightIntensity": 10.0,
+      "globe.atmosphereSaturationShift": 0.0,
+      "globe.atmosphereBrightnessShift": 0.0,
+    },
+  },
+  {
+    key: "Tornado",
+    label: "Tornado",
+    title:
+      "EF-4 Tornado — helical vortex funnel, debris skirt, and rotating supercell wall cloud.",
+    stormPreset: "tornado",
+    values: {
+      "globe.defaultCloudCollection.enableVolumetric": true,
+      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.55,
+      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.42,
+      "globe.defaultCloudCollection.volumetric.cloudCirrusCoverage": 0.25,
+      "globe.defaultCloudCollection.volumetric.cloudVolumetricQuality":
+        "interactive",
+      "globe.defaultCloudCollection.volumetric.cloudWeatherMap": false,
+      "globe.defaultCloudCollection.volumetric.cloudWindSpeed": 26.0,
+      "scene.fog.enabled": true,
+      "scene.fog.density": 0.00018,
+      "globe.atmosphereLightIntensity": 7.5,
+      "globe.atmosphereSaturationShift": -0.08,
+      "globe.atmosphereBrightnessShift": -0.06,
     },
   },
   {
     key: "Ci",
     label: "Ci",
     title:
-      "Cirrus — high cloud, 2–4/8 oktas. Thin, wispy ice cloud well above the camera (base ~7 km); blue sky shows through.",
+      "Cirrus — high ice cloud deck (8.5–13.5 km), wispy streaks with blue sky underneath.",
     values: {
       "globe.defaultCloudCollection.enableVolumetric": true,
-      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.4,
-      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.12,
-      "globe.defaultCloudCollection.volumetric.cloudLayerBottom": 7000,
-      "globe.defaultCloudCollection.volumetric.cloudLayerTop": 9000,
+      "globe.defaultCloudCollection.volumetric.cloudCoverage": 0.08,
+      "globe.defaultCloudCollection.volumetric.cloudDensity": 0.2,
+      "globe.defaultCloudCollection.volumetric.cloudLayerBottom": 1800,
+      "globe.defaultCloudCollection.volumetric.cloudLayerTop": 3400,
+      "globe.defaultCloudCollection.volumetric.cloudCirrusCoverage": 0.78,
+      "globe.defaultCloudCollection.volumetric.cloudCirrusDensity": 0.36,
       "globe.defaultCloudCollection.volumetric.cloudErosionStrength": 0.22,
       "globe.defaultCloudCollection.volumetric.cloudVolumetricQuality":
         "medium",
@@ -643,6 +719,37 @@ function makeRow(dial) {
     row.appendChild(input);
     refreshers.push(() => {
       input.checked = Boolean(getByPath(dial.path));
+    });
+  } else if (dial.type === "godRays") {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = idFor(dial);
+    const vf = globe.atmosphericConditions?.volumetricFog;
+    input.checked = Boolean(vf?.enabled && vf?.cloudGodRays);
+    input.addEventListener("change", () => {
+      if (!vf) {
+        return;
+      }
+      const on = input.checked;
+      vf.enabled = on;
+      vf.cloudGodRays = on;
+      if (on) {
+        globe.defaultCloudCollection.volumetric.cloudCastShadows = true;
+        vf.quality = "low";
+        vf.temporal = true;
+        vf.cloudShadowHiFi = true;
+        vf.surfaceRelativeAltitude = true;
+        vf.density = 0.00024;
+        vf.falloff = 0.00035;
+        vf.fogAnisotropy = 0.78;
+        vf.ambientStrength = 0.04;
+        vf.maxDistance = 45000;
+      }
+      scene.requestRender();
+    });
+    row.appendChild(input);
+    refreshers.push(() => {
+      input.checked = Boolean(vf?.enabled && vf?.cloudGodRays);
     });
   } else if (dial.type === "select") {
     const sel = document.createElement("select");
@@ -740,6 +847,111 @@ function refreshUI() {
   refreshers.forEach((fn) => fn());
 }
 
+function applyStormPreset(kind) {
+  const storms = globe.defaultCloudCollection.volumetric.storms;
+  if (!storms) {
+    return;
+  }
+  // Storm stamps, the cirrus deck and orographic lift live in the toroidal
+  // cloud clipmap, which the march reads only when a page switches it on.
+  globe.defaultCloudCollection.volumetric.experimental.cloudToroidalClipmap = true;
+  storms.clear();
+  if (kind === "supercell") {
+    storms.add({
+      id: "wi-supercell",
+      type: Cesium.CloudStormType.SUPERCELL_CB,
+      longitude: -94.68,
+      latitude: 39.0,
+      radius: 24000,
+      baseAltitude: 1300,
+      topAltitude: 15200,
+      anvilAltitude: 10400,
+      anvilSpread: 44000,
+      coreRadius: 8000,
+      shearEast: 22000,
+      shearNorth: 6000,
+      lightningRate: 1.0,
+      rainIntensity: 0.9,
+      mammatusStrength: 0.85,
+      intensity: 1.0,
+    });
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(-95.05, 39.0, 2600.0),
+      orientation: {
+        heading: Cesium.Math.toRadians(90.0),
+        pitch: Cesium.Math.toRadians(9.0),
+        roll: 0.0,
+      },
+    });
+  } else if (kind === "hurricane") {
+    storms.add({
+      id: "wi-hurricane",
+      type: Cesium.CloudStormType.HURRICANE,
+      longitude: -88.0,
+      latitude: 25.5,
+      radius: 360000,
+      coreRadius: 32000,
+      baseAltitude: 450,
+      topAltitude: 15000,
+      intensity: 1.0,
+    });
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(-88.0, 22.8, 820000.0),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(-72.0),
+        roll: 0.0,
+      },
+    });
+  } else if (kind === "tornado") {
+    storms.add({
+      id: "wi-tornado-cb",
+      type: Cesium.CloudStormType.SUPERCELL_CB,
+      longitude: -97.48,
+      latitude: 35.36,
+      radius: 24000,
+      baseAltitude: 1500,
+      topAltitude: 14800,
+      anvilAltitude: 10200,
+      anvilSpread: 40000,
+      coreRadius: 7500,
+      shearEast: 20000,
+      shearNorth: 6000,
+      intensity: 0.9,
+    });
+    storms.add({
+      id: "wi-tornado",
+      type: Cesium.CloudStormType.TORNADO,
+      longitude: -97.48,
+      latitude: 35.34,
+      radius: 3600,
+      coreRadius: 170,
+      baseAltitude: 0,
+      topAltitude: 2100,
+      anvilAltitude: 1450,
+      spinSpeed: 2.8,
+      intensity: 1.0,
+    });
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(-97.48, 35.316, 360.0),
+      orientation: {
+        heading: Cesium.Math.toRadians(0.0),
+        pitch: Cesium.Math.toRadians(8.0),
+        roll: 0.0,
+      },
+    });
+  } else {
+    viewer.camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(-95.0, 39.0, 650.0),
+      orientation: {
+        heading: Cesium.Math.toRadians(90.0),
+        pitch: Cesium.Math.toRadians(16.0),
+        roll: 0.0,
+      },
+    });
+  }
+}
+
 function applyPreset(key) {
   const preset = PRESETS.find((p) => p.key === key);
   if (preset === undefined) {
@@ -748,6 +960,7 @@ function applyPreset(key) {
   Object.keys(preset.values).forEach((path) =>
     setByPath(path, preset.values[path]),
   );
+  applyStormPreset(preset.stormPreset);
   refreshUI();
   scene.requestRender();
 }

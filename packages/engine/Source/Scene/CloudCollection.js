@@ -366,11 +366,14 @@ class CloudCollection {
           ? this._weatherState?.currentOwnedPublication
           : undefined,
       ownedSynopticMaterial,
+      ownsSynopticWeatherSource:
+        managed && this._weatherState?.ownsSynopticWeatherSource === true,
       prefetchManagedWeather: defined(this.volumetric.weatherProvider)
         ? undefined
         : this._weatherState?.prefetchPublication,
       showProceduralClouds: true,
       cloudType: this.volumetric.cloudType ?? this._cloudType,
+      cloudStorms: this.volumetric.storms,
     };
   }
 

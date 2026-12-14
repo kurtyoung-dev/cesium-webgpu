@@ -397,18 +397,20 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts", function () {
     // Single-shape layout: texture/sampler pairs at 0/1 and 2/3, then a
     // material UBO at 4, image texture/sampler at 5/6, heights
     // texture/sampler at 7/8, cloud-shadow texture/sampler at 9/10, and the
-    // fragment read-only storage buffer at 11 — 12 entries total.
+    // fragment read-only storage buffers at 11, 13 and 14 — 14 entries total.
+    // Binding 14 is the hydro-flow clipmap lookup; a page with no enabled flow
+    // source and the enhanced ocean off binds a placeholder there.
     describe("group 2 — water mask + ocean normal + material + cloud shadow + vectors", function () {
       let layout;
       beforeEach(function () {
         layout = host._bindGroupLayout2.descriptor;
       });
 
-      it("is labeled and has thirteen entries", function () {
+      it("is labeled and has fourteen entries", function () {
         expect(layout.label).toBe(
           "Globe water mask + ocean normal + material layout",
         );
-        expect(layout.entries.length).toBe(13);
+        expect(layout.entries.length).toBe(14);
       });
 
       it("follows the complete binding shape", function () {
@@ -449,22 +451,30 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts", function () {
         expect(e[12].binding).toBe(13);
         expect(e[12].buffer).toBeDefined();
         expect(e[12].buffer.type).toBe("read-only-storage");
+        // 14: hydro-flow clipmap lookup
+        expect(e[13].binding).toBe(14);
+        expect(e[13].buffer).toBeDefined();
+        expect(e[13].buffer.type).toBe("read-only-storage");
       });
 
-      it("uses two fragment storage slots within the compatibility floor of four", function () {
+      it("uses three fragment storage slots within the compatibility floor of four", function () {
         const fragmentStorageEntries = layout.entries.filter(
           (entry) =>
             entry.buffer?.type === "read-only-storage" &&
             (entry.visibility & GPUShaderStage.FRAGMENT) !== 0,
         );
         const compatibilityFragmentStorageFloor = 4;
-        expect(fragmentStorageEntries.length).toBe(2);
+        expect(fragmentStorageEntries.length).toBe(3);
         expect(fragmentStorageEntries[0].binding).toBe(11);
         expect(fragmentStorageEntries[0].visibility).toBe(
           GPUShaderStage.FRAGMENT,
         );
         expect(fragmentStorageEntries[1].binding).toBe(13);
         expect(fragmentStorageEntries[1].visibility).toBe(
+          GPUShaderStage.FRAGMENT,
+        );
+        expect(fragmentStorageEntries[2].binding).toBe(14);
+        expect(fragmentStorageEntries[2].visibility).toBe(
           GPUShaderStage.FRAGMENT,
         );
         expect(fragmentStorageEntries.length).toBeLessThanOrEqual(

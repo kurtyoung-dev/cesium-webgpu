@@ -492,9 +492,11 @@ test("D3 a pending counter that never decrements loses C3", async () => {
         "    } finally {\n" +
           "      this.pendingPipelines.delete(key);\n" +
           "      this.stats.pending--;\n" +
+          "      this._cacheRevision++;\n" +
           "    }\n",
         "    } finally {\n" +
           "      this.pendingPipelines.delete(key);\n" +
+          "      this._cacheRevision++;\n" +
           "    }\n",
       ),
   });
@@ -524,6 +526,7 @@ test("E1 the mutation anchors exist exactly once in the cache source", async () 
     "    } finally {\n" +
       "      this.pendingPipelines.delete(key);\n" +
       "      this.stats.pending--;\n" +
+      "      this._cacheRevision++;\n" +
       "    }\n",
     "      this.cache.set(key, {\n" +
       "        pipeline,\n" +

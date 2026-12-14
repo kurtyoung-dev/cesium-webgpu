@@ -5,10 +5,10 @@
     position: absolute;
     top: 8px;
     left: 8px;
-    width: 290px;
+    width: 310px;
     padding: 10px 12px;
-    background: rgba(18, 26, 20, 0.9);
-    border: 1px solid rgba(110, 231, 183, 0.25);
+    background: rgba(18, 26, 20, 0.92);
+    border: 1px solid rgba(110, 231, 183, 0.28);
     border-radius: 8px;
     color: #ecfdf5;
     font-family:
@@ -18,9 +18,28 @@
     z-index: 1000;
   }
   #vegPanel h2 {
-    margin: 0 0 8px;
+    margin: 0 0 4px;
     font-size: 14px;
     color: #6ee7b7;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .wipBadge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(245, 158, 11, 0.22);
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    color: #fcd34d;
+  }
+  .wipNote {
+    margin: 0 0 8px;
+    font-size: 11px;
+    color: #a7f3d0;
+    opacity: 0.85;
+    line-height: 1.35;
   }
   #vegPanel .row {
     display: flex;
@@ -30,7 +49,7 @@
   }
   #vegPanel select,
   #vegPanel input[type="range"] {
-    width: 125px;
+    width: 145px;
   }
   #vegStatus {
     margin-top: 8px;
@@ -40,15 +59,39 @@
     font-family: monospace;
     font-size: 11px;
     color: #bbf7d0;
+    white-space: pre-wrap;
+    line-height: 1.35;
   }
 </style>
 <div id="cesiumContainer" class="fullSize"></div>
-<div id="loadingOverlay"><h1>Loading Vegetation Scatter...</h1></div>
+<div id="loadingOverlay"><h1>Loading Global Vegetation [WIP]...</h1></div>
 <div id="vegPanel">
-  <h2>Planetary Vegetation Scatter</h2>
+  <h2>
+    Global Vegetation Scatter
+    <span class="wipBadge">WIP</span>
+  </h2>
+  <p class="wipNote">
+    Camera-following snapped global cells with terrain elevation sampling, ocean
+    exclusion, and latitude/elevation biomes. Full WorldCover PMTiles land-cover
+    streaming is WIP.
+  </p>
+  <div class="row">
+    <label for="siteSelect">Global Biome Site</label>
+    <select id="siteSelect">
+      <option value="ggp" selected>Golden Gate Park (Temperate)</option>
+      <option value="yosemite">Yosemite Valley (Sierra)</option>
+      <option value="amazon">Amazon Basin (Tropical)</option>
+      <option value="norway">Norwegian Fjord (Boreal)</option>
+      <option value="kyoto">Kyoto Cedar Hills (Asia)</option>
+    </select>
+  </div>
   <div class="row">
     <label for="vegShow">Show Foliage</label>
     <input id="vegShow" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="globalMode">Global Cell Streaming</label>
+    <input id="globalMode" type="checkbox" checked />
   </div>
   <div class="row">
     <label for="windSlider">Wind X (<span id="windVal">3.0</span>)</label>

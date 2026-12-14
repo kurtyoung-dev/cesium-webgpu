@@ -12,21 +12,14 @@
  *
  * @private
  */
-import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
-import OceanCdlodIndirectWGSL from "../../Shaders/WebGPU/Ocean/OceanCdlodIndirect.js";
-import OceanSurfaceWGSL from "../../Shaders/WebGPU/Ocean/OceanSurface.js";
 import {
   CDLOD_GRID_QUADS,
-  CDLOD_INDIRECT_NODE_BUFFER_BYTES,
-  CDLOD_MAX_INDIRECT_CANDIDATES,
   CDLOD_NODE_BUFFER_BYTES,
-  CDLOD_NODE_STRIDE_BYTES,
   HULL_EXCLUSION_STRIDE_FLOATS,
   OCEAN_HULL_EXCLUSION_BUFFER_BYTES,
   createCdlodUnitGrid,
 } from "../../Scene/EllipsoidalOceanQuadtree.js";
 import Pass from "../Pass.js";
-import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import {
   makeBindGroupLayout,
   sampler as samplerEntry,
@@ -37,15 +30,26 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
-import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 import {
-  CDLOD_GRID_VERTEX_LAYOUT,
-  getOceanFragmentConstants,
+  resolveCdlodNodeUploadBytes,
+  writeOceanSlice0UniformsCoalesced,
+} from "./WebGPUOceanCdlodDirty.js";
+import { getPlaceholderHydroFlowBuffer } from "./WebGPUHydroFlowBuffer.js";
+import { resolveOceanFoamLutResources } from "./WebGPUOceanFoamLut.js";
+import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
+import { resolveOceanToroidalClipmapResources } from "./WebGPUOceanToroidalClipmap.js";
+import {
   hasOceanCdlodViewHandlesChanged,
-  resolveOceanSurfaceShaderSource,
-  safeDestroyGpuHandle,
   shouldUploadHullExclusionBuffer,
 } from "./WebGPUOceanLifecycle.js";
+import {
+  ensureOceanCdlodIndirectCullResources,
+  recordOceanCdlodIndirectCull,
+  warmOceanCdlodIndirectPipelinesAsync,
+  type OceanCdlodDrawOptions,
+} from "./WebGPUOceanCdlodIndirect.js";
+import { buildOceanSurfacePipelineDescriptor } from "./WebGPUOceanPipelineSetup.js";
 import {
   CAMERA_UNIFORM_FLOATS,
   OCEAN_ATMO_BUFFER_OFFSET,
@@ -58,18 +62,8 @@ import {
   resolveOceanRefractionDepthView,
   type OceanSliceSlot,
 } from "./WebGPUOceanDrawUniforms.js";
-import {
-  getOceanShaderModuleCache,
-  type OceanCache,
-  type OceanDrawState,
-} from "./WebGPUOceanComputeChain.js";
+import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
 import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
-import {
-  ShaderDefine,
-  ShaderDefineExt,
-  ShaderSourceId,
-} from "./WebGPUShaderDefines.js";
 
 export function ensureOceanCdlodResources(
   device: GPUDevice,
@@ -143,6 +137,15 @@ export function ensureOceanCdlodResources(
         storageBuffer(13, Stage.VERTEX_FRAGMENT, { readOnly: true }),
         textureEntry(14, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
         textureEntry(15, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+        storageBuffer(16, Stage.FRAGMENT, { readOnly: true }),
+        uniformBuffer(17, Stage.VERTEX_FRAGMENT),
+        textureEntry(18, Stage.VERTEX_FRAGMENT, {
+          sampleType: "float",
+          viewDimension: "2d-array",
+        }),
+        textureEntry(19, Stage.FRAGMENT, { sampleType: "float" }),
+        textureEntry(20, Stage.FRAGMENT, { sampleType: "float" }),
+        samplerEntry(21, Stage.FRAGMENT, "filtering"),
       ],
     );
   }
@@ -166,46 +169,16 @@ export function buildOceanCdlodPipelineDescriptor(
   renderModule: GPUShaderModule;
   renderPipelineDescriptor: WebGPURenderPipelineDescriptor;
 } {
-  const renderModule = getOceanShaderModuleCache(device).getOrCreate(
-    ShaderSourceId.OCEAN_SURFACE,
-    resolveOceanSurfaceShaderSource(OceanSurfaceWGSL, useShaderF16),
-    logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
-    "Ocean CDLOD surface",
-    useShaderF16 ? 1 : 0,
-    0,
-    ShaderDefineExt.OCEAN_ELLIPSOIDAL_CDLOD,
+  return buildOceanSurfacePipelineDescriptor(
+    device,
+    cdlodPipelineLayout,
+    sceneFormat,
+    sampleCount,
+    logDepthActive,
+    mrtActive,
+    useShaderF16,
+    true,
   );
-  const baseDs: GPUDepthStencilState = {
-    format: "depth24plus-stencil8",
-    depthWriteEnabled: true,
-    depthCompare: "less-equal",
-  };
-  const resolvedDs = resolveSceneDepthStencil(device, baseDs);
-  const renderPipelineDescriptor: WebGPURenderPipelineDescriptor = {
-    name: `Ocean CDLOD pipeline [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}${useShaderF16 ? "/f16=1" : ""}]`,
-    layout: cdlodPipelineLayout,
-    vertex: {
-      module: renderModule,
-      entryPoint: "vertexMain",
-      buffers: CDLOD_GRID_VERTEX_LAYOUT,
-    },
-    fragment: {
-      module: renderModule,
-      entryPoint: mrtActive ? "fragmentMainMrt" : "fragmentMain",
-      ...(getOceanFragmentConstants(device, logDepthActive)
-        ? { constants: getOceanFragmentConstants(device, logDepthActive) }
-        : {}),
-      targets: makeSceneFBTargets(sceneFormat, {
-        translucent: true,
-        emitsGBuffer: mrtActive,
-      }),
-    },
-    primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil:
-      resolvedDs && typeof resolvedDs.format === "string" ? resolvedDs : baseDs,
-    multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
-  };
-  return { renderModule, renderPipelineDescriptor };
 }
 
 function createCdlodBindGroupPair(
@@ -218,6 +191,8 @@ function createCdlodBindGroupPair(
   liveCloudShadowView: GPUTextureView | null,
   liveGodRaysView: GPUTextureView | null,
   liveCoastalSweView: GPUTextureView | null,
+  toroidalUniformBuffer: GPUBuffer,
+  toroidalClipmapView: GPUTextureView,
   labelPrefix: string,
   draw?: OceanDrawState,
 ): [GPUBindGroup, GPUBindGroup] {
@@ -289,6 +264,27 @@ function createCdlodBindGroupPair(
         { binding: 13, resource: { buffer: cache.hullExclusionBuffer! } },
         { binding: 14, resource: liveCoastalSweView ?? fallback2DView },
         { binding: 15, resource: cache.wakeFieldView ?? fallback2DView },
+        {
+          binding: 16,
+          resource: {
+            buffer:
+              cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device),
+          },
+        },
+        { binding: 17, resource: { buffer: toroidalUniformBuffer } },
+        { binding: 18, resource: toroidalClipmapView },
+        {
+          binding: 19,
+          resource: resolveOceanFoamLutResources(device).foamLutView,
+        },
+        {
+          binding: 20,
+          resource: resolveOceanReflectionProbeBinding(device).probeView,
+        },
+        {
+          binding: 21,
+          resource: resolveOceanReflectionProbeBinding(device).clampSampler,
+        },
       ],
     });
 
@@ -307,6 +303,7 @@ export function rebuildOceanCdlodRenderBindGroup(
   const liveCloudShadowView = resolveLiveCloudShadowView(context, device, draw);
   const liveGodRaysView = cache.underwaterGodRaysView ?? null;
   const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
+  const toroidal = resolveOceanToroidalClipmapResources(device, context);
   draw.cdlodBindGroups = createCdlodBindGroupPair(
     device,
     cache,
@@ -317,6 +314,8 @@ export function rebuildOceanCdlodRenderBindGroup(
     liveCloudShadowView,
     liveGodRaysView,
     liveCoastalSweView,
+    toroidal.uniformBuffer,
+    toroidal.clipmapView,
     "Ocean CDLOD render BG",
     draw,
   );
@@ -329,6 +328,11 @@ export function rebuildOceanCdlodRenderBindGroup(
   draw._lastCdlodUnderwaterGodRaysView = liveGodRaysView;
   draw._lastCdlodCoastalSweView = liveCoastalSweView;
   draw._lastCdlodWakeFieldView = cache.wakeFieldView ?? null;
+  draw._lastCdlodHydroFlowBuffer =
+    cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
+  draw._lastCdlodToroidalClipmapView = toroidal.liveView;
+  draw._lastCdlodSkyCloudProbeView =
+    resolveOceanReflectionProbeBinding(device).probeView;
   return draw.cdlodBindGroup!;
 }
 
@@ -345,23 +349,14 @@ export function resolveOceanCdlodRenderBindGroup(
   const liveCloudShadowView = resolveLiveCloudShadowView(context, device, draw);
   const liveGodRaysView = cache.underwaterGodRaysView ?? null;
   const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
+  const toroidal = resolveOceanToroidalClipmapResources(device, context);
   const foamSlot: 0 | 1 =
     (draw.drawFoamIndex ?? cache.activeFoamIndex) === 1 ? 1 : 0;
 
   if (sliceIndex <= 0) {
     if (us) {
       packOceanCameraUniforms(us, context, draw.cameraUniformData, cache);
-      device.queue.writeBuffer(
-        draw.cameraUniformBuffer!,
-        0,
-        draw.cameraUniformData,
-      );
       packOceanViewAndRefractionTail(us, context, draw.oceanUniformData, cache);
-      device.queue.writeBuffer(
-        draw.oceanUniformBuffer!,
-        0,
-        draw.oceanUniformData,
-      );
       const ad =
         draw.oceanAtmoData ??
         cache.oceanAtmoData ??
@@ -374,12 +369,13 @@ export function resolveOceanCdlodRenderBindGroup(
         device,
         draw,
       );
-      device.queue.writeBuffer(
-        draw.oceanUniformBuffer!,
-        OCEAN_ATMO_BUFFER_OFFSET,
-        ad.buffer,
-        ad.byteOffset,
-        ad.byteLength,
+      writeOceanSlice0UniformsCoalesced(
+        device,
+        draw,
+        draw.cameraUniformData,
+        draw.oceanUniformData,
+        ad,
+        true,
       );
     }
     if (
@@ -391,7 +387,12 @@ export function resolveOceanCdlodRenderBindGroup(
       draw._lastCdlodCloudShadowView !== liveCloudShadowView ||
       draw._lastCdlodUnderwaterGodRaysView !== liveGodRaysView ||
       draw._lastCdlodCoastalSweView !== liveCoastalSweView ||
-      draw._lastCdlodWakeFieldView !== (cache.wakeFieldView ?? null)
+      draw._lastCdlodWakeFieldView !== (cache.wakeFieldView ?? null) ||
+      draw._lastCdlodHydroFlowBuffer !==
+        (cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device)) ||
+      draw._lastCdlodToroidalClipmapView !== toroidal.liveView ||
+      draw._lastCdlodSkyCloudProbeView !==
+        resolveOceanReflectionProbeBinding(device).probeView
     ) {
       return rebuildOceanCdlodRenderBindGroup(device, cache, context, draw);
     }
@@ -404,17 +405,18 @@ export function resolveOceanCdlodRenderBindGroup(
   }
   let slot = draw.cdlodSliceSlots.get(sliceIndex);
   if (!slot) {
+    const usage = GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     slot = {
       cameraUB: device.createBuffer({
         label: `Ocean CDLOD camera UB [slice ${sliceIndex}]`,
         size: 256,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage,
       }),
       cameraData: new Float32Array(CAMERA_UNIFORM_FLOATS),
       oceanUB: device.createBuffer({
         label: `Ocean CDLOD UB [slice ${sliceIndex}]`,
         size: OCEAN_UNIFORM_FLOATS * 4,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage,
       }),
       oceanData: new Float32Array(OCEAN_UNIFORM_FLOATS),
       bindGroup: null,
@@ -425,6 +427,8 @@ export function resolveOceanCdlodRenderBindGroup(
       godRaysView: null,
       coastalSweView: null,
       wakeFieldView: null,
+      hydroFlowBuffer: null,
+      toroidalClipmapView: null,
     };
     draw.cdlodSliceSlots.set(sliceIndex, slot);
   }
@@ -436,10 +440,12 @@ export function resolveOceanCdlodRenderBindGroup(
   } else {
     slot.cameraData.set(draw.cameraUniformData);
   }
-  device.queue.writeBuffer(slot.cameraUB, 0, slot.cameraData);
-  device.queue.writeBuffer(slot.oceanUB, 0, slot.oceanData);
+  stageFrameBufferWrite(device, slot.cameraUB, 0, slot.cameraData);
+  stageFrameBufferWrite(device, slot.oceanUB, 0, slot.oceanData);
 
   const liveWakeFieldView = cache.wakeFieldView ?? null;
+  const liveHydroFlowBuffer =
+    cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
   if (
     !slot.bindGroups[0] ||
     !slot.bindGroups[1] ||
@@ -448,7 +454,11 @@ export function resolveOceanCdlodRenderBindGroup(
     slot.cloudShadowView !== liveCloudShadowView ||
     slot.godRaysView !== liveGodRaysView ||
     slot.coastalSweView !== liveCoastalSweView ||
-    slot.wakeFieldView !== liveWakeFieldView
+    slot.wakeFieldView !== liveWakeFieldView ||
+    slot.hydroFlowBuffer !== liveHydroFlowBuffer ||
+    slot.toroidalClipmapView !== toroidal.liveView ||
+    slot.skyCloudProbeView !==
+      resolveOceanReflectionProbeBinding(device).probeView
   ) {
     slot.bindGroups = createCdlodBindGroupPair(
       device,
@@ -460,6 +470,8 @@ export function resolveOceanCdlodRenderBindGroup(
       liveCloudShadowView,
       liveGodRaysView,
       liveCoastalSweView,
+      toroidal.uniformBuffer,
+      toroidal.clipmapView,
       `Ocean CDLOD render BG [slice ${sliceIndex}]`,
       draw,
     );
@@ -469,367 +481,28 @@ export function resolveOceanCdlodRenderBindGroup(
     slot.godRaysView = liveGodRaysView;
     slot.coastalSweView = liveCoastalSweView;
     slot.wakeFieldView = liveWakeFieldView;
+    slot.hydroFlowBuffer = liveHydroFlowBuffer;
+    slot.toroidalClipmapView = toroidal.liveView;
+    slot.skyCloudProbeView =
+      resolveOceanReflectionProbeBinding(device).probeView;
   }
 
   slot.bindGroup = slot.bindGroups[foamSlot];
   return slot.bindGroup!;
 }
 
-export interface OceanCdlodDrawOptions {
-  gpuIndirectCull?: boolean;
-  frameState?: unknown;
-  occupancyTexture?: GPUTexture | GPUTextureView | null;
-  renderPipelineOverride?: GPURenderPipeline;
-  hullExclusionCount?: number;
-}
+export { warmOceanCdlodIndirectPipelinesAsync, type OceanCdlodDrawOptions };
 
-const CDLOD_INDIRECT_ARGS_BYTES = 20;
-const CDLOD_CULL_UNIFORM_BYTES = 160;
-const CDLOD_INDIRECT_WORKGROUP_SIZE = 64;
-const CDLOD_WAVE_MARGIN_METERS = 40.0;
-const CDLOD_MIN_WATER_OCCUPANCY = 0.05;
-const CDLOD_INDIRECT_PASS_DESCRIPTOR: Readonly<GPUComputePassDescriptor> =
-  Object.freeze({ label: "Ocean CDLOD indirect cull" });
-const scratchCullCamEnc = {
-  high: new Cartesian3(),
-  low: new Cartesian3(),
-};
-
-function resolveOccupancyBinding(
-  cache: OceanCache,
-  raw: GPUTexture | GPUTextureView | null | undefined,
-): { view: GPUTextureView; width: number; height: number } {
-  if (raw && typeof (raw as GPUTexture).createView === "function") {
-    const tex = raw as GPUTexture;
-    return {
-      view: tex.createView({ dimension: "2d" }),
-      width: Math.max(1, tex.width | 0),
-      height: Math.max(1, tex.height | 0),
-    };
-  }
-  if (raw) {
-    const viewObj = raw as GPUTextureView & {
-      texture?: { width?: number; height?: number };
-    };
-    const w = viewObj.texture?.width ?? 0;
-    const h = viewObj.texture?.height ?? 0;
-    return { view: viewObj, width: w | 0, height: h | 0 };
-  }
-  return {
-    view: cache.cdlodFallbackOccupancyView!,
-    width: 0,
-    height: 0,
-  };
-}
-
+/**
+ * Allocates the CDLOD resources and, on top of them, the indirect-cull
+ * resources of `WebGPUOceanCdlodIndirect.ts`.
+ */
 export function ensureOceanCdlodIndirectResources(
   device: GPUDevice,
   cache: OceanCache,
 ): void {
   ensureOceanCdlodResources(device, cache);
-  if (
-    !cache.cdlodNodeBuffer ||
-    cache.cdlodNodeBuffer.size < CDLOD_INDIRECT_NODE_BUFFER_BYTES
-  ) {
-    safeDestroyGpuHandle(cache.cdlodNodeBuffer);
-    cache.cdlodNodeBuffer = device.createBuffer({
-      label: "Ocean CDLOD nodes (indirect compact)",
-      size: CDLOD_INDIRECT_NODE_BUFFER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    cache.cdlodBindGroup = null;
-    cache.cdlodBindGroups = [null, null];
-    if (cache.cdlodSliceSlots) {
-      for (const slot of cache.cdlodSliceSlots.values()) {
-        slot.bindGroup = null;
-        slot.bindGroups = [null, null];
-      }
-    }
-    cache.cdlodIndirectBindGroup = null;
-  }
-
-  if (!cache.cdlodCandidateBuffer) {
-    cache.cdlodCandidateBuffer = device.createBuffer({
-      label: "Ocean CDLOD candidate nodes",
-      size: CDLOD_INDIRECT_NODE_BUFFER_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-  }
-  if (!cache.cdlodIndirectArgsBuffer) {
-    cache.cdlodIndirectArgsBuffer = device.createBuffer({
-      label: "Ocean CDLOD DrawIndexedIndirectArgs",
-      size: CDLOD_INDIRECT_ARGS_BYTES,
-      usage:
-        GPUBufferUsage.INDIRECT |
-        GPUBufferUsage.STORAGE |
-        GPUBufferUsage.COPY_DST |
-        GPUBufferUsage.COPY_SRC,
-    });
-  }
-  if (!cache.cdlodCullUniformBuffer) {
-    cache.cdlodCullUniformBuffer = device.createBuffer({
-      label: "Ocean CDLOD cull params",
-      size: CDLOD_CULL_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-  }
-  if (!cache.cdlodCullUniformScratch) {
-    cache.cdlodCullUniformScratch = new ArrayBuffer(CDLOD_CULL_UNIFORM_BYTES);
-  }
-  if (!cache.cdlodFallbackOccupancyTex || !cache.cdlodFallbackOccupancyView) {
-    const tex = device.createTexture({
-      label: "Ocean CDLOD fallback occupancy",
-      size: { width: 1, height: 1, depthOrArrayLayers: 1 },
-      format: "rgba8unorm",
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    });
-    device.queue.writeTexture(
-      { texture: tex },
-      new Uint8Array([255, 255, 255, 255]),
-      { bytesPerRow: 4, rowsPerImage: 1 },
-      { width: 1, height: 1, depthOrArrayLayers: 1 },
-    );
-    cache.cdlodFallbackOccupancyTex = tex;
-    cache.cdlodFallbackOccupancyView = tex.createView({ dimension: "2d" });
-  }
-  if (!cache.cdlodIndirectBGL) {
-    cache.cdlodIndirectBGL = makeBindGroupLayout(
-      device,
-      "Ocean CDLOD indirect cull BGL",
-      [
-        storageBuffer(0, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(1, Stage.COMPUTE, { readOnly: false }),
-        storageBuffer(2, Stage.COMPUTE, { readOnly: false }),
-        uniformBuffer(3, Stage.COMPUTE),
-        textureEntry(4, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-      ],
-    );
-  }
-  if (!cache.cdlodIndirectResetPipeline || !cache.cdlodIndirectCullPipeline) {
-    const layout = device.createPipelineLayout({
-      bindGroupLayouts: [cache.cdlodIndirectBGL],
-    });
-    const module = getOceanShaderModuleCache(device).getOrCreate(
-      ShaderSourceId.OCEAN_CDLOD_INDIRECT,
-      OceanCdlodIndirectWGSL,
-      0,
-      "Ocean CDLOD indirect cull",
-    );
-    cache.cdlodIndirectResetPipeline = device.createComputePipeline({
-      label: "Ocean CDLOD indirect reset pipeline",
-      layout,
-      compute: { module, entryPoint: "resetCdlodIndirectArgs" },
-    });
-    cache.cdlodIndirectCullPipeline = device.createComputePipeline({
-      label: "Ocean CDLOD indirect cull pipeline",
-      layout,
-      compute: { module, entryPoint: "cullAndCompactCdlodNodes" },
-    });
-  }
-}
-
-/**
- * Pre-warms Ocean CDLOD indirect reset + cull compute pipelines via
- * `createComputePipelineAsync` so first-frame cull hits precompiled pipelines.
- */
-export function warmOceanCdlodIndirectPipelinesAsync(
-  device: GPUDevice,
-  cache: OceanCache,
-): Promise<void> {
-  if (
-    typeof device.createComputePipelineAsync !== "function" ||
-    (cache.cdlodIndirectResetPipeline && cache.cdlodIndirectCullPipeline)
-  ) {
-    return Promise.resolve();
-  }
-  if (!cache.cdlodIndirectBGL) {
-    cache.cdlodIndirectBGL = makeBindGroupLayout(
-      device,
-      "Ocean CDLOD indirect cull BGL",
-      [
-        storageBuffer(0, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(1, Stage.COMPUTE, { readOnly: false }),
-        storageBuffer(2, Stage.COMPUTE, { readOnly: false }),
-        uniformBuffer(3, Stage.COMPUTE),
-        textureEntry(4, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-      ],
-    );
-  }
-  const layout = device.createPipelineLayout({
-    bindGroupLayouts: [cache.cdlodIndirectBGL],
-  });
-  const module = getOceanShaderModuleCache(device).getOrCreate(
-    ShaderSourceId.OCEAN_CDLOD_INDIRECT,
-    OceanCdlodIndirectWGSL,
-    0,
-    "Ocean CDLOD indirect cull",
-  );
-  const pReset = device
-    .createComputePipelineAsync({
-      label: "Ocean CDLOD indirect reset pipeline",
-      layout,
-      compute: { module, entryPoint: "resetCdlodIndirectArgs" },
-    })
-    .then((p) => {
-      if (!cache.cdlodIndirectResetPipeline) {
-        cache.cdlodIndirectResetPipeline = p;
-      }
-    })
-    .catch(() => {});
-  const pCull = device
-    .createComputePipelineAsync({
-      label: "Ocean CDLOD indirect cull pipeline",
-      layout,
-      compute: { module, entryPoint: "cullAndCompactCdlodNodes" },
-    })
-    .then((p) => {
-      if (!cache.cdlodIndirectCullPipeline) {
-        cache.cdlodIndirectCullPipeline = p;
-      }
-    })
-    .catch(() => {});
-  return Promise.all([pReset, pCull]).then(() => {});
-}
-
-function recordOceanCdlodIndirectCull(
-  device: GPUDevice,
-  cache: OceanCache,
-  wgpuContext: WebGPUContext,
-  nodeData: Float32Array,
-  candidateCount: number,
-  options: OceanCdlodDrawOptions,
-): void {
-  ensureOceanCdlodIndirectResources(device, cache);
-  const clampedCandidates = Math.min(
-    CDLOD_MAX_INDIRECT_CANDIDATES,
-    Math.max(1, candidateCount | 0),
-  );
-  const uploadBytes = Math.min(
-    nodeData.byteLength,
-    clampedCandidates * CDLOD_NODE_STRIDE_BYTES,
-  );
-  device.queue.writeBuffer(
-    cache.cdlodCandidateBuffer!,
-    0,
-    nodeData.buffer as ArrayBuffer,
-    nodeData.byteOffset,
-    uploadBytes,
-  );
-
-  const occ = resolveOccupancyBinding(cache, options.occupancyTexture);
-  if (
-    !cache.cdlodIndirectBindGroup ||
-    cache._lastCdlodOccupancyView !== occ.view
-  ) {
-    cache.cdlodIndirectBindGroup = device.createBindGroup({
-      label: "Ocean CDLOD indirect cull BG",
-      layout: cache.cdlodIndirectBGL!,
-      entries: [
-        { binding: 0, resource: { buffer: cache.cdlodCandidateBuffer! } },
-        { binding: 1, resource: { buffer: cache.cdlodNodeBuffer! } },
-        { binding: 2, resource: { buffer: cache.cdlodIndirectArgsBuffer! } },
-        { binding: 3, resource: { buffer: cache.cdlodCullUniformBuffer! } },
-        { binding: 4, resource: occ.view },
-      ],
-    });
-    cache._lastCdlodOccupancyView = occ.view;
-  }
-
-  const scratch = cache.cdlodCullUniformScratch!;
-  const u32 = new Uint32Array(scratch);
-  const f32 = new Float32Array(scratch);
-  u32.fill(0);
-  const fs = options.frameState as
-    | {
-        camera?: { positionWC?: Cartesian3 };
-        cullingVolume?: {
-          planes?: ReadonlyArray<{
-            x: number;
-            y: number;
-            z: number;
-            w: number;
-          }>;
-        };
-      }
-    | undefined;
-  const rawCam =
-    fs?.camera?.positionWC ??
-    (
-      wgpuContext.uniformState as unknown as {
-        cameraPosition?: Cartesian3;
-      }
-    )?.cameraPosition;
-  const camX = rawCam?.x ?? 0.0;
-  const camY = rawCam?.y ?? 0.0;
-  const camZ = rawCam?.z ?? 0.0;
-  if (rawCam) {
-    EncodedCartesian3.fromCartesian(rawCam, scratchCullCamEnc);
-  } else {
-    scratchCullCamEnc.high.x = 0.0;
-    scratchCullCamEnc.high.y = 0.0;
-    scratchCullCamEnc.high.z = 0.0;
-    scratchCullCamEnc.low.x = 0.0;
-    scratchCullCamEnc.low.y = 0.0;
-    scratchCullCamEnc.low.z = 0.0;
-  }
-
-  const rawPlanes = fs?.cullingVolume?.planes ?? [];
-  const planeCount = Math.min(6, rawPlanes.length);
-  u32[0] = clampedCandidates;
-  u32[1] = CDLOD_MAX_INDIRECT_CANDIDATES;
-  u32[2] = cache.cdlodGridIndexCount ?? 0;
-  u32[3] = planeCount;
-  u32[4] = rawCam ? 1 : 0;
-  u32[5] = 1;
-  u32[6] = occ.width;
-  u32[7] = occ.height;
-  f32[8] = scratchCullCamEnc.high.x;
-  f32[9] = scratchCullCamEnc.high.y;
-  f32[10] = scratchCullCamEnc.high.z;
-  f32[11] = CDLOD_WAVE_MARGIN_METERS;
-  f32[12] = scratchCullCamEnc.low.x;
-  f32[13] = scratchCullCamEnc.low.y;
-  f32[14] = scratchCullCamEnc.low.z;
-  f32[15] = CDLOD_MIN_WATER_OCCUPANCY;
-
-  for (let i = 0; i < planeCount; i++) {
-    const pl = rawPlanes[i]!;
-    const len = Math.hypot(pl.x, pl.y, pl.z);
-    const invLen = len > 1.0e-12 ? 1.0 / len : 1.0;
-    const nx = pl.x * invLen;
-    const ny = pl.y * invLen;
-    const nz = pl.z * invLen;
-    const dRte = (pl.x * camX + pl.y * camY + pl.z * camZ + pl.w) * invLen;
-    const base = 16 + i * 4;
-    f32[base] = nx;
-    f32[base + 1] = ny;
-    f32[base + 2] = nz;
-    f32[base + 3] = dRte;
-  }
-  device.queue.writeBuffer(cache.cdlodCullUniformBuffer!, 0, scratch);
-
-  const frameEncoder = getAvailableFrameCommandEncoder(wgpuContext);
-  const enc =
-    frameEncoder ??
-    device.createCommandEncoder({ label: "Ocean CDLOD indirect cull" });
-  const pass = enc.beginComputePass(
-    wgpuContext.withComputePassTimestamps?.(CDLOD_INDIRECT_PASS_DESCRIPTOR) ??
-      CDLOD_INDIRECT_PASS_DESCRIPTOR,
-  );
-  pass.setPipeline(cache.cdlodIndirectResetPipeline!);
-  pass.setBindGroup(0, cache.cdlodIndirectBindGroup!);
-  pass.dispatchWorkgroups(1, 1, 1);
-  pass.setPipeline(cache.cdlodIndirectCullPipeline!);
-  pass.setBindGroup(0, cache.cdlodIndirectBindGroup!);
-  pass.dispatchWorkgroups(
-    Math.ceil(clampedCandidates / CDLOD_INDIRECT_WORKGROUP_SIZE),
-    1,
-    1,
-  );
-  pass.end();
-  if (!frameEncoder) {
-    device.queue.submit([enc.finish()]);
-  }
+  ensureOceanCdlodIndirectCullResources(device, cache);
 }
 
 export function uploadAndConfigureOceanCdlodDraw(
@@ -857,17 +530,22 @@ export function uploadAndConfigureOceanCdlodDraw(
       options!,
     );
   } else {
-    const directBytes = Math.min(
-      nodeData.byteLength,
+    const directBytes = resolveCdlodNodeUploadBytes(
+      cache,
+      nodeData,
+      leafCount,
       cache.cdlodNodeBuffer!.size,
     );
-    device.queue.writeBuffer(
-      cache.cdlodNodeBuffer!,
-      0,
-      nodeData.buffer as ArrayBuffer,
-      nodeData.byteOffset,
-      directBytes,
-    );
+    if (directBytes > 0) {
+      stageFrameBufferWrite(
+        device,
+        cache.cdlodNodeBuffer!,
+        0,
+        nodeData.buffer as ArrayBuffer,
+        nodeData.byteOffset,
+        directBytes,
+      );
+    }
   }
   if (
     hullData &&

@@ -236,8 +236,9 @@ const AT_RISK = [
   "WebGPUVector3DTilePolylinesRenderer.js",
   "WebGPUVector3DTileClampedPolylinesRenderer.js",
   // Already followed the convention; listed so a regression in them is caught.
-  "WebGPUOceanRenderer.ts",
-  "WebGPUOceanCdlod.ts",
+  // The planar and ellipsoidal CDLOD ocean descriptors are built here, for
+  // WebGPUOceanRenderer.ts and WebGPUOceanCdlod.ts.
+  "WebGPUOceanPipelineSetup.ts",
   "WebGPUCloudRenderer.ts",
   "WebGPUFlowFieldRenderer.ts",
   "WebGPUComputeInstanceRenderer.ts",
@@ -1503,10 +1504,14 @@ for (const file of AT_RISK) {
 // ─── group 6: the globe reaches the class-(B) trigger ────────────────────────
 
 test("GLOBE-USELOGDEPTH-REACH — the globe flips on `frameState.useLogDepth`, the trigger class (B) is defined by", async () => {
-  const src = await readFile(
-    join(WEBGPU_DIR, "WebGPUGlobeSurfaceRenderer.ts"),
-    "utf8",
-  );
+  // The renderer and the companion its frame preparation runs in.
+  const src = (
+    await Promise.all(
+      ["WebGPUGlobeSurfaceRenderer.ts", "WebGPUGlobeTileFramePrep.ts"].map(
+        (file) => readFile(join(WEBGPU_DIR, file), "utf8"),
+      ),
+    )
+  ).join("\n");
   // Comments are stripped so the header prose above cannot satisfy the check.
   const code = src
     .replace(/\/\*[\s\S]*?\*\//g, " ")

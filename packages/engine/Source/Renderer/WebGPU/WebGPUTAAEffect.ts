@@ -41,6 +41,7 @@ import {
   applyProjectionJitterToScratch,
 } from "./WebGPUTAAMath.js";
 import { WebGPUTSRCompute } from "./WebGPUTSRCompute.js";
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 
 export { _invertMatrix4, halton, ignJitter, applyProjectionJitterToScratch };
 
@@ -427,7 +428,7 @@ export class WebGPUTAAEffect implements PostProcessEffect {
       depthMode > 0.5 && depthMode < 1.5
         ? Math.log2(this._frustumFar - this._frustumNear + 1.0)
         : 0.0;
-    this._device.queue.writeBuffer(this._paramsBuffer, 0, p);
+    stageFrameBufferWrite(this._device, this._paramsBuffer, 0, p);
 
     // Use a dummy depth view if none provided.
     // The TAA shader currently doesn't use depth for motion vectors,

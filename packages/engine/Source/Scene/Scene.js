@@ -608,6 +608,23 @@ class Scene {
     this.useGlobeRenderBundles = false;
 
     /**
+     * When <code>true</code>, billboard, label and point collections skip
+     * their per-frame scans on frames in which nothing was marked as changed:
+     * the image load and readiness scan of a {@link BillboardCollection} (both
+     * renderers), and, where a feature renderer draws the collection, the
+     * bounding-size scan and the reset of per-item dirty flags of a
+     * {@link BillboardCollection} or {@link PointPrimitiveCollection}. When
+     * <code>false</code>, every scan runs on every frame. While an image is
+     * being replaced or has failed to load, {@link BillboardCollection#ready}
+     * can keep its previous value under this option.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.skipSettledCollectionScans = false;
+
+    /**
      * Determines whether or not to instantly complete the
      * scene transition animation on user input.
      *
@@ -1279,6 +1296,38 @@ class Scene {
      * @default 0.5
      */
     this.ssrReflectionStrength = 0.5;
+
+    /**
+     * Schlick Fresnel exponent applied to screen-space reflections when
+     * {@link Scene#enableSSR} is <code>true</code>. Lower values strengthen
+     * mid-angle water reflections without lifting diffuse surfaces. WebGL
+     * ignores this option.
+     *
+     * @type {number}
+     * @default 5.0
+     */
+    this.ssrFresnelPower = 5.0;
+
+    /**
+     * When <code>true</code> alongside {@link Scene#enableSSR}, runs a
+     * variance-clamped temporal reprojection filter over screen-space
+     * reflections (WebGPU only).
+     *
+     * @type {boolean}
+     * @default false
+     */
+    this.ssrTemporalDenoise = false;
+
+    /**
+     * When <code>true</code> alongside {@link Scene#enableSSR} and
+     * {@link Scene#ssrTemporalDenoise}, ray-marches reflections at half
+     * resolution and composites them via a depth-aware bilateral upsample onto
+     * full-resolution scene color (WebGPU only).
+     *
+     * @type {boolean}
+     * @default false
+     */
+    this.ssrHalfResolution = false;
 
     // Requests the WebGPU outline pass, which uses scene depth and eye-space
     // normals to paint silhouette and crease edges. It is opt-in because hard
@@ -3959,6 +4008,10 @@ class Scene {
     // decide, before tile commands are built, whether tiles write their
     // uniforms into its persistent slot pool. WebGL ignores the value.
     frameState.useGlobeRenderBundles = this.useGlobeRenderBundles === true;
+    // Publish the settled-frame scan option for billboard, label and point
+    // collections, which read it when they update.
+    frameState.skipSettledCollectionScans =
+      this.skipSettledCollectionScans === true;
     // Publish aerial-perspective state so WebGPU disables the globe's local
     // distance-haze drape while the post-process owns extinction and inscatter,
     // avoiding a double application. WebGL ignores the value.

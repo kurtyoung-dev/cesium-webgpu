@@ -16,6 +16,8 @@
  */
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
+import { resolveLiveToroidalClipmapView } from "./WebGPUOceanToroidalClipmap.js";
+import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
 import {
   isDeviceReverseZ,
   resolveSceneDepthStencil,
@@ -224,12 +226,16 @@ export function destroyOceanDrawHandles(cache: OceanDrawState): void {
   cache._lastUnderwaterGodRaysView = undefined;
   cache._lastCoastalSweView = undefined;
   cache._lastWakeFieldView = undefined;
+  cache._lastToroidalClipmapView = undefined;
+  cache._lastSkyCloudProbeView = undefined;
   cache._lastCdlodRefractionView = undefined;
   cache._lastCdlodGlobeDepthView = undefined;
   cache._lastCdlodCloudShadowView = undefined;
   cache._lastCdlodUnderwaterGodRaysView = undefined;
   cache._lastCdlodCoastalSweView = undefined;
   cache._lastCdlodWakeFieldView = undefined;
+  cache._lastCdlodToroidalClipmapView = undefined;
+  cache._lastCdlodSkyCloudProbeView = undefined;
 }
 
 /**
@@ -316,6 +322,9 @@ export function destroyOceanGpuHandles(cache: OceanCache): void {
   safeDestroyGpuHandle(cache.stockhamParamsBuffer);
   safeDestroyGpuHandle(cache.mergeParamsBuffer);
   safeDestroyGpuHandle(cache.foamAdvectParamsBuffer);
+  safeDestroyGpuHandle(cache.hydroFlowPlaceholder);
+  cache.hydroFlowPlaceholder = null;
+  cache.hydroFlowBuffer = null;
   for (const buf of [
     ...(cache.spdMipParamsBuffers ?? []),
     ...cache.stepBuffers,
@@ -697,14 +706,18 @@ export function buildOceanSubmergedPipelineDescriptor(
   const name = base.endsWith("]")
     ? `${base.slice(0, -1)}/submerged=1]`
     : `${base}/submerged=1`;
+  const baseDepthStencil = airborneDescriptor.depthStencil ?? {
+    format: "depth24plus-stencil8" as GPUTextureFormat,
+    depthWriteEnabled: true,
+    depthCompare: "less-equal" as GPUCompareFunction,
+  };
   return {
     ...airborneDescriptor,
     name,
     primitive: { topology: "triangle-list", cullMode: "none" },
     depthStencil: {
-      format: "depth24plus-stencil8",
+      ...baseDepthStencil,
       depthWriteEnabled: false,
-      depthCompare: "less-equal",
     },
   };
 }
@@ -873,6 +886,10 @@ export function hasOceanCdlodViewHandlesChanged(
     draw._lastCdlodUnderwaterGodRaysView !==
       (cache.underwaterGodRaysView ?? null) ||
     draw._lastCdlodCoastalSweView !== (cache.coastalSweSurfaceView ?? null) ||
-    draw._lastCdlodWakeFieldView !== (cache.wakeFieldView ?? null)
+    draw._lastCdlodWakeFieldView !== (cache.wakeFieldView ?? null) ||
+    draw._lastCdlodToroidalClipmapView !==
+      resolveLiveToroidalClipmapView(wgpuContext) ||
+    draw._lastCdlodSkyCloudProbeView !==
+      resolveOceanReflectionProbeBinding(device).probeView
   );
 }

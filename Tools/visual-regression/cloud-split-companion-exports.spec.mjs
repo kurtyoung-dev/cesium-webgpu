@@ -157,7 +157,7 @@ const USERS = {
     CLOUD_TIER_LIGHTING_FLOATS: null,
     CLOUD_UNIFORM_BYTES: "imported by WebGPUCloudBindGroupFactory.ts",
     CLOUD_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
-    CLOUD_UPSCALE_DEPTH_SIGMA: "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    CLOUD_UPSCALE_DEPTH_SIGMA: null,
     TEMPORAL_UNIFORM_BYTES: "imported by WebGPUCloudTemporalAndAttachments.ts",
     TEMPORAL_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
     UPSCALE_UNIFORM_BYTES: "imported by WebGPUCloudTemporalAndAttachments.ts",
@@ -224,6 +224,7 @@ const USERS = {
       "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
     clearCloudCompositeBindGroupCaches:
       "imported by WebGPUCloudBindGroupFactory.ts",
+    cloudShellOutsideFrustum: "imported by WebGPUProceduralCloudRenderer.ts",
     destroyCloudContextResources:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     destroyCloudGpuResource:
@@ -383,6 +384,8 @@ const REASONS = {
       "retained constant export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
     matrix4HasNonZeroEntry:
       "retained helper export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    CLOUD_UPSCALE_DEPTH_SIGMA:
+      "imported by companion WebGPUCloudCheckerboard.ts, which writes the upscale uniforms",
     scratchEncodedCamera:
       "imported by companion WebGPUCloudFrameUniformPacker.ts",
     scratchInverseViewRelativeToEye:

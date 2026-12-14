@@ -851,8 +851,8 @@ test("4. Targeted inertness mutants (>= 6 exact-once anchor mutations) all fail 
       // Mutant 1: Reversing Hilbert tileId sort breaks PMTiles directory monotonicity.
       const m1Hilbert = await importMutated(PMTILES_TOOL_PATH, [
         [
-          "  rawTiles.sort((a, b) => a.tileId - b.tileId);",
-          "  rawTiles.sort((a, b) => b.tileId - a.tileId);",
+          "  rawTiles.sort((a, b) => a.tileId - b.tileId);\n  const rLen = tileSize * tileSize * 4;",
+          "  rawTiles.sort((a, b) => b.tileId - a.tileId);\n  const rLen = tileSize * tileSize * 4;",
         ],
       ]);
       await assert.rejects(
@@ -877,8 +877,8 @@ test("4. Targeted inertness mutants (>= 6 exact-once anchor mutations) all fail 
       // Mutant 3: Dropping embedded creditHtml metadata in PMTiles builder.
       const m3PmCredit = await importMutated(PMTILES_TOOL_PATH, [
         [
-          "    creditHtml,\n    attribution: creditHtml,",
-          '    creditHtml: "",\n    attribution: "",',
+          '    name: "cesium-planetary-hydrography",\n    creditHtml,\n    attribution: creditHtml,',
+          '    name: "cesium-planetary-hydrography",\n    creditHtml: "",\n    attribution: "",',
         ],
       ]);
       await assert.rejects(

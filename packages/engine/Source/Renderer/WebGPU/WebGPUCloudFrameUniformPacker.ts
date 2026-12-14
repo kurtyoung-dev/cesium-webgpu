@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 import {
   EncodedCartesian3,
   Matrix4,
@@ -54,6 +55,8 @@ import {
   publishCloudRealization,
   resolveCloudTimeSeconds,
 } from "./WebGPUCloudRegionalAndWeatherTextures.js";
+import { shouldUseGpuSynopticWeather } from "./WebGPUProceduralWeatherMapCompute.js";
+import { resolveSynopticUtcMs } from "../../Scene/Weather/SynopticFrontParameters.js";
 import {
   ensureHalfResResources,
   ensureTemporalResources,
@@ -431,20 +434,27 @@ export function packAndUploadCloudFrameUniforms<T>(
     cache.realizedPreviewSourceOff = cloudRealizedPreviewSourceOff(config);
     cache.singleDeckSpecialization =
       config.cloudSingleDeckSpecialization === true;
+    const useGpuSynopticWeather = shouldUseGpuSynopticWeather(config);
     const usesPublication =
+      !useGpuSynopticWeather &&
       typeof weatherProvider?.getPackedPublication === "function";
     const publication = usesPublication
       ? weatherProvider!.getPackedPublication!(WEATHER_TEX_W, WEATHER_TEX_H)
       : null;
-    const providerBytes = usesPublication
-      ? (publication?.current.bytes ?? null)
-      : (weatherProvider?.getPackedTexture(WEATHER_TEX_W, WEATHER_TEX_H) ??
-        null);
-    const providerVersion =
-      publication?.version ?? weatherProvider?.version ?? -1;
-    const providerFlow = usesPublication
-      ? publication?.current.flow
-      : weatherProvider?.getFlowField?.();
+    const providerBytes = useGpuSynopticWeather
+      ? null
+      : usesPublication
+        ? (publication?.current.bytes ?? null)
+        : (weatherProvider?.getPackedTexture(WEATHER_TEX_W, WEATHER_TEX_H) ??
+          null);
+    const providerVersion = useGpuSynopticWeather
+      ? -1
+      : (publication?.version ?? weatherProvider?.version ?? -1);
+    const providerFlow = useGpuSynopticWeather
+      ? undefined
+      : usesPublication
+        ? publication?.current.flow
+        : weatherProvider?.getFlowField?.();
     const providerContentVersion =
       publication?.current.contentVersion ?? providerVersion;
     cache.weatherTransitionRequested =
@@ -479,6 +489,19 @@ export function packAndUploadCloudFrameUniforms<T>(
       : undefined;
     const weatherEnabled =
       config.cloudWeatherMap === true || providerBytes !== null;
+    const synopticOptions = useGpuSynopticWeather
+      ? {
+          utcMs: resolveSynopticUtcMs(
+            frameState.time as unknown as
+              { dayNumber: number; secondsOfDay: number } | undefined,
+          ),
+          seed: config.cloudWeatherSeed,
+          timeScale: config.cloudSynopticTimeScale,
+          evolutionEnabled: config.cloudSynopticEvolution === true,
+          encoder: lease.producerEncoder,
+          frameNumber: frameState.frameNumber,
+        }
+      : undefined;
     const weatherView = ensureWeatherView(
       context,
       device,
@@ -487,11 +510,14 @@ export function packAndUploadCloudFrameUniforms<T>(
       providerBytes,
       providerVersion,
       lease,
-      weatherProvider?.isPreparing === true && !weatherProvider.lastError,
+      !useGpuSynopticWeather &&
+        weatherProvider?.isPreparing === true &&
+        !weatherProvider.lastError,
       providerFlow,
       providerContentVersion,
       verticalEnabled ? publication?.current.vertical : undefined,
       populationsEnabled ? publication?.current.layers : undefined,
+      synopticOptions,
     );
     cache.weatherPopulationsRequested =
       populationsEnabled &&
@@ -580,7 +606,6 @@ export function packAndUploadCloudFrameUniforms<T>(
     data[offset++] = 0; // 95 pad
     const cloudPuffSize = config.cloudPuffSize ?? 0.45;
     data[offset++] = cloudPuffSize; // 96 puffSize
-    cache.iblPuffSize = cloudPuffSize;
     data[offset++] = config.cloudExposure ?? 0.22; // 97 exposure
     data[offset++] = config.cloudMsDecayScatter ?? 0.5; // 98 msDecayA
     data[offset++] = config.cloudMsDecayExtinction ?? 0.5; // 99 msDecayB
@@ -932,7 +957,7 @@ export function packAndUploadCloudFrameUniforms<T>(
     }
 
     verifyCloudMutationLease(cache, lease);
-    device.queue.writeBuffer(cache.uniformBuffer!, 0, data);
+    stageFrameBufferWrite(device, cache.uniformBuffer!, 0, data);
     return beforeResult;
   }
   return {

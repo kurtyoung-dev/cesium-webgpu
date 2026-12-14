@@ -151,6 +151,12 @@ const FEATURE_RESOURCE_CONTENT_KEYS = Object.freeze([
   "batchContentRevision",
 ]);
 
+const FEATURE_RESOURCE_STRUCTURAL_KEYS = Object.freeze(
+  FEATURE_RESOURCE_PROVENANCE_KEYS.filter(
+    (key) => !FEATURE_RESOURCE_CONTENT_KEYS.includes(key),
+  ),
+);
+
 function isFeatureResourceObject(value) {
   return (
     (typeof value === "object" && value !== null) || typeof value === "function"
@@ -197,6 +203,20 @@ function readTrackedFeatureResourceProperty(scratch, owner, key) {
   let descriptorOwner = owner;
   let descriptor;
   try {
+    // Fast path: absent keys (the common case for optional revision and
+    // texture-source fields) skip the prototype-chain getOwnPropertyDescriptor
+    // walk entirely.
+    if (!(key in owner)) {
+      const index = scratch.anchorCount++;
+      scratch.sourceOwners[index] = owner;
+      scratch.sourceKeys[index] = key;
+      scratch.descriptorOwners[index] = null;
+      scratch.descriptorKinds[index] = 0;
+      scratch.getters[index] = undefined;
+      scratch.setters[index] = undefined;
+      scratch.values[index] = undefined;
+      return undefined;
+    }
     descriptor = Object.getOwnPropertyDescriptor(descriptorOwner, key);
     while (!defined(descriptor)) {
       descriptorOwner = Object.getPrototypeOf(descriptorOwner);
@@ -249,28 +269,42 @@ function featureResourceObservationClosed(scratch) {
   if (scratch.valid !== true) {
     return false;
   }
+  const sourceOwners = scratch.sourceOwners;
+  const sourceKeys = scratch.sourceKeys;
+  const descriptorOwners = scratch.descriptorOwners;
+  const descriptorKinds = scratch.descriptorKinds;
+  const values = scratch.values;
+  const getters = scratch.getters;
+  const setters = scratch.setters;
   for (let i = 0; i < scratch.anchorCount; i++) {
-    let descriptorOwner = scratch.sourceOwners[i];
+    const owner = sourceOwners[i];
+    const key = sourceKeys[i];
+    const expectedKind = descriptorKinds[i];
+    if (expectedKind === 0) {
+      try {
+        if (key in owner) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+      continue;
+    }
+    let descriptorOwner = owner;
     let descriptor;
     try {
-      descriptor = Object.getOwnPropertyDescriptor(
-        descriptorOwner,
-        scratch.sourceKeys[i],
-      );
+      descriptor = Object.getOwnPropertyDescriptor(descriptorOwner, key);
       while (!defined(descriptor)) {
         descriptorOwner = Object.getPrototypeOf(descriptorOwner);
         if (!defined(descriptorOwner)) {
           break;
         }
-        descriptor = Object.getOwnPropertyDescriptor(
-          descriptorOwner,
-          scratch.sourceKeys[i],
-        );
+        descriptor = Object.getOwnPropertyDescriptor(descriptorOwner, key);
       }
     } catch {
       return false;
     }
-    if (descriptorOwner !== scratch.descriptorOwners[i]) {
+    if (descriptorOwner !== descriptorOwners[i]) {
       return false;
     }
     const kind = !defined(descriptor)
@@ -278,14 +312,13 @@ function featureResourceObservationClosed(scratch) {
       : Object.prototype.hasOwnProperty.call(descriptor, "value")
         ? 1
         : 2;
-    if (kind !== scratch.descriptorKinds[i]) {
+    if (kind !== expectedKind) {
       return false;
     }
     if (
-      (kind === 1 && !Object.is(descriptor.value, scratch.values[i])) ||
+      (kind === 1 && !Object.is(descriptor.value, values[i])) ||
       (kind === 2 &&
-        (descriptor.get !== scratch.getters[i] ||
-          descriptor.set !== scratch.setters[i]))
+        (descriptor.get !== getters[i] || descriptor.set !== setters[i]))
     ) {
       return false;
     }
@@ -422,6 +455,15 @@ function getFeatureResourceObservationScratch(primCache, depth, slot) {
 }
 
 function sameFeatureResourceProvenance(left, right, ignoreContent) {
+  if (ignoreContent) {
+    for (let i = 0; i < FEATURE_RESOURCE_STRUCTURAL_KEYS.length; i++) {
+      const key = FEATURE_RESOURCE_STRUCTURAL_KEYS[i];
+      if (!Object.is(left[key], right[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
   for (let i = 0; i < FEATURE_RESOURCE_PROVENANCE_KEYS.length; i++) {
     const key = FEATURE_RESOURCE_PROVENANCE_KEYS[i];
     if (ignoreContent && FEATURE_RESOURCE_CONTENT_KEYS.includes(key)) {
@@ -2622,6 +2664,29 @@ function ensureFeatureIdResources(
   pickPassActive,
   compatibilityToken,
 ) {
+  // Fast path for featureless 3D Tiles models (e.g., Google Photorealistic 3D
+  // Tiles) with no incumbent generation, no feature tables, no batch table,
+  // and no primitive or instance feature IDs. Avoids ~70 property-descriptor
+  // provenance walks per tile per frame when there is zero feature state.
+  // Taken only for a context created with `featurelessModelFastPath`.
+  if (
+    context?._options?.featurelessModelFastPath === true &&
+    defined(model) &&
+    defined(model._content) &&
+    primCache?._featureResourcesDestroyed !== true &&
+    !defined(primCache?._featureIdGeneration) &&
+    !defined(model._content.batchTable) &&
+    (!defined(model.featureTables) ||
+      (Array.isArray(model.featureTables) &&
+        model.featureTables.length === 0)) &&
+    (!defined(primitive?.featureIds) ||
+      (Array.isArray(primitive.featureIds) &&
+        primitive.featureIds.length === 0)) &&
+    !defined(runtimeNode?.node?.instances) &&
+    !defined(runtimeNode?._node?.instances)
+  ) {
+    return undefined;
+  }
   return ensureFeatureIdResourcesGeneration(
     device,
     primCache,

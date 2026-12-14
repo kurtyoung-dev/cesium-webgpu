@@ -6,9 +6,32 @@
  * @private
  */
 import Pass from "../Pass.js";
+import OceanSurfaceWGSL from "../../Shaders/WebGPU/Ocean/OceanSurface.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
-import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
+import {
+  getOceanShaderModuleCache,
+  type OceanCache,
+  type OceanDrawState,
+} from "./WebGPUOceanComputeChain.js";
+import {
+  CDLOD_GRID_VERTEX_LAYOUT,
+  getOceanFragmentConstants,
+  reportOceanPipelineFailure,
+  resolveOceanSurfaceShaderSource,
+  type OceanLogContext,
+} from "./WebGPUOceanLifecycle.js";
 import type { OceanPrimitiveLike } from "./WebGPUOceanSpdAndMultiRate.js";
+import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  ShaderDefine,
+  ShaderDefineExt,
+  ShaderSourceId,
+} from "./WebGPUShaderDefines.js";
+import type {
+  WebGPURenderPipelineCache,
+  WebGPURenderPipelineDescriptor,
+} from "./WebGPURenderPipelineCache.js";
 import {
   OCEAN_ATMO_BUFFER_OFFSET,
   OCEAN_ATMO_UNIFORM_FLOATS,
@@ -20,8 +43,184 @@ import {
   resolveOceanRefractionDepthView,
   resolveOceanRenderBindGroup,
 } from "./WebGPUOceanDrawUniforms.js";
+import { resolveLiveToroidalClipmapView } from "./WebGPUOceanToroidalClipmap.js";
+import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import { OCEAN_VESSEL_WAKE_BUFFER_BYTES } from "../../Scene/OceanVesselWakePacker.js";
+
+export const OCEAN_GRID_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
+  {
+    arrayStride: 8,
+    stepMode: "vertex",
+    attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }],
+  },
+];
+
+export function requestOceanComputePipelines(
+  device: GPUDevice,
+  descs: GPUComputePipelineDescriptor[],
+  cache: OceanCache,
+  context: OceanLogContext,
+): void {
+  const assign = (pipelines: GPUComputePipeline[]): void => {
+    cache.initPipeline = pipelines[0];
+    cache.twiddlePipeline = pipelines[1];
+    cache.evolvePipeline = pipelines[2];
+    cache.ifftHPipeline = pipelines[3];
+    cache.ifftVPipeline = pipelines[4];
+    cache.mergePipeline = pipelines[5];
+    cache.stockhamHPipeline = pipelines[6];
+    cache.stockhamVPipeline = pipelines[7];
+    cache.foamAdvectPipeline = pipelines[8] ?? null;
+    cache.spdMipPipeline = pipelines[9] ?? null;
+    cache.computePipelinesReady = true;
+  };
+  if (typeof device.createComputePipelineAsync === "function") {
+    cache.computePipelinesReady = false;
+    const generation = cache.computeGeneration;
+    Promise.all(descs.map((d) => device.createComputePipelineAsync(d)))
+      .then((pipelines) => {
+        if (cache.computeGeneration !== generation) {
+          return;
+        }
+        assign(pipelines);
+        cache.paramsDirty = true;
+      })
+      .catch((error: unknown) => {
+        if (cache.computeGeneration !== generation) {
+          return;
+        }
+        cache.computePipelinesFailed = true;
+        reportOceanPipelineFailure(context, "Ocean compute", error);
+      });
+  } else {
+    assign(descs.map((d) => device.createComputePipeline(d)));
+  }
+}
+
+export function buildOceanSurfacePipelineDescriptor(
+  device: GPUDevice,
+  pipelineLayout: GPUPipelineLayout,
+  sceneFormat: GPUTextureFormat,
+  sampleCount: number,
+  logDepthActive: boolean,
+  mrtActive: boolean,
+  useShaderF16 = false,
+  wholeEarthCdlod = false,
+): {
+  renderModule: GPUShaderModule;
+  renderPipelineDescriptor: WebGPURenderPipelineDescriptor;
+} {
+  const renderModule = getOceanShaderModuleCache(device).getOrCreate(
+    ShaderSourceId.OCEAN_SURFACE,
+    resolveOceanSurfaceShaderSource(OceanSurfaceWGSL, useShaderF16),
+    logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
+    wholeEarthCdlod ? "Ocean CDLOD surface" : "Ocean surface",
+    useShaderF16 ? 1 : 0,
+    0,
+    wholeEarthCdlod ? ShaderDefineExt.OCEAN_ELLIPSOIDAL_CDLOD : 0,
+  );
+  const baseDs: GPUDepthStencilState = {
+    format: "depth24plus-stencil8",
+    depthWriteEnabled: true,
+    depthCompare: "less-equal",
+  };
+  const resolvedDs = resolveSceneDepthStencil(device, baseDs);
+  const prefix = wholeEarthCdlod ? "Ocean CDLOD pipeline" : "Ocean pipeline";
+  const renderPipelineDescriptor: WebGPURenderPipelineDescriptor = {
+    name: `${prefix} [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}${useShaderF16 ? "/f16=1" : ""}]`,
+    layout: pipelineLayout,
+    vertex: {
+      module: renderModule,
+      entryPoint: "vertexMain",
+      buffers: wholeEarthCdlod
+        ? CDLOD_GRID_VERTEX_LAYOUT
+        : OCEAN_GRID_VERTEX_LAYOUT,
+    },
+    fragment: {
+      module: renderModule,
+      entryPoint: mrtActive ? "fragmentMainMrt" : "fragmentMain",
+      ...(getOceanFragmentConstants(device, logDepthActive)
+        ? { constants: getOceanFragmentConstants(device, logDepthActive) }
+        : {}),
+      targets: makeSceneFBTargets(sceneFormat, {
+        translucent: true,
+        emitsGBuffer: mrtActive,
+      }),
+    },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil:
+      resolvedDs && typeof resolvedDs.format === "string" ? resolvedDs : baseDs,
+    multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
+  };
+  return { renderModule, renderPipelineDescriptor };
+}
+
+export function tryResolveOceanRenderPipeline(
+  device: GPUDevice,
+  pipelineCache: WebGPURenderPipelineCache | null | undefined,
+  cache: OceanDrawState,
+  context: OceanLogContext,
+): boolean {
+  if (cache.renderPipeline) {
+    return true;
+  }
+  if (cache.renderPipelineFailed) {
+    return false;
+  }
+  const desc = cache.renderPipelineDescriptor;
+  if (!desc) {
+    return false;
+  }
+  const generation = cache.renderPipelineGeneration;
+  const resolved = (p: GPURenderPipeline): void => {
+    if (cache.renderPipelineGeneration !== generation) {
+      return;
+    }
+    cache.renderPipeline = p;
+    cache.renderPipelineRequestPending = false;
+  };
+  const failed = (error: unknown): void => {
+    if (cache.renderPipelineGeneration !== generation) {
+      return;
+    }
+    cache.renderPipelineRequestPending = false;
+    cache.renderPipelineFailed = true;
+    reportOceanPipelineFailure(context, desc.name ?? "Ocean render", error);
+  };
+  if (pipelineCache) {
+    if (cache.renderPipelineRequestPending) {
+      return false;
+    }
+    const sync = pipelineCache.getPipelineSync(desc);
+    if (sync) {
+      cache.renderPipeline = sync;
+      cache.renderPipelineRequestPending = false;
+      return true;
+    }
+    cache.renderPipelineRequestPending = true;
+    pipelineCache.getPipeline(desc).then(resolved).catch(failed);
+    return false;
+  }
+  const gpuDesc: GPURenderPipelineDescriptor = {
+    label: desc.name,
+    layout: desc.layout ?? "auto",
+    vertex: desc.vertex,
+    fragment: desc.fragment,
+    primitive: desc.primitive,
+    depthStencil: desc.depthStencil,
+    multisample: desc.multisample,
+  };
+  if (typeof device.createRenderPipelineAsync === "function") {
+    if (!cache.renderPipelineRequestPending) {
+      cache.renderPipelineRequestPending = true;
+      device.createRenderPipelineAsync(gpuDesc).then(resolved).catch(failed);
+    }
+    return false;
+  }
+  cache.renderPipeline = device.createRenderPipeline(gpuDesc);
+  return true;
+}
 
 export function initializeOceanDraw(
   context: CesiumGraphicsContext,
@@ -60,7 +259,11 @@ export function prepareOceanRenderBindGroupAndCamera(
       resolveLiveCloudShadowView(wgpuContext, device, draw) ||
     draw._lastUnderwaterGodRaysView !== (cache.underwaterGodRaysView ?? null) ||
     draw._lastCoastalSweView !== (cache.coastalSweSurfaceView ?? null) ||
-    draw._lastWakeFieldView !== (cache.wakeFieldView ?? null)
+    draw._lastWakeFieldView !== (cache.wakeFieldView ?? null) ||
+    draw._lastToroidalClipmapView !==
+      resolveLiveToroidalClipmapView(wgpuContext) ||
+    draw._lastSkyCloudProbeView !==
+      resolveOceanReflectionProbeBinding(device).probeView
   ) {
     draw.renderBindGroup = null;
     draw.renderBindGroups = [null, null];

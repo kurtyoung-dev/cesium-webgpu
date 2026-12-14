@@ -381,13 +381,19 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 
   let rawDepth = loadSceneDepthUv(uv);
   let depthMode = uniforms.froxelParams.z;
-  let isReverseZ = depthMode > 1.5;
+  // depthMode encoding:
+  //   0 = linear/hyperbolic forward-Z
+  //   1 = forward log-depth (standard or canonical merged)
+  //   2 = hardware Reverse-Z depth + Reverse-Z projection
+  //   3 = canonical merged forward log-depth + Reverse-Z projection
+  let isReverseZProj = depthMode > 1.5;
+  let isReverseZDepth = depthMode > 1.5 && depthMode < 2.5;
 
   // Sky pixels: depth at/beyond the far-plane fraction. No aerial perspective
   // — the sky / atmosphere shell already carries its own colour, and applying
   // ground-relative haze to it would darken the limb (double-apply). Pass
   // the scene colour straight through.
-  if (isReverseZ) {
+  if (isReverseZDepth) {
     if (rawDepth <= 0.0) {
       return sceneColor;
     }
@@ -398,7 +404,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   // Eye-space distance along the view ray (metres). Clamp away from zero so
   // the near-field pixels don't divide by tiny lengths.
   var rawEyeDistance: f32;
-  if (isReverseZ) {
+  if (isReverseZDepth) {
     let ratio = near / max(far, near + 1.0e-6);
     rawEyeDistance = near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
     if (rawEyeDistance >= far * skyCutoff) {
@@ -412,7 +418,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let eyeDistance = max(rawEyeDistance, 1.0);
 
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-  let nearClipZ = select(0.0, 1.0, isReverseZ);
+  let nearClipZ = select(0.0, 1.0, isReverseZProj);
   let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, nearClipZ, 1.0);
   let eyeDir = normalize(eyeH.xyz / eyeH.w);
   // inverseViewRotation upper-left 3×3 applied to the eye-space direction.
@@ -446,11 +452,27 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
     let ap = textureSampleLevel(
       froxelTex, texSampler, vec3<f32>(uv.x, uv.y, wCoord), 0.0
     );
-    var froxelInscatter = ap.rgb;
-    if (uniforms.cloudShadowControl.x > 0.5) {
-      froxelInscatter = froxelInscatter * sampleCloudInscatterShadow(fragOffsetWC);
+    let tMean = clamp(ap.a, 0.0, 1.0);
+    if (uniforms.froxelParams.x > 1.5 && uniforms.froxelParams.x < 2.5) {
+      // Hillaire SDR linear-space composite: decode sRGB scene, add shoulder-
+      // compressed linear inscatter (exact match to SkyAtmosphere horizon
+      // without PBR Neutral toe crush on subtle 2-15 km haze), re-encode sRGB.
+      let sceneLin = pow(max(sceneColor.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+      var inscLin = max(ap.rgb, vec3<f32>(0.0));
+      let peak = max(inscLin.r, max(inscLin.g, inscLin.b));
+      let startComp = 0.76;
+      if (peak > startComp) {
+        let dComp = 1.0 - startComp;
+        let newPeak = 1.0 - (dComp * dComp) / (peak + dComp - startComp);
+        inscLin = inscLin * (newPeak / peak);
+        let desat = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
+        inscLin = mix(inscLin, vec3<f32>(newPeak), vec3<f32>(desat));
+      }
+      let compLin = sceneLin * tMean + inscLin;
+      let outSdr = pow(clamp(compLin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+      return vec4<f32>(outSdr, sceneColor.a);
     }
-    let froxelColor = sceneColor.rgb * clamp(ap.a, 0.0, 1.0) + froxelInscatter;
+    let froxelColor = sceneColor.rgb * tMean + ap.rgb;
     return vec4<f32>(froxelColor, sceneColor.a);
   }
 

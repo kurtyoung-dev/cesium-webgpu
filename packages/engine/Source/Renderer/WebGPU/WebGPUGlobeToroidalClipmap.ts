@@ -53,7 +53,7 @@ export interface ToroidalClipmapRendererHost extends WaterMaskTextureHost {
   _toroidalClipmapLayerCount: number;
 }
 
-/** Group-2 material/shadow/vector/clipping resources (`bindings 4..11, 13`). */
+/** Group-2 material/shadow/vector/clipping/hydro-flow resources (`bindings 4..11, 13, 14`). */
 export interface ToroidalMaterialGroup2Resources {
   materialBuffer: GPUBuffer;
   materialImageView: GPUTextureView;
@@ -64,6 +64,7 @@ export interface ToroidalMaterialGroup2Resources {
   cloudShadowSampler: GPUSampler;
   vectorBuffer: GPUBuffer;
   clippingBuffer: GPUBuffer;
+  hydroFlowBuffer: GPUBuffer;
 }
 
 const _cornerPositionScratch = new Cartesian3();
@@ -426,6 +427,7 @@ export function createToroidalGroup2BindGroup(
         },
       },
       { binding: 13, resource: { buffer: resources.clippingBuffer } },
+      { binding: 14, resource: { buffer: resources.hydroFlowBuffer } },
     ],
   });
 }

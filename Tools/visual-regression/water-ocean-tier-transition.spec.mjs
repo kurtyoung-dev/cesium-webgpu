@@ -644,6 +644,11 @@ async function scenarioCachedFallback(ns, { pendingQuery = true } = {}) {
     "a further request while enhanced is still pending keeps the classic pipeline",
   );
   assert.equal(
+    select(ns, renderer),
+    classic,
+    "a request after the cache last reported the entry pending, with no cache change since, keeps the classic pipeline",
+  );
+  assert.equal(
     log.sync.length,
     0,
     "and nothing is created synchronously to get there",
@@ -1351,15 +1356,16 @@ const PIPELINES = "WebGPUGlobeSurfacePipelines.ts";
 const RENDERER = "WebGPUGlobeSurfaceRenderer.ts";
 const TILE_UB = "WebGPUGlobeSurfaceTileUB.ts";
 
-// `resolveGlobePipelineEntry` hands back the fallback pipeline from three
+// `resolveGlobePipelineEntry` hands back the fallback pipeline from four
 // returns: while the central cache still reports the entry pending, while the
-// entry is pending and the cache does not know it, and right after it starts
-// the asynchronous creation. Each site, made to return null, must turn a
-// scenario red, and so must all three at once.
+// entry is pending and the cache does not know it, right after it starts the
+// asynchronous creation, and while the entry is pending and the cache revision
+// has not moved since the cache last reported it pending. Each site, made to
+// return null, must turn a scenario red, and so must all four at once.
 const FALLBACK_RETURN_SITES = [
   [
-    "      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      return entry.fallbackPipeline ?? null;",
-    "      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      return null;",
+    '      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      if (typeof cacheRev === "number") {\n        entry._pendingCheckedRev = cacheRev;\n      }\n      return entry.fallbackPipeline ?? null;',
+    '      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      if (typeof cacheRev === "number") {\n        entry._pendingCheckedRev = cacheRev;\n      }\n      return null;',
   ],
   [
     "    if (entry.pending) {\n      return entry.fallbackPipeline ?? null;",
@@ -1369,12 +1375,17 @@ const FALLBACK_RETURN_SITES = [
     "      });\n    return entry.fallbackPipeline ?? null;",
     "      });\n    return null;",
   ],
+  [
+    "      entry._pendingCheckedRev === cacheRev\n    ) {\n      if (entry.fallbackPipeline) {\n        return entry.fallbackPipeline;\n      }",
+    "      entry._pendingCheckedRev === cacheRev\n    ) {\n      if (entry.fallbackPipeline) {\n        return null;\n      }",
+  ],
 ];
 // The scenarios that reach each site, in the order of FALLBACK_RETURN_SITES.
 const FALLBACK_RETURN_SCENARIOS = [
   [scenarioCachedFallback],
   [scenarioCachedFallbackNoPendingQuery],
   [scenarioCachedFallback, scenarioRuntimeFlip],
+  [scenarioCachedFallback],
 ];
 
 const MUTANTS = [

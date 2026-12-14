@@ -22,10 +22,49 @@ import { ensureTranslucentTileClassification } from "./WebGPUSceneRendererEnsure
 import type { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTileClassification.js";
 
 /**
+ * True while the camera is within 450 m of the water surface, or when its
+ * height is unknown. Above that the deferred ocean surface does not read the
+ * globe-pass depth for refraction.
+ */
+export function isOceanRefractionAltitudeActive(scene: CesiumScene): boolean {
+  const camAltM = (
+    scene.camera as unknown as {
+      positionCartographic?: { height?: number };
+    }
+  )?.positionCartographic?.height;
+  if (typeof camAltM !== "number" || !Number.isFinite(camAltM)) {
+    return true;
+  }
+  // Evaluate height above local water surface so elevated alpine lakes (e.g.
+  // Lake Tahoe at 1,897 m ASL) retain live refraction & coastal cliff SSR.
+  const waterSurfaceHeightM =
+    (
+      scene as unknown as {
+        globe?: { _surface?: { _waterHeightM?: number } };
+        frameState?: {
+          _oceanSceneWaterPrimitive?: { _anchorHeightM?: number };
+        };
+      }
+    ).frameState?._oceanSceneWaterPrimitive?._anchorHeightM ??
+    (
+      scene as unknown as {
+        globe?: { _surface?: { _waterHeightM?: number } };
+      }
+    ).globe?._surface?._waterHeightM ??
+    0.0;
+  const heightAboveWaterM =
+    camAltM -
+    (Number.isFinite(waterSurfaceHeightM) ? waterSurfaceHeightM : 0.0);
+  return !(heightAboveWaterM > 450.0);
+}
+
+/**
  * Returns true when this frustum slice requires an immediate
  * `executeCopyDepth` into the shared globe-depth pack target after `Pass.GLOBE`.
  * Without `pruneWork` (the context option `pruneFrustumSliceWork`) the copy
- * runs after every slice's globe pass.
+ * runs after every slice's globe pass. With it, the last globe frustum copies
+ * only when `hasFinalFrustumConsumer` is not false, and an earlier one counts
+ * `nonOceanOpaqueCount` in place of the slice's whole opaque list.
  */
 export function shouldCopyFrustumGlobeDepth(
   frustumCommands: CesiumFrustumCommands,
@@ -37,6 +76,8 @@ export function shouldCopyFrustumGlobeDepth(
     retainTarget: unknown;
     hasLaterGlobeFrustum?: boolean;
     pruneWork?: boolean;
+    nonOceanOpaqueCount?: number;
+    hasFinalFrustumConsumer?: boolean;
   },
 ): boolean {
   if (options.pruneWork !== true) {
@@ -46,7 +87,7 @@ export function shouldCopyFrustumGlobeDepth(
     frustumIterIndex >= numFrustums - 1 ||
     options.hasLaterGlobeFrustum === false
   ) {
-    return true;
+    return options.hasFinalFrustumConsumer !== false;
   }
   if (
     options.oceanReadsGlobePassDepth ||
@@ -59,10 +100,67 @@ export function shouldCopyFrustumGlobeDepth(
   return (
     (idx[Pass.CESIUM_3D_TILE_CLASSIFICATION] ?? 0) > 0 ||
     (idx[Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW] ?? 0) > 0 ||
-    (idx[Pass.OPAQUE] ?? 0) > 0 ||
+    (options.nonOceanOpaqueCount ?? idx[Pass.OPAQUE] ?? 0) > 0 ||
     (idx[Pass.GAUSSIAN_SPLATS] ?? 0) > 0 ||
     (idx[Pass.TRANSLUCENT] ?? 0) > 0
   );
+}
+
+/**
+ * Returns true when any pass or consumer in the current frame actually reads
+ * `context._globeDepthView` / `_globeDepthTexture`. Pure globe views with no
+ * opaque/translucent/classification/overlay/cloud/ocean/pick consumers skip the
+ * redundant fullscreen `GlobeDepth-DepthCopy` render pass.
+ */
+export function hasFinalFrustumGlobeDepthConsumer(
+  config: WebGPURenderFrameConfig,
+  frustumCommandsList: CesiumFrustumCommands[],
+  index: number,
+  hasTerrainClassification: boolean,
+  needsUnderwaterComposite: boolean,
+  oceanReadsGlobePassDepth: boolean,
+  retainTarget: unknown,
+): { hasLaterGlobeFrustum: boolean; hasFinalFrustumConsumer: boolean } {
+  let hasLaterGlobeFrustum = false;
+  for (let j = index - 1; j >= 0; j--) {
+    if ((frustumCommandsList[j]?.indices?.[Pass.GLOBE] ?? 0) > 0) {
+      hasLaterGlobeFrustum = true;
+      break;
+    }
+  }
+  if (
+    config.picking === true ||
+    hasTerrainClassification ||
+    needsUnderwaterComposite ||
+    oceanReadsGlobePassDepth ||
+    Boolean(retainTarget)
+  ) {
+    return { hasLaterGlobeFrustum, hasFinalFrustumConsumer: true };
+  }
+  const fs = config.scene?._frameState as
+    | { debugShowGlobeDepth?: boolean; moonPhysicalDepthRoute?: boolean }
+    | undefined;
+  if (fs?.debugShowGlobeDepth === true || fs?.moonPhysicalDepthRoute === true) {
+    return { hasLaterGlobeFrustum, hasFinalFrustumConsumer: true };
+  }
+  for (let i = 0; i < frustumCommandsList.length; i++) {
+    const idx = frustumCommandsList[i]?.indices;
+    if (!idx) {
+      continue;
+    }
+    if (
+      (idx[Pass.TERRAIN_CLASSIFICATION] ?? 0) > 0 ||
+      (idx[Pass.CESIUM_3D_TILE_CLASSIFICATION] ?? 0) > 0 ||
+      (idx[Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW] ?? 0) > 0 ||
+      (idx[Pass.OPAQUE] ?? 0) > 0 ||
+      (idx[Pass.TRANSLUCENT] ?? 0) > 0 ||
+      (idx[Pass.GAUSSIAN_SPLATS] ?? 0) > 0 ||
+      (idx[Pass.OVERLAY] ?? 0) > 0
+    ) {
+      return { hasLaterGlobeFrustum, hasFinalFrustumConsumer: true };
+    }
+  }
+  return { hasLaterGlobeFrustum, hasFinalFrustumConsumer: false };
 }
 
 /**

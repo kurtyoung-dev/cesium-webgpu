@@ -36,8 +36,20 @@ fn maxI(a: i32, b: i32) -> i32 { return select(b, a, a > b); }
 fn minU(a: u32, b: u32) -> u32 { return select(b, a, a < b); }
 fn maxU(a: u32, b: u32) -> u32 { return select(b, a, a > b); }
 
-fn evalHydroCoverage(rawCov: f32, bestToDrySq: f32, bestToWetSq: f32) -> f32 {
+fn evalHydroCoverage(rawCov: f32, typeCode: u32, bestToDrySq: f32, bestToWetSq: f32) -> f32 {
   let rad = params.sdfRadiusTexels;
+  if (params.applySdf == 2u && rad > 0u && params.width > 1u && params.height > 1u) {
+    if (rawCov < 0.5 || typeCode > 1u) {
+      return clampF(rawCov, 0.0, 1.0);
+    }
+    let radF = f32(rad);
+    let d = sqrt(minF(bestToDrySq, (radF + 1.0) * (radF + 1.0)));
+    if (d > radF) {
+      return clampF(rawCov, 0.0, 1.0);
+    }
+    let wetRamp = clampF(0.51 + 0.49 * clampF((d - 0.5) / radF, 0.0, 1.0), 0.51, 1.0);
+    return minF(clampF(rawCov, 0.0, 1.0), wetRamp);
+  }
   let isBinary = rawCov <= 0.0001 || rawCov >= 0.9999;
   if (params.applySdf != 0u && rad > 0u && params.width > 1u && params.height > 1u && isBinary) {
     let maxSq = f32((rad + 1u) * (rad + 1u));
@@ -92,7 +104,6 @@ fn bakeClipmapEdtHorizontal(
   var lastWet: u32 = NONE_LEFT;
   var firstDry: u32 = NONE_RIGHT;
   var firstWet: u32 = NONE_RIGHT;
-
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let x = tid * 4u + k;
     var cov = 0.0;
@@ -106,7 +117,6 @@ fn bakeClipmapEdtHorizontal(
   }
   sScanA[tid] = lastDry; sScanB[tid] = lastWet; sScanC[tid] = firstDry; sScanD[tid] = firstWet;
   workgroupBarrier();
-
   for (var step: u32 = 0u; step < 8u; step = step + 1u) {
     let off = 1u << step;
     var ld = sScanA[tid]; var lw = sScanB[tid]; var rd = sScanC[tid]; var rw = sScanD[tid];
@@ -116,12 +126,10 @@ fn bakeClipmapEdtHorizontal(
     sScanA[tid] = ld; sScanB[tid] = lw; sScanC[tid] = rd; sScanD[tid] = rw;
     workgroupBarrier();
   }
-
   var runLeftDry = select(NONE_LEFT, sScanA[tid - 1u], tid > 0u);
   var runLeftWet = select(NONE_LEFT, sScanB[tid - 1u], tid > 0u);
   let tailDry = select(NONE_RIGHT, sScanC[tid + 1u] - 1u, tid < 255u && sScanC[tid + 1u] != NONE_RIGHT);
   let tailWet = select(NONE_RIGHT, sScanD[tid + 1u] - 1u, tid < 255u && sScanD[tid + 1u] != NONE_RIGHT);
-
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let x = tid * 4u + k;
     if (rowValid && x < w) {
@@ -147,7 +155,9 @@ fn bakeClipmapEdtHorizontal(
 }
 
 fn evalNeighborHydroR(px: i32, py: i32, h: i32) -> f32 {
-  let rawCov = textureLoad(srcHydro, vec2<i32>(px, py), 0).r;
+  let rawH = textureLoad(srcHydro, vec2<i32>(px, py), 0);
+  let rawCov = rawH.r;
+  let typeCode = u32(floor(rawH.g * 255.0 + 0.5)) & 15u;
   let rad = i32(params.sdfRadiusTexels);
   if (params.applySdf == 0u || rad <= 0 || params.width <= 1u || params.height <= 1u) {
     return clampF(rawCov, 0.0, 1.0);
@@ -162,7 +172,7 @@ fn evalNeighborHydroR(px: i32, py: i32, h: i32) -> f32 {
     bestDrySq = minF(bestDrySq, dySq + g.x);
     bestWetSq = minF(bestWetSq, dySq + g.y);
   }
-  return evalHydroCoverage(rawCov, bestDrySq, bestWetSq);
+  return evalHydroCoverage(rawCov, typeCode, bestDrySq, bestWetSq);
 }
 
 @compute @workgroup_size(256, 1, 1)
@@ -175,7 +185,6 @@ fn bakeClipmapEdtVerticalAndBathy(
   let w = i32(params.width);
   let h = i32(params.height);
   let colValid = wid.x < params.width;
-
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let y = i32(tid * 4u + k);
     var g = vec4<f32>(INF_DIST_SQ, INF_DIST_SQ, 0.0, 0.0);
@@ -184,7 +193,6 @@ fn bakeClipmapEdtVerticalAndBathy(
     sFloatB[tid * 4u + k] = g.y;
   }
   workgroupBarrier();
-
   let reach = maxI(i32(params.sdfRadiusTexels) + 1, i32(params.envelopeRadius));
   let xp = maxI(0, x - 1);
   let xn = minI(w - 1, x + 1);
@@ -203,7 +211,8 @@ fn bakeClipmapEdtVerticalAndBathy(
         bestWetSq = minF(bestWetSq, dySq + sFloatB[u32(ny)]);
       }
       let rawH = textureLoad(srcHydro, vec2<i32>(x, y), 0);
-      let hydroR = evalHydroCoverage(rawH.r, bestDrySq, bestWetSq);
+      let typeCode = u32(floor(rawH.g * 255.0 + 0.5)) & 15u;
+      let hydroR = evalHydroCoverage(rawH.r, typeCode, bestDrySq, bestWetSq);
       if (k == 0u) { hr0 = hydroR; } else if (k == 1u) { hr1 = hydroR; } else if (k == 2u) { hr2 = hydroR; } else { hr3 = hydroR; }
       textureStore(dstHydro, vec2<i32>(x, y), vec4<f32>(hydroR, rawH.g, rawH.b, rawH.a));
     }
@@ -211,7 +220,6 @@ fn bakeClipmapEdtVerticalAndBathy(
   workgroupBarrier();
   sFloatA[tid * 4u] = hr0; sFloatA[tid * 4u + 1u] = hr1; sFloatA[tid * 4u + 2u] = hr2; sFloatA[tid * 4u + 3u] = hr3;
   workgroupBarrier();
-
   let noBathy = params.bathyWidth == 0u || params.bathyHeight == 0u;
   for (var k: u32 = 0u; k < 4u; k = k + 1u) {
     let y = i32(tid * 4u + k);
@@ -228,7 +236,6 @@ fn bakeClipmapEdtVerticalAndBathy(
       }
       let downR = select(hydroR, sFloatA[u32(yp)], noBathy);
       let upR = select(hydroR, sFloatA[u32(yn)], noBathy);
-
       let dCenter = sampleBathyDepth(x, y, hydroR);
       let gx = (sampleBathyDepth(xn, y, rightR) - sampleBathyDepth(xp, y, leftR)) / sxDenom;
       let gy = (sampleBathyDepth(x, yn, upR) - sampleBathyDepth(x, yp, downR)) / latDenom;

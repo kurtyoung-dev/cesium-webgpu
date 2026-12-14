@@ -284,6 +284,7 @@ describe("Horizon 3 Pillar 6: Atmosphere Physics, Optics & Noise", () => {
           setSkyViewView() {},
           setMultipleScatterView() {},
           setUseMultiScatterLut() {},
+          setHillaireLutViews() {},
           setFroxelEnabled() {},
           setIntensity() {},
           setInscatterScale() {},

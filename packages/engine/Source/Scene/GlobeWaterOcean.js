@@ -70,6 +70,7 @@ function GlobeWaterOcean(scene, globe) {
   // Celestial reflection. Off by default: while it is off the shader draws
   // the highlight it always drew and the uniform tail stays zeroed.
   this._celestialReflection = false;
+  this._skyCloudReflectionProbe = false;
   this._celestialRoughness = CELESTIAL_DEFAULT_ROUGHNESS;
   this._celestialSunIntensity = CELESTIAL_DEFAULT_SUN_INTENSITY;
   this._celestialMoonIntensity = CELESTIAL_DEFAULT_MOON_INTENSITY;
@@ -142,6 +143,7 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
           tideExaggeration: this._tideExaggeration,
           tideCallback: this._tideCallback,
           celestialReflection: this._celestialReflection,
+          skyCloudReflectionProbe: this._skyCloudReflectionProbe,
           celestialRoughness: this._celestialRoughness,
           celestialSunIntensity: this._celestialSunIntensity,
           celestialMoonIntensity: this._celestialMoonIntensity,
@@ -262,6 +264,80 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
         this._foamStrength = v;
         if (defined(this._primitive)) {
           this._primitive._foamStrength = v;
+        }
+      }
+    },
+  },
+
+  /**
+   * Horizontal Gerstner wave choppiness factor (`lambda`). Applied on enable
+   * and live.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {number}
+   * @default 1.0
+   */
+  choppiness: {
+    get: function () {
+      return this._choppiness;
+    },
+    set: function (v) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        this._choppiness = Math.max(0.0, Math.min(2.5, v));
+        if (defined(this._primitive)) {
+          this._primitive._choppiness = this._choppiness;
+        }
+      }
+    },
+  },
+
+  /**
+   * Whether the FFT ocean bakes a live sky, cloud and storm reflection probe
+   * every few frames and reflects it. When <code>false</code> the surface
+   * reflects its analytic sky probe and no probe is allocated or baked.
+   * WebGPU only; applied on enable and live.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  skyCloudReflectionProbe: {
+    get: function () {
+      return this._skyCloudReflectionProbe;
+    },
+    set: function (v) {
+      this._skyCloudReflectionProbe = v === true;
+      if (defined(this._primitive)) {
+        this._primitive.skyCloudReflectionProbe = this._skyCloudReflectionProbe;
+      }
+    },
+  },
+
+  /**
+   * Deep-water linear RGB base tint for the FFT ocean surface. Accepts either
+   * a {@link Color} (`{ red, green, blue }`) or `{ x, y, z }`. Applied on
+   * enable and live so values set before `enabled = true` are preserved.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {object}
+   */
+  deepColor: {
+    get: function () {
+      return this._deepColor;
+    },
+    set: function (v) {
+      if (defined(v)) {
+        const r = v.red ?? v.x;
+        const g = v.green ?? v.y;
+        const b = v.blue ?? v.z;
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          this._deepColor = {
+            red: r,
+            green: g,
+            blue: b,
+            alpha: v.alpha ?? 1.0,
+          };
+          if (defined(this._primitive)) {
+            this._primitive.deepColor = this._deepColor;
+          }
         }
       }
     },

@@ -55,6 +55,8 @@ import {
   accumulatePackedDepthForOcean,
   captureTranslucentTileClassificationDepth,
   getOceanNoSurfaceDepthView,
+  isOceanRefractionAltitudeActive,
+  hasFinalFrustumGlobeDepthConsumer,
   shouldCopyFrustumGlobeDepth,
 } from "./WebGPUSceneRendererFrustumDepthHelpers.js";
 import {
@@ -186,9 +188,17 @@ export function executeFrustumLoop(
   const globeShown = scene.globe?.show === true;
   const globeLidsItsSea = globeShown && globeLidsItsSeaUnderOcean(scene);
   const globeKeepsItsSea = globeShown && !globeLidsItsSea;
-  // The ocean's refraction depth accumulates over the frame's ocean frusta;
-  // the first one (the farthest) starts it with a whole copy.
+  // The ocean's refraction depth is kept only while the camera is near the
+  // water surface. It accumulates over the frame's ocean frusta; the first one
+  // (the farthest) starts it with a whole copy.
+  const oceanRefractionAltitudeActive = isOceanRefractionAltitudeActive(scene);
   let oceanDepthAccumulationStarted = false;
+  const pruneUnreadGlobeDepthCopy =
+    (
+      context as unknown as {
+        _options?: { pruneUnreadGlobeDepthCopy?: boolean };
+      }
+    )._options?.pruneUnreadGlobeDepthCopy === true;
 
   // Iterate far to near, matching `SceneRenderer.js`'s
   // `numFrustums - i - 1` ordering.
@@ -324,6 +334,7 @@ export function executeFrustumLoop(
     const oceanSeesNoSurface = hasDeferredOceanSurface && globeKeepsItsSea;
     const oceanReadsGlobePassDepth =
       hasDeferredOceanSurface &&
+      oceanRefractionAltitudeActive &&
       !globeKeepsItsSea &&
       config.clearGlobeDepth &&
       !debugDepthViz;
@@ -382,6 +393,19 @@ export function executeFrustumLoop(
         break;
       }
     }
+    // Only a context created with `pruneUnreadGlobeDepthCopy` scans the frame
+    // for a reader of the last globe frustum's depth copy.
+    const hasFinalFrustumConsumer = pruneUnreadGlobeDepthCopy
+      ? hasFinalFrustumGlobeDepthConsumer(
+          config,
+          frustumCommandsList,
+          index,
+          slice.hasTerrainClassification,
+          slice.needsUnderwaterComposite,
+          oceanReadsGlobePassDepth,
+          retainTarget,
+        ).hasFinalFrustumConsumer
+      : undefined;
     const needsGlobeDepthCopy = shouldCopyFrustumGlobeDepth(
       frustumCommands,
       i,
@@ -392,6 +416,13 @@ export function executeFrustumLoop(
         retainTarget,
         hasLaterGlobeFrustum,
         pruneWork: slice.pruneWork,
+        // Passed only for a context created with
+        // `pruneUnreadGlobeDepthCopy`; left undefined, `pruneWork` copies for
+        // the last globe frustum and counts the whole opaque list.
+        nonOceanOpaqueCount: pruneUnreadGlobeDepthCopy
+          ? opaqueCount - (oceanSurfaceCommands?.length ?? 0)
+          : undefined,
+        hasFinalFrustumConsumer,
       },
     );
     if (
@@ -644,7 +675,9 @@ export function executeFrustumLoop(
       !picking &&
       host._globeDepth &&
       config.useGlobeDepthFramebuffer &&
-      ((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||
+      ((hasDeferredOceanSurface &&
+        oceanRefractionAltitudeActive &&
+        oceanRefractionDepthView === null) ||
         (!listRepacksDepth &&
           scene._picking &&
           // Repack only when opaque or voxel rendering, or the post-globe clear,
@@ -659,7 +692,17 @@ export function executeFrustumLoop(
           host._sceneFramebuffer?.colorTarget?.getDepthTexture();
         context.endCurrentRenderPass?.();
         host._globeDepth.executeUpdateDepth(enc, depthSource);
-        host._resumeScenePass(context);
+        // Without `pruneWork` the scene pass always resumes after the
+        // repack. With it, the pass resumes only when a later draw of this
+        // slice needs it.
+        if (
+          slice.pruneWork !== true ||
+          hasDeferredOceanSurface ||
+          listRepacksDepth ||
+          slice.hasPostOceanCommands
+        ) {
+          host._resumeScenePass(context);
+        }
         // The packed target is rewritten in place: the view published after
         // the globe pass is the same stable object and now reads this depth.
       }
@@ -676,6 +719,7 @@ export function executeFrustumLoop(
       const encAccumulate: GPUCommandEncoder | undefined =
         context._currentCommandEncoder;
       if (
+        oceanRefractionAltitudeActive &&
         oceanRefractionDepthView === null &&
         host._globeDepth &&
         config.useGlobeDepthFramebuffer &&
@@ -693,11 +737,16 @@ export function executeFrustumLoop(
       }
 
       const prevHasTransmission = context._sceneHasTransmission;
+      const refrCtx = context as unknown as {
+        _oceanOnlyRefractionCapture?: boolean;
+      };
+      refrCtx._oceanOnlyRefractionCapture = !prevHasTransmission;
       context._sceneHasTransmission = true;
       try {
         host._captureRefractionScene(config);
       } finally {
         context._sceneHasTransmission = prevHasTransmission;
+        refrCtx._oceanOnlyRefractionCapture = false;
       }
 
       // The depth the ocean's refraction column ends on: the no-surface

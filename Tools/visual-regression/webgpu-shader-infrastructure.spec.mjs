@@ -130,6 +130,9 @@ test("infrastructure imports close without cloud renderers or generated shaders"
       // The preprocessor's `//>>include` registry: an import-free module of
       // hand-written WGSL helper chunks, neither a renderer nor generated.
       "WebGPUWgslIncludeChunks.ts",
+      // Its ocean companion: hand-written ocean-surface chunks the registry
+      // imports, import-free, neither a renderer nor generated.
+      "WebGPUWgslOceanChunks.ts",
       ...frozen.keys(),
     ].sort(),
   );

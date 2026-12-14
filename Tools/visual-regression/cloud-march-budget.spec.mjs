@@ -849,7 +849,9 @@ test("D2 above 5,859,375 canvas pixels the default cinematic row is budgeted; th
     }
   }
   // Tiers 1 and 2 march at half resolution on the cone and fit at 5K.
-  for (const preset of ["low", "medium"]) {
+  // Tiers 1, 2 and 4 (the "interactive" dial) march at half resolution on the
+  // cone; tier 4 is the added row.
+  for (const preset of ["low", "medium", "interactive"]) {
     const inputs = inputsFor(preset, {
       rawCloudQuality: undefined,
       viewportPixels: 5120 * 2880,

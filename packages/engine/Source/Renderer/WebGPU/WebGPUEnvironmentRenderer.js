@@ -8,6 +8,7 @@
  * @module WebGPUEnvironmentRenderer
  */
 import {
+  BoundingSphere,
   Cartesian3,
   createGuid,
   defined,
@@ -986,6 +987,28 @@ function updateWebGPUSun(sun, frameState) {
       pass: Pass.ENVIRONMENT,
       owner: sun,
     });
+  } else {
+    cache.command.pipeline = cache.pipeline;
+    cache.command.bindGroups[0] = cache.bindGroup;
+    cache.command.bindGroup = cache.bindGroup;
+  }
+
+  // The command carries the sun's bounding sphere only where the context was
+  // created with `pruneFrustumSliceWork`. With it, the scene's visibility test
+  // frustum-culls and Earth-occludes the sun, which also switches the sun
+  // bloom and halo stages off for a sun out of view. Without it the command
+  // has no bounding volume and the sun is visible whenever it is shown.
+  if (context._options?.pruneFrustumSliceWork === true) {
+    const srcSunBV =
+      frameState.mode === 1 /* SceneMode.COLUMBUS_VIEW */
+        ? sun._boundingVolume2D
+        : sun._boundingVolume;
+    if (defined(srcSunBV)) {
+      if (!defined(cache.command.boundingVolume)) {
+        cache.command.boundingVolume = new BoundingSphere();
+      }
+      BoundingSphere.clone(srcSunBV, cache.command.boundingVolume);
+    }
   }
 
   return cache.command;
@@ -1984,22 +2007,40 @@ function updateWebGPUMoon(moon, frameState, commandList) {
   // The draw command carries the bundle: the `Pass.ENVIRONMENT` executor calls
   // `executeBundles` when it sees `command.bundle` set. The command also
   // carries the pipeline, bind group and buffers, so an executor without
-  // bundle support falls back to a normal indexed draw.
-  cache.command = new WebGPUDrawCommand({
-    pipeline: cache.pipeline,
-    bindGroups: [cache.bindGroup],
-    vertexBuffers: [cache.geometry.vertexBuffer],
-    indexBuffer: cache.geometry.indexBuffer,
-    indexCount: cache.geometry.indexCount,
-    indexFormat: "uint16",
-    pass: Pass.ENVIRONMENT,
-    owner: moon,
-  });
+  // bundle support falls back to a normal indexed draw. One command is kept
+  // and refreshed each frame. It carries the lunar bounding volume, which
+  // lets the scene's visibility test frustum-cull and Earth-occlude the moon,
+  // only where the context was created with `pruneFrustumSliceWork`.
+  const moonBoundingVolume =
+    frameState.context._options?.pruneFrustumSliceWork === true
+      ? moon._physicalDepthBoundingVolume
+      : undefined;
+  if (!defined(cache.command)) {
+    cache.command = new WebGPUDrawCommand({
+      pipeline: cache.pipeline,
+      bindGroups: [cache.bindGroup],
+      vertexBuffers: [cache.geometry.vertexBuffer],
+      indexBuffer: cache.geometry.indexBuffer,
+      indexCount: cache.geometry.indexCount,
+      indexFormat: "uint16",
+      pass: Pass.ENVIRONMENT,
+      owner: moon,
+      boundingVolume: moonBoundingVolume,
+    });
+  } else {
+    cache.command.pipeline = cache.pipeline;
+    cache.command.bindGroups[0] = cache.bindGroup;
+    cache.command.bindGroup = cache.bindGroup;
+    cache.command.vertexBuffers[0] = cache.geometry.vertexBuffer;
+    cache.command.vertexBuffer = cache.geometry.vertexBuffer;
+    cache.command.indexBuffer = cache.geometry.indexBuffer;
+    cache.command.indexCount = cache.geometry.indexCount;
+    cache.command.owner = moon;
+    cache.command.boundingVolume = moonBoundingVolume;
+  }
   // Attach the bundle so a bundle-aware pass executor can replay it
   // instead of recording the draw calls again.
-  if (defined(cache.bundle)) {
-    cache.command.bundle = cache.bundle;
-  }
+  cache.command.bundle = defined(cache.bundle) ? cache.bundle : undefined;
 
   commandList.push(cache.command);
 }

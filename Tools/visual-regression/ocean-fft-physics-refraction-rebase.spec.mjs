@@ -857,9 +857,9 @@ async function assertShippedSpectrumCalibration({
       ["wind direction x", w.windX, 1],
       ["wind direction z", w.windZ, 0],
       ["gravity", w.gravity, Math.fround(9.81)],
-      ["cascadeLength0", w.cascadeLength0, 250],
-      ["cascadeLength1", w.cascadeLength1, 42],
-      ["cascadeLength2", w.cascadeLength2, 7],
+      ["cascadeLength0", w.cascadeLength0, 379],
+      ["cascadeLength1", w.cascadeLength1, 67],
+      ["cascadeLength2", w.cascadeLength2, 11],
       ["smallWave", w.smallWave, 1],
       ["dirDamp", w.dirDamp, Math.fround(0.15)],
       ["seabed depth", w._pad1, 0],
@@ -1290,7 +1290,7 @@ test("4. BEHAVIOURAL MUTANTS: M-A, M-B, M-C, M-D, MY-4, MY-13, the unwrapped pha
       assert.equal(error.code, "ERR_ASSERTION");
       assert.match(
         error.message,
-        /realised Hs .* over expected .* is 1\.4\d+, outside/s,
+        /realised Hs .* over expected .* is 1\.37\d+, outside/s,
       );
       return true;
     },

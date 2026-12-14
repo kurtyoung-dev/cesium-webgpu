@@ -1,10 +1,10 @@
 import * as Cesium from "cesium";
 
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
-  contextOptions: { renderer: "webgpu" },
+  contextOptions: { renderer: "webgpu", useReverseZ: true },
+  terrain: Cesium.Terrain.fromWorldTerrain({ requestWaterMask: true }),
   qualityPreset: "high",
-  timeline: false,
-  animation: false,
+  shouldAnimate: true,
 });
 
 const scene = viewer.scene;
@@ -14,54 +14,102 @@ window.viewer = viewer;
 viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
   "2026-06-21T20:00:00Z",
 );
-viewer.clock.shouldAnimate = false;
+viewer.clock.shouldAnimate = true;
+viewer.clock.multiplier = 1.0;
 
-globe.water.ocean.enabled = true;
+globe.enableLighting = true;
+if (scene.skyAtmosphere) {
+  globe.dynamicAtmosphereLighting = true;
+  globe.dynamicAtmosphereLightingFromSun = true;
+  scene.skyAtmosphere.useScatteringLut = true;
+  scene.skyAtmosphere.multipleScattering = true;
+  scene.skyAtmosphere.hillaireLut = true;
+  scene.skyAtmosphere.ozone = true;
+  scene.skyAtmosphere.improvedMiePhase = true;
+  scene.skyAtmosphere.altitudeAwareSkyView = true;
+  scene.skyAtmosphere.atmosphereLightIntensity = 22.0;
+  scene.skyAtmosphere.atmosphereRayleighCoefficient = new Cesium.Cartesian3(
+    5.802e-6,
+    13.558e-6,
+    33.1e-6,
+  );
+  scene.skyAtmosphere.atmosphereRayleighScaleHeight = 8000.0;
+  scene.skyAtmosphere.atmosphereMieCoefficient = new Cesium.Cartesian3(
+    5.5e-6,
+    5.5e-6,
+    5.5e-6,
+  );
+  scene.skyAtmosphere.atmosphereMieScaleHeight = 1200.0;
+  scene.skyAtmosphere.atmosphereMieAnisotropy = 0.8;
+}
+scene.aerialPerspective = true;
+scene.aerialPerspectiveFroxel = true;
+globe.depthTestAgainstTerrain = true;
+globe.showWaterEffect = true;
+// Use World Terrain's 30 m water mask for crisp coastlines instead of carving
+// 1:50M Natural Earth polygons across bays, while keeping inland lakes/rivers.
+globe.globalWaterMask = false;
+globe.lakeWaterMask = true;
+globe.riverWaterMask = true;
+globe.enableEnhancedOcean = true;
+globe.hydroClipmapQuality = "medium";
+// World Terrain's 30 m water mask reaches the ocean through the globe's own
+// ocean-only clipmap, which the globe builds only when asked.
+globe.autoHydroClipmap = true;
+globe.water.flowAdvectionEnabled = true;
+globe.water.ocean.choppiness = 1.66;
+globe.water.ocean.foamStrength = 1.3;
+globe.water.ocean.spectrumModel = "hasselmann";
+globe.water.ocean.deepColor = new Cesium.Color(0.008, 0.056, 0.128, 1.0);
+globe.water.ocean.cascadeLengths = [379, 67, 11];
 globe.water.ocean.windSpeed = 12.0;
-
-const syntheticHydroTile = {
-  sourceId: "overture-maps-water",
-  baseWidth: 8,
-  baseHeight: 8,
-  levels: [
-    {
-      level: 0,
-      width: 8,
-      height: 8,
-      hydroRgba: new Uint8Array(8 * 8 * 4).fill(255),
-      bathyRgba: new Uint8Array(8 * 8 * 4).fill(64),
-    },
-  ],
-  waterCoverage: 1.0,
-  meanDepthMeters: 85.0,
-  hasAuthoritativeHydrography: true,
-};
+globe.water.ocean.windDirection = Cesium.Math.toRadians(225);
+globe.water.ocean.enabled = true;
+globe.water.ocean.celestialReflection = true;
+globe.water.ocean.wholeEarthCdlod = true;
+globe.water.ocean.autoWholeEarthCdlod = true;
 
 const enableCoupling = document.getElementById("enableCoupling");
 const enableHydro = document.getElementById("enableHydro");
+const enableFlow = document.getElementById("enableFlow");
 const windSlider = document.getElementById("windSlider");
 const windVal = document.getElementById("windVal");
+const windDirSlider = document.getElementById("windDirSlider");
+const windDirVal = document.getElementById("windDirVal");
 const presetSelect = document.getElementById("presetSelect");
+const clipmapPresetSelect = document.getElementById("clipmapPresetSelect");
 const statusEl = document.getElementById("oceanStatus");
 
 function syncOcean() {
   const wind = Number(windSlider.value);
+  const windDirDeg = Number(windDirSlider.value);
   windVal.textContent = String(wind);
+  windDirVal.textContent = String(windDirDeg);
   globe.water.ocean.windSpeed = wind;
+  globe.water.ocean.windDirection = Cesium.Math.toRadians(windDirDeg);
+  globe.water.flowAdvectionEnabled = Boolean(enableFlow.checked);
+  globe.hydroClipmapQuality = clipmapPresetSelect.value;
   scene.qualityPreset = presetSelect.value;
+  globe.water.ocean.enabled = Boolean(enableHydro.checked);
   const prim = globe.water.ocean.primitive;
   if (prim) {
     prim.enableTierCoupling = enableCoupling.checked;
-    prim.hydrographyTile = enableHydro.checked ? syntheticHydroTile : null;
+    prim.hydrographyTile = null;
   }
   scene.requestRender();
 }
 
-function setAltitudeView(heightMeters, pitchDeg) {
+function setAltitudeView(
+  heightMeters,
+  pitchDeg,
+  lonDeg = -159.505,
+  latDeg = 22.252,
+  headingDeg = 195,
+) {
   viewer.camera.setView({
-    destination: Cesium.Cartesian3.fromDegrees(-159.52, 22.24, heightMeters),
+    destination: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, heightMeters),
     orientation: {
-      heading: Cesium.Math.toRadians(225),
+      heading: Cesium.Math.toRadians(headingDeg),
       pitch: Cesium.Math.toRadians(pitchDeg),
       roll: 0,
     },
@@ -69,7 +117,19 @@ function setAltitudeView(heightMeters, pitchDeg) {
   scene.requestRender();
 }
 
+let initialPrimSynced = false;
+let lastStatusUpdateMs = 0;
 scene.postRender.addEventListener(() => {
+  const primNow = globe.water.ocean.primitive;
+  if (primNow && !initialPrimSynced) {
+    initialPrimSynced = true;
+    syncOcean();
+  }
+  const now = performance.now();
+  if (now - lastStatusUpdateMs < 250) {
+    return;
+  }
+  lastStatusUpdateMs = now;
   const prim = globe.water.ocean.primitive;
   if (!prim) {
     statusEl.textContent = "Ocean primitive not attached";
@@ -81,13 +141,33 @@ scene.postRender.addEventListener(() => {
     typeof prim._envMapWeight === "number"
       ? prim._envMapWeight.toFixed(2)
       : "—";
-  statusEl.textContent = `Tier: ${prim._activeWaterTierName ?? "pending"} (#${prim._activeWaterTierId ?? "?"}) | Coupled: ${Boolean(prim.enableTierCoupling)} | HydroBypass: ${Boolean(prim._hydrographyBypassHeuristic)} | SSR/Env: ${ssrW}/${envW}`;
+  let flowText = "Flow: off (0 B)";
+  const flowCm = globe.hydroFlowClipmap;
+  if (flowCm && flowCm.enabled) {
+    const carto = viewer.camera.positionCartographic;
+    const kb = ((flowCm.gpuByteLength ?? 294976) / 1024).toFixed(1);
+    if (carto && typeof flowCm.sampleAt === "function") {
+      const s = flowCm.sampleAt(carto.longitude, carto.latitude);
+      const spd = Math.hypot(s.uMps, s.vMps);
+      flowText = `Flow: ${spd.toFixed(2)} m/s (${kb} KiB shared)`;
+    } else {
+      flowText = `Flow: active (${kb} KiB shared)`;
+    }
+  }
+  const clipmapTiles = globe._worldTerrainWaterMaskProvider?.tileCount ?? 0;
+  statusEl.textContent =
+    `Tier: ${prim._activeWaterTierName ?? "pending"} (#${prim._activeWaterTierId ?? "?"}) | ` +
+    `Coupled: ${Boolean(prim.enableTierCoupling)} | 30mMasks: ${clipmapTiles} | ` +
+    `SSR/Env: ${ssrW}/${envW} | ${flowText}`;
 });
 
 enableCoupling.addEventListener("change", syncOcean);
 enableHydro.addEventListener("change", syncOcean);
+enableFlow.addEventListener("change", syncOcean);
 windSlider.addEventListener("input", syncOcean);
+windDirSlider.addEventListener("input", syncOcean);
 presetSelect.addEventListener("change", syncOcean);
+clipmapPresetSelect.addEventListener("change", syncOcean);
 document
   .getElementById("altOrbitBtn")
   .addEventListener("click", () => setAltitudeView(250000, -55));
@@ -96,7 +176,17 @@ document
   .addEventListener("click", () => setAltitudeView(2200, -24));
 document
   .getElementById("altSeaBtn")
-  .addEventListener("click", () => setAltitudeView(18, -12));
+  .addEventListener("click", () => setAltitudeView(22, -7.5));
+document.getElementById("altGulfStreamBtn").addEventListener("click", () => {
+  enableFlow.checked = true;
+  windSlider.value = "15";
+  windDirSlider.value = "225";
+  viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+    "2026-06-21T16:30:00Z",
+  );
+  setAltitudeView(180, -16, -70.5, 35.6, 235);
+  syncOcean();
+});
 
-setAltitudeView(2200, -24);
+setAltitudeView(1200, -22);
 syncOcean();

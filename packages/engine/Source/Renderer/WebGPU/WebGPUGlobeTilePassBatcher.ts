@@ -590,6 +590,7 @@ export function selectGlobePassBasePipelines(
   disableCulling: boolean,
   debugWireframe: boolean,
   debugFragmentMode: DebugFragmentMode,
+  warmQuantizedStride16: boolean = false,
 ): SelectedGlobePassBasePipelines {
   const wireframePass = debugWireframe && !isSubsequentPass;
   const productionPipeline = !wireframePass
@@ -605,6 +606,28 @@ export function selectGlobePassBasePipelines(
         disableCulling,
       )
     : null;
+  if (
+    warmQuantizedStride16 &&
+    !wireframePass &&
+    !gpuResources.isQuantized &&
+    !isSubsequentPass &&
+    !globeTranslucent &&
+    gpuResources.hasWebMercatorT
+  ) {
+    // Async warm-ahead for level 13+ BITS12 quantized terrain tiles so panning
+    // down along coastlines never stalls mid-flight on DXC compilation.
+    selectPipelineHelper(
+      host,
+      true,
+      false,
+      true,
+      false,
+      16,
+      useClipDistances,
+      gpuResources.hasGeodeticSurfaceNormals,
+      disableCulling,
+    );
+  }
   const debugPipeline =
     debugFragmentMode !== DebugFragmentMode.NONE &&
     !isSubsequentPass &&

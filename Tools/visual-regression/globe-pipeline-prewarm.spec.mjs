@@ -111,6 +111,7 @@ const engineCore = resolve(engineSource, "Core");
 const GLOBE_RENDERER_FAMILY = [
   resolve(engineWebGPU, "WebGPUGlobeSurfaceRenderer.ts"),
   resolve(engineWebGPU, "WebGPUGlobeTilePassBatcher.ts"),
+  resolve(engineWebGPU, "WebGPUGlobeTileFramePrep.ts"),
 ];
 const TERRAIN_ENCODING_PATH = resolve(engineCore, "TerrainEncoding.js");
 const TERRAIN_FILL_MESH_PATH = resolve(engineScene, "TerrainFillMesh.js");

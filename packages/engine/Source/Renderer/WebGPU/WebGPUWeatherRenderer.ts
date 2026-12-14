@@ -33,6 +33,7 @@ import {
   weatherCameraPosition,
   type WeatherFrameState,
 } from "./WebGPUWeatherFrame.js";
+import { resolveStormCoupledWeatherConfig } from "./WebGPUOceanWeatherCoupling.js";
 import {
   getAvailableFrameCommandEncoder,
   type WebGPUFrameCommandEncoderContext,
@@ -59,6 +60,12 @@ function resolveWeatherTypeId(rawType: string | number | undefined): number {
 }
 
 const weatherTypeId = resolveWeatherTypeId;
+
+// The storm rain look (thin wind-slanted streaks, distant virga) is drawn only
+// when the weather config sets `stormLook: true`.
+function weatherStormLook(config: object): boolean {
+  return (config as { readonly stormLook?: unknown }).stormLook === true;
+}
 const PARTICLE_SIZE_BYTES = 32; // 8 floats per particle
 const WEATHER_PARAMS_FLOATS = 28; // matches WeatherParams struct
 const WEATHER_PARAMS_BYTES = WEATHER_PARAMS_FLOATS * 4;
@@ -300,9 +307,14 @@ export function updateWeatherParticles(
   if (!cache.initialized || cache.maxParticles !== maxParticles) {
     pending.lastTick = undefined;
   }
+  const effectiveWeatherConfig = resolveStormCoupledWeatherConfig(
+    context,
+    frameState,
+    weatherConfig,
+  );
   const data = cache.uniformData;
   cache.readyToDraw = false;
-  if (!packWeatherFrame(pending, frameState, weatherConfig, data)) {
+  if (!packWeatherFrame(pending, frameState, effectiveWeatherConfig, data)) {
     previous.relativeSeconds = pending.relativeSeconds;
     cache.readyToDraw = previous.lastTick !== undefined;
     return;
@@ -337,7 +349,10 @@ export function updateWeatherParticles(
   data[13] = spawnHalfHeight;
   data[14] = spawnRadius;
   data[15] = maxParticles;
-  data[16] = weatherTypeId(weatherConfig.type);
+  const typeId = weatherTypeId(weatherConfig.type);
+  // A fractional half on rain selects the storm rain look in the compute pass.
+  data[16] =
+    typeId + (typeId === 0 && weatherStormLook(weatherConfig) ? 0.5 : 0);
   data[17] = pending.intensity! * ceilingIntensityGate;
   data[18] = weatherConfig.particleLifetime ?? 5.0;
   data[19] = weatherConfig.particleSize ?? 1.0;
@@ -610,7 +625,7 @@ export function renderWeatherParticles(
   data[20] = up?.x ?? 0;
   data[21] = up?.y ?? 1;
   data[22] = up?.z ?? 0;
-  data[23] = 0;
+  data[23] = weatherStormLook(weatherConfig) ? 1 : 0;
 
   // depthNearFar (vec3) + maxLifetime (f32)
   data[24] = logNear;

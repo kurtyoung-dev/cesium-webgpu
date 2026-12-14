@@ -25,6 +25,7 @@
 import { Cartographic, WebMercatorProjection } from "@cesium/core";
 import { isUndergroundVisible } from "../../Scene/GlobeSurfaceTileProviderRendering.js";
 import { resolveGlobeSurfaceWeathering } from "../../Scene/GlobeSurfaceWeathering.js";
+import { sampleActiveStormLightningBounce } from "./WebGPUOceanWeatherCoupling.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import type { GPUBufferSlice } from "./WebGPUSharedTypes.js";
 
@@ -44,6 +45,32 @@ const projectedTileRect = { x: 0, y: 0, z: 0, w: 0 } as {
   w: number;
 };
 const rtc2D = { x: 0, y: 0, z: 0 } as { x: number; y: number; z: number };
+const DEFAULT_WGS84_INV_RADII = Object.freeze({
+  x: 1.0 / 6378137.0,
+  y: 1.0 / 6378137.0,
+  z: 1.0 / 6356752.314245179,
+});
+const scratchModifiedModelView = new Float64Array(16);
+const scratchRtcSource: { center?: { x: number; y: number; z: number } } = {
+  center: undefined,
+};
+const scratchEllipsoidResult: ResolvedGlobeEllipsoid = {
+  ellipsoid: undefined,
+  ellipsoidInverseRadii: DEFAULT_WGS84_INV_RADII,
+};
+const scratchPlanarState: PlanarModifiedViewState = {
+  modifiedView: scratchModifiedModelView,
+  useProjectedRect: false,
+  projectedRect: projectedTileRect,
+};
+const scratchSplitCenter3D = {
+  cxHigh: 0,
+  cyHigh: 0,
+  czHigh: 0,
+  cxLow: 0,
+  cyLow: 0,
+  czLow: 0,
+};
 
 export interface ResolvedGlobeEllipsoid {
   ellipsoid:
@@ -105,12 +132,10 @@ export function resolveGlobeEllipsoid(
         };
       }
     ).ellipsoid;
-  const ellipsoidInverseRadii = ellipsoid?.oneOverRadii ?? {
-    x: 1.0 / 6378137.0,
-    y: 1.0 / 6378137.0,
-    z: 1.0 / 6356752.314245179,
-  };
-  return { ellipsoid, ellipsoidInverseRadii };
+  scratchEllipsoidResult.ellipsoid = ellipsoid;
+  scratchEllipsoidResult.ellipsoidInverseRadii =
+    ellipsoid?.oneOverRadii ?? DEFAULT_WGS84_INV_RADII;
+  return scratchEllipsoidResult;
 }
 
 /**
@@ -180,17 +205,19 @@ export function preparePlanarAndModifiedView(
     }
   }
 
-  const rtcSource = usePlanarMv
-    ? { center: rtc2D }
+  scratchRtcSource.center = usePlanarMv
+    ? rtc2D
     : sceneMode === 0 /* MORPHING */
-      ? { center: undefined }
-      : { center: mesh.encoding?.center ?? mesh.center };
-  const modifiedView = computeModifiedModelView(uniformState, rtcSource);
-  return {
-    modifiedView,
-    useProjectedRect,
-    projectedRect: projectedTileRect,
-  };
+      ? undefined
+      : (mesh.encoding?.center ?? mesh.center);
+  scratchPlanarState.modifiedView = computeModifiedModelView(
+    uniformState,
+    scratchRtcSource,
+    scratchModifiedModelView,
+  );
+  scratchPlanarState.useProjectedRect = useProjectedRect;
+  scratchPlanarState.projectedRect = projectedTileRect;
+  return scratchPlanarState;
 }
 
 /**
@@ -270,14 +297,13 @@ export function splitCenter3DFloat64(center: {
     center.z >= 0.0
       ? Math.floor(center.z / splitShift) * splitShift
       : -Math.floor(-center.z / splitShift) * splitShift;
-  return {
-    cxHigh,
-    cyHigh,
-    czHigh,
-    cxLow: center.x - cxHigh,
-    cyLow: center.y - cyHigh,
-    czLow: center.z - czHigh,
-  };
+  scratchSplitCenter3D.cxHigh = cxHigh;
+  scratchSplitCenter3D.cyHigh = cyHigh;
+  scratchSplitCenter3D.czHigh = czHigh;
+  scratchSplitCenter3D.cxLow = center.x - cxHigh;
+  scratchSplitCenter3D.cyLow = center.y - cyHigh;
+  scratchSplitCenter3D.czLow = center.z - czHigh;
+  return scratchSplitCenter3D;
 }
 
 /**
@@ -603,6 +629,12 @@ export function packUndergroundTranslucencyAndHdr(
   )?.globeTranslucencyState;
   const translucencyFront = translucencyState?.frontFaceAlphaByDistance;
   const translucencyBack = translucencyState?.backFaceAlphaByDistance;
+  const lightningBounce = frameState?.context
+    ? sampleActiveStormLightningBounce(
+        frameState.context,
+        frameState.camera?.positionWC ?? uniformState.cameraPosition,
+      )
+    : 0.0;
   if (
     translucencyState?.translucent === true &&
     translucencyFront &&
@@ -628,11 +660,12 @@ export function packUndergroundTranslucencyAndHdr(
     data[offset++] = 1.0; // x = TRANSLUCENT gate
     data[offset++] = 0.0;
     data[offset++] = 0.0;
-    data[offset++] = 0.0;
+    data[offset++] = lightningBounce;
   } else {
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 11; i++) {
       data[offset++] = 0.0;
     }
+    data[offset++] = lightningBounce;
   }
 
   const useHdr =
@@ -753,16 +786,16 @@ export function writeUniformSlice(
 export function computeModifiedModelView(
   uniformState: CesiumUniformState,
   mesh: CesiumTerrainMesh | { center?: { x: number; y: number; z: number } },
+  out?: Float64Array,
 ): Float64Array {
   const view = uniformState.view;
   const center = mesh?.center;
-  if (!center) {
-    return new Float64Array(view);
-  }
-
-  const result = new Float64Array(16);
+  const result = out ?? new Float64Array(16);
   for (let i = 0; i < 16; i++) {
     result[i] = view[i];
+  }
+  if (!center) {
+    return result;
   }
 
   result[12] += view[0] * center.x + view[4] * center.y + view[8] * center.z;

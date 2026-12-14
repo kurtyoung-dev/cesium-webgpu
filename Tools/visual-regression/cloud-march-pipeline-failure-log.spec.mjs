@@ -26,8 +26,9 @@ async function load(overrides = []) {
     stubSources: {
       "./WebGPUShaderModuleCache.js":
         "export class WebGPUShaderModuleCache { getOrCreate() { return { module: true }; } }",
+      // ShaderDefineExt2 is read for the clipmap group-1 test; no bit is set here.
       "./WebGPUShaderDefines.js":
-        "export const ShaderSourceId = { PROCEDURAL_CLOUDS: 1 }; export const ShaderDefineHi = {};",
+        "export const ShaderSourceId = { PROCEDURAL_CLOUDS: 1 }; export const ShaderDefineHi = {}; export const ShaderDefineExt2 = {};",
     },
   });
 }

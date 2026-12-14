@@ -14,6 +14,17 @@ const rendererSource = readFileSync(rendererPath, "utf8").replace(
   "\n",
 );
 
+// The per-frame writers write through writeOceanBufferHazardSafe; it is
+// lifted from its shipped source and run with no frame encoder, where it
+// calls device.queue.writeBuffer with the same buffer and range.
+const dirtySource = readFileSync(
+  resolve(
+    process.cwd(),
+    "packages/engine/Source/Renderer/WebGPU/WebGPUOceanCdlodDirty.ts",
+  ),
+  "utf8",
+).replace(/\r\n/g, "\n");
+
 const WRITER_START = "  cache.simulationSeconds =";
 const WRITER_END = "  // ── Compute chain ──";
 const INVOCATION_COUNT = 5;
@@ -36,9 +47,31 @@ function liftWriterBody() {
   return rendererSource.slice(start, end).trimEnd();
 }
 
+function liftHazardSafeWriter() {
+  const start = uniqueOffset(
+    dirtySource,
+    "export function writeOceanBufferHazardSafe(",
+  );
+  let i = dirtySource.indexOf("): void {", start) + "): void ".length;
+  for (let depth = 0; i < dirtySource.length; i += 1) {
+    if (dirtySource[i] === "{") depth += 1;
+    else if (dirtySource[i] === "}") {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+  }
+  return dirtySource.slice(start + "export ".length, i + 1);
+}
+
 function compileWriter(body) {
   const liftedTypeScript = `
 const FALLBACK_FRAME_SECONDS = 1.0 / 60.0;
+
+function stageFrameBufferWrite(): void {
+  throw new Error("not reached: the writer runs with no frame encoder");
+}
+
+${liftHazardSafeWriter()}
 const CASCADE_COUNT = 3;
 const LOG2N = 8;
 
@@ -78,6 +111,7 @@ export function writePerFrame(
   gravity: number,
 ): void {
   const bake = false;
+  const frameEncoder = null;
   const wholeEarthCdlod = false;
   const cL0 = patchLength;
   const cL1 = 42.0;

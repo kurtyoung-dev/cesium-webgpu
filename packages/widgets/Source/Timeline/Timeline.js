@@ -99,9 +99,11 @@ const timelineMonthNames = [
  *
  * @param {Element} container The parent HTML container node for this widget.
  * @param {Clock} clock The clock to use.
+ * @param {object} [options] Object with the following properties:
+ * @param {boolean} [options.resizeOnObserver=false] If true, the width of the time bar is cached from a <code>ResizeObserver</code> and from {@link Timeline#resize}, and a clock tick reads the cached width instead of the element's layout width. Has no effect where <code>ResizeObserver</code> is unavailable.
  */
 class Timeline {
-  constructor(container, clock) {
+  constructor(container, clock, options) {
     //>>includeStart('debug', pragmas.debug);
     if (!defined(container)) {
       throw new DeveloperError("container is required.");
@@ -146,6 +148,9 @@ class Timeline {
     this._timelineDragLocation = undefined;
     this._lastHeight = undefined;
     this._lastWidth = undefined;
+    this._cachedTopDivWidth = 0;
+    this._resizeOnObserver = options?.resizeOnObserver === true;
+    this._resizeObserver = undefined;
 
     this._topDiv.innerHTML =
       '<div class="cesium-timeline-bar"></div><div class="cesium-timeline-trackContainer">' +
@@ -186,6 +191,15 @@ class Timeline {
       return false;
     };
 
+    if (this._resizeOnObserver && typeof ResizeObserver !== "undefined") {
+      this._resizeObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect?.width;
+        this._cachedTopDivWidth =
+          typeof w === "number" && w > 0 ? Math.round(w) : 0;
+      });
+      this._resizeObserver.observe(this._topDiv);
+    }
+
     clock.onTick.addEventListener(this.updateFromClock, this);
     this.updateFromClock();
   }
@@ -217,6 +231,10 @@ class Timeline {
    */
   destroy() {
     this._clock.onTick.removeEventListener(this.updateFromClock, this);
+    if (defined(this._resizeObserver)) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = undefined;
+    }
 
     const doc = this.container.ownerDocument;
     doc.removeEventListener("mouseup", this._onMouseUp, false);
@@ -708,7 +726,7 @@ class Timeline {
         this._startJulian,
       );
       const xPos = Math.round(
-        (seconds * this._topDiv.clientWidth) / this._timeBarSecondsSpan,
+        (seconds * this._getTopDivWidth()) / this._timeBarSecondsSpan,
       );
 
       if (this._lastXPos !== xPos) {
@@ -722,7 +740,7 @@ class Timeline {
       this._setTimeBarTime(
         this._timelineDragLocation,
         (this._timelineDragLocation * this._timeBarSecondsSpan) /
-          this._topDiv.clientWidth,
+          this._getTopDivWidth(),
       );
       this.zoomTo(
         JulianDate.addSeconds(
@@ -765,11 +783,40 @@ class Timeline {
   }
 
   /**
+   * The width of the time bar. Without a <code>ResizeObserver</code> this is
+   * the element's layout width, read on every call. With one, the cached width
+   * is used so that a clock tick does not force a layout, and the layout width
+   * is read only while nothing has been cached yet.
+   *
+   * @private
+   * @returns {number} The width in CSS pixels.
+   */
+  _getTopDivWidth() {
+    if (!defined(this._resizeObserver)) {
+      return this._topDiv.clientWidth;
+    }
+    let width = this._cachedTopDivWidth;
+    if (!(width > 0)) {
+      width = this._topDiv.clientWidth;
+      if (width > 0) {
+        this._cachedTopDivWidth = width;
+      }
+    }
+    return width;
+  }
+
+  /**
    * Resizes the widget to match the container size.
    */
   resize() {
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
+    if (defined(this._resizeObserver)) {
+      const topWidth = this._topDiv.clientWidth;
+      if (topWidth > 0) {
+        this._cachedTopDivWidth = topWidth;
+      }
+    }
 
     if (width === this._lastWidth && height === this._lastHeight) {
       return;

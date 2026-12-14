@@ -334,7 +334,11 @@ test("B2 slots 36 to 39 carry the resolved tail, each written once", () => {
     );
   }
   const tailAt = oceanTs.indexOf("od[36]");
-  const flushAt = oceanTs.indexOf("writeBuffer(draw.oceanUniformBuffer");
+  // The flush of this block (od): writeOceanSlice0UniformsCoalesced writes it
+  // to draw.oceanUniformBuffer.
+  const flushAt = oceanTs.search(
+    /writeOceanSlice0UniformsCoalesced\(\s*device,\s*draw,\s*null,\s*od,/,
+  );
   assert.ok(tailAt > 0 && flushAt > tailAt, "the tail must precede the flush");
 });
 

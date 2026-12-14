@@ -314,6 +314,7 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUGlobeTilePassBatcher",
       "WebGPUGlobeCaptureAndWireframeCommands",
       "WebGPUGlobeTileUniformSlotPool",
+      "WebGPUGlobeTileFramePrep",
     ],
   ],
   ["WebGPUModelMaterialAndLightPack", ["WebGPUModelLightUniformPack"]],
@@ -383,6 +384,7 @@ export const SPLIT_COMPANIONS = new Map([
   ["WebGPUWaterClipmapCompute", ["WebGPUAlignmentAndMathUtils"]],
   ["WebGPUGlobeSurfaceWaterUB", ["WebGPUAlignmentAndMathUtils"]],
   ["WebGPUNagaTranspiler", ["WebGPUAlignmentAndMathUtils"]],
+  ["EllipsoidalOceanQuadtree", ["EllipsoidalOceanQuadtreeSeams"]],
 ]);
 
 /**
@@ -595,7 +597,7 @@ export async function bundle({
             if (
               entryIsSplitHost &&
               base === entryStem &&
-              resolve(args.resolveDir, args.path).replace(/\.js$/, "") ===
+              resolve(args.resolveDir, args.path).replace(/\.(ts|js)$/, "") ===
                 resolve(resolveDir, sourcefile).replace(/\.(ts|js)$/, "")
             ) {
               return { path: ENTRY_ID, namespace: "entry" };

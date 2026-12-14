@@ -105,6 +105,45 @@ export function createRenderPipelinePreferAsync(
 }
 
 /**
+ * Compiles a compute pipeline asynchronously via `device.createComputePipelineAsync`
+ * when supported by the device, invoking `onResolved` once ready and falling back
+ * synchronously on minimal mock devices.
+ */
+export function createComputePipelinePreferAsync(
+  device: GPUDevice,
+  descriptor: GPUComputePipelineDescriptor,
+  onResolved: (pipeline: GPUComputePipeline) => void,
+): GPUComputePipeline | null {
+  if (typeof device.createComputePipelineAsync === "function") {
+    const pending = device.createComputePipelineAsync(descriptor);
+    if (
+      pending &&
+      typeof (pending as Promise<GPUComputePipeline>).then === "function"
+    ) {
+      pending
+        .then((pipeline) => {
+          onResolved(pipeline);
+        })
+        .catch((err) => {
+          console.error(
+            `[CesiumJS:WebGPU] Async compute pipeline '${descriptor.label ?? "unnamed"}' failed:`,
+            err,
+          );
+        });
+      return null;
+    }
+    const syncFromProxy = pending as unknown as GPUComputePipeline;
+    if (syncFromProxy) {
+      onResolved(syncFromProxy);
+    }
+    return syncFromProxy ?? null;
+  }
+  const syncPipeline = device.createComputePipeline(descriptor);
+  onResolved(syncPipeline);
+  return syncPipeline;
+}
+
+/**
  * Asynchronous counterpart to {@link createFullscreenPipeline}. Compiles off-thread
  * via {@link createRenderPipelinePreferAsync} when available, falling back
  * synchronously on mock test devices.

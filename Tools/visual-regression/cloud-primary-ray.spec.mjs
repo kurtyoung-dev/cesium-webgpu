@@ -172,6 +172,38 @@ async function readShaderCopies() {
   ];
 }
 
+// Keeps one alternative of every `//>>ifdef CLOUD_CHECKERBOARD_MARCH` block
+// (the opt-in quarter-res checkerboard march) and leaves every other
+// directive in place.
+function selectCheckerboard(source, on) {
+  const out = [];
+  const stack = [];
+  for (const line of source.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("//>>ifdef") || trimmed.startsWith("//>>ifndef")) {
+      const ours = trimmed === "//>>ifdef CLOUD_CHECKERBOARD_MARCH";
+      stack.push({ ours, keep: ours ? on : true });
+      if (ours) {
+        continue;
+      }
+    } else if (trimmed === "//>>else" && stack.at(-1)?.ours) {
+      stack.at(-1).keep = !on;
+      continue;
+    } else if (trimmed === "//>>endif") {
+      if (stack.pop()?.ours) {
+        continue;
+      }
+    }
+    if (stack.every((frame) => !frame.ours || frame.keep)) {
+      out.push(line);
+    }
+  }
+  if (stack.length !== 0) {
+    throw structural("unbalanced //>>ifdef in the composed march");
+  }
+  return out.join("\n");
+}
+
 function uniqueMatch(source, pattern, label) {
   const matches = [...source.matchAll(pattern)];
   if (matches.length !== 1) {
@@ -516,7 +548,12 @@ test("visible and mask consumers keep color, depth, and ray on one UV", async ()
     `+=${canonical("offset / max(cloud.resolution, vec2<f32>(1.0))")}`,
   ];
   const unjittered = `=${canonical("input.uv")}`;
-  const contract = (source) => {
+  // The opt-in checkerboard march aims each quarter-res fragment at the centre
+  // of its assigned half-res pixel instead of the Bayer offset.
+  const checkerboardJitter = `=${canonical(
+    "clamp((cbHalfPixel + vec2<f32>(0.5)) / max(cloud.resolution, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0),)",
+  )}`;
+  const contract = (source, forms = jitterForms) => {
     const facts = uvConsumers(source);
     const [first, jitter, ...extra] = facts.visibleAssignments;
     const maskAlias =
@@ -526,8 +563,7 @@ test("visible and mask consumers keep color, depth, and ray on one UV", async ()
       maskAlias && read === canonical("uv") ? canonical("input.uv") : read;
     return {
       visibleBindsInputUv: first === unjittered,
-      visibleJitterOnce:
-        extra.length === 0 && jitterForms.includes(jitter ?? ""),
+      visibleJitterOnce: extra.length === 0 && forms.includes(jitter ?? ""),
       visibleColor: facts.visibleColor,
       visibleDepth: facts.visibleDepth,
       visibleRay: facts.visibleRay,
@@ -575,8 +611,20 @@ test("visible and mask consumers keep color, depth, and ray on one UV", async ()
       "optional",
     ],
   ];
-  for (const { name, source } of copies) {
-    assert.deepEqual(contract(source), expected, name);
+  const variants = copies.flatMap(({ name, source }) => [
+    {
+      name: `${name}, checkerboard off`,
+      source: selectCheckerboard(source, false),
+      forms: jitterForms,
+    },
+    {
+      name: `${name}, checkerboard on`,
+      source: selectCheckerboard(source, true),
+      forms: [checkerboardJitter],
+    },
+  ]);
+  for (const { name, source, forms } of variants) {
+    assert.deepEqual(contract(source, forms), expected, name);
     for (const [label, pattern, replacement, optional] of mutants) {
       if (!pattern.test(source)) {
         assert.equal(
@@ -589,7 +637,7 @@ test("visible and mask consumers keep color, depth, and ray on one UV", async ()
       const mutated = source.replace(pattern, replacement);
       let survived = false;
       try {
-        survived = isDeepStrictEqual(contract(mutated), expected);
+        survived = isDeepStrictEqual(contract(mutated, forms), expected);
       } catch (error) {
         if (error?.code !== "STRUCTURAL") {
           throw error;

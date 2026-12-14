@@ -1892,6 +1892,19 @@ export const ShaderDefineExt2 = Object.freeze({
    * off: the block then composites `diffuse` and `alpha` alone.
    */
   GLOBE_MATERIAL_LIGHTING: ext2DefineBit(10),
+  /**
+   * Enables the `@group(1)` 3-ring toroidal 3D cloud clipmap (Ring 0 80 km +
+   * Ring 1 400 km, `128×128×32` rgba8unorm + `32×32×8` r8unorm occupancy mips),
+   * dedicated `8.5–13.5 km` Cirrus ice deck, and RTE ENU storm-stamp storage
+   * buffer in `CloudFieldAndStamps.wgsl`, `CloudCirrusDeck.wgsl`, and
+   * `ProceduralClouds.wgsl`. Leaves `@group(0)` byte-identical when clear.
+   */
+  CLOUD_TOROIDAL_CLIPMAP: ext2DefineBit(11),
+  /**
+   * Enables 2x2 Bayer quarter-res checkerboard raymarch + depth-aware temporal
+   * resolve on interactive temporal cloud tiers (4x fewer primary rays/frame).
+   */
+  CLOUD_CHECKERBOARD_MARCH: ext2DefineBit(12),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt2)) {

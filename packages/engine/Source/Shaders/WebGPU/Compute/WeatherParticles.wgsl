@@ -15,7 +15,8 @@ struct WeatherParams {
   wind: vec4<f32>,          // World direction and speed in m/s.
   gravity: vec4<f32>,       // Geodetic down and acceleration in m/s².
   spawnVolume: vec4<f32>,   // Half extents (east, up, north) and slot count.
-  typeParams: vec4<f32>,    // Type, emission intensity, lifetime and size.
+  typeParams: vec4<f32>,    // Type, emission intensity, lifetime and size. A
+                            // fractional half on the type selects the storm rain look.
   groundParams: vec4<f32>,  // Ground height relative to eye, turbulence, range, tick.
   eastAndSteps: vec4<f32>,  // East and tick count. A negative count reseeds.
 };
@@ -40,16 +41,34 @@ fn emissionSeed(slot: u32, tick: u32) -> u32 {
   return pcgHash(slot) ^ pcgHash(tick + 0x9e3779b9u);
 }
 
-fn outsideVolume(position: vec3<f32>, up: vec3<f32>) -> bool {
-  let range = params.groundParams.z;
+fn outsideVolume(position: vec3<f32>, up: vec3<f32>, isVirga: bool) -> bool {
+  let range = select(params.groundParams.z, max(params.groundParams.z, 1450.0), isVirga);
   return dot(position, up) < params.groundParams.x || dot(position, position) > range * range;
 }
 
-fn spawnParticle(seed: u32, up: vec3<f32>, east: vec3<f32>, north: vec3<f32>) -> Particle {
+fn spawnParticle(slot: u32, seed: u32, up: vec3<f32>, east: vec3<f32>, north: vec3<f32>) -> Particle {
   var p: Particle;
   let extents = params.spawnVolume.xyz;
   let floor = max(-extents.y, params.groundParams.x);
   if (floor >= extents.y) { return p; }
+
+  let weatherKind = u32(params.typeParams.x);
+  let stormLook = fract(params.typeParams.x) > 0.25;
+  let isVirga = stormLook && weatherKind == 0u && slot < 2048u;
+  if (isVirga) {
+    // Distant translucent rain-virga curtain ribbons in a 180..1,250 m outer annulus.
+    let ang = randomFloat(seed + 1u) * 6.2831853;
+    let dist = mix(180.0, 1250.0, sqrt(randomFloat(seed + 3u)));
+    let virgaUp = mix(max(floor, -90.0), max(extents.y, 320.0), randomFloat(seed + 2u));
+    p.position = east * (cos(ang) * dist) + north * (sin(ang) * dist) + up * virgaUp;
+    let speed = randomFloat(seed + 4u);
+    let windSlant = params.wind.xyz * clamp(params.wind.w * 0.48, 2.6, 8.0);
+    p.velocity = windSlant - up * (10.0 + 6.0 * speed);
+    // Negative size tags outer virga ribbons so WeatherParticleRender widens them & bypasses near rainFarFade.
+    p.size = -max(params.typeParams.w, 0.5) * (0.9 + 1.3 * speed);
+    p.lifetime = params.typeParams.z * (1.2 + 0.8 * speed);
+    return p;
+  }
 
   // Distribute births through the visible column. Falling only from its top
   // can exhaust short particle lifetimes before they reach the viewer.
@@ -60,9 +79,15 @@ fn spawnParticle(seed: u32, up: vec3<f32>, east: vec3<f32>, north: vec3<f32>) ->
   let speed = randomFloat(seed + 4u);
   let lateral = east * (speed - 0.5) + north * (randomFloat(seed + 5u) - 0.5);
   let size = params.typeParams.w;
-  switch (u32(params.typeParams.x)) {
+  switch (weatherKind) {
     case 0u: {  // Rain
-      p.velocity = lateral * 2.0 - up * (8.0 + 12.0 * speed);
+      if (stormLook) {
+        // Storm rain with a 12-25 deg wind-driven slant.
+        let windSlant = params.wind.xyz * clamp(params.wind.w * 0.45, 2.4, 7.5);
+        p.velocity = windSlant + lateral * 1.8 - up * (10.0 + 12.0 * speed);
+      } else {
+        p.velocity = lateral * 2.0 - up * (8.0 + 12.0 * speed);
+      }
       p.size = size * (0.8 + 0.4 * speed);
     }
     case 1u: {  // Snow
@@ -102,7 +127,7 @@ fn advanceParticle(particle: Particle, tick: u32, up: vec3<f32>, east: vec3<f32>
   }
   p.position += p.velocity * dt;
   p.lifetime -= dt;
-  if (outsideVolume(p.position, up)) { p.lifetime = 0.0; }
+  if (outsideVolume(p.position, up, p.size < 0.0)) { p.lifetime = 0.0; }
   return p;
 }
 
@@ -122,7 +147,7 @@ fn updateParticles(@builtin(global_invocation_id) gid: vec3<u32>) {
     // target tick. Spread ages so the whole column does not fade in together.
     let seed = emissionSeed(slot, lastTick);
     if (randomFloat(seed) < intensity) {
-      p = spawnParticle(seed, up, east, north);
+      p = spawnParticle(slot, seed, up, east, north);
       p.lifetime *= randomFloat(seed + 7u);
     }
   } else {
@@ -130,7 +155,7 @@ fn updateParticles(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (p.lifetime > 0.0) {
       // Translate once per camera move, including when the clock is paused.
       p.position -= params.cameraDelta;
-      if (outsideVolume(p.position, up)) { p.lifetime = 0.0; }
+      if (outsideVolume(p.position, up, p.size < 0.0)) { p.lifetime = 0.0; }
     }
     let count = u32(min(params.eastAndSteps.w, 30.0));
     let probability = intensity * params.deltaTime * 10.0;
@@ -139,7 +164,7 @@ fn updateParticles(@builtin(global_invocation_id) gid: vec3<u32>) {
       if (p.lifetime > 0.0) { p = advanceParticle(p, tick, up, east, north); }
       if (p.lifetime <= 0.0) {
         let seed = emissionSeed(slot, tick);
-        if (randomFloat(seed) < probability) { p = spawnParticle(seed, up, east, north); }
+        if (randomFloat(seed) < probability) { p = spawnParticle(slot, seed, up, east, north); }
       }
     }
   }

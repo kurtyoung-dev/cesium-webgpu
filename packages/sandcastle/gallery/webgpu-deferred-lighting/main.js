@@ -3,12 +3,13 @@ import * as Cesium from "cesium";
 // Force WebGPU — deferred lighting is a WebGPU-only path.
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
+  shouldAnimate: true,
 });
 
 const scene = viewer.scene;
 
 const viewModel = {
-  deferredEnabled: false,
+  deferredEnabled: true,
   ssaoEnabled: true,
   showGBufferNormals: false,
 };

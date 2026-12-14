@@ -521,8 +521,14 @@ test("7. shipped WGSL benthic micro-relief distance fade and Kelvin 19.47 deg st
       return textured.y - flat.y;
     };
     const close30m = sampleDelta(30.0);
+    const mid120m = sampleDelta(120.0);
     const far180m = sampleDelta(180.0);
     assert.ok(close30m > 0.05, "30 m benthic micro-relief must be active");
+    // 1 - smoothstep(45, 150, 120) = 0.198 of the close-range relief.
+    assert.ok(
+      mid120m > 0.0 && mid120m < close30m * 0.5,
+      `120 m benthic micro-relief must be fading: ${mid120m} against ${close30m} at 30 m`,
+    );
     assert.equal(far180m, 0.0, "180 m benthic micro-relief must fade to 0");
   };
 

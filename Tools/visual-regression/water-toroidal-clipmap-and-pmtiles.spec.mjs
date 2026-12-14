@@ -748,7 +748,11 @@ test("6. BEHAVIOURAL MUTANTS: CreditDisplay pre-fetch leak, broken toroidal long
   const mutZeroOffsetMod = await bundle({
     path: clipmapPath,
     source: clipmapSrc,
-    real: ["rasterizeWaterMaskTileKernel.ts", "ToroidalHydroHelpers.ts"],
+    real: [
+      "rasterizeWaterMaskTileKernel.ts",
+      "ToroidalHydroHelpers.ts",
+      "ToroidalHydroClipmapGeometry.ts",
+    ],
     mutate: (t) =>
       t
         .replace("out[b + 4] = r.toroidalOffsetU;", "out[b + 4] = 0.0;")

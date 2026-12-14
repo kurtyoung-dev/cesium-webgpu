@@ -3,6 +3,7 @@ import CloudType from "./CloudType.js";
 import { createCloudVolumetricCacheDescriptors } from "./CloudVolumetricCacheControls.js";
 import { installCloudSpatialProxyControls } from "./CloudSpatialProxyControls.js";
 import { installCloudRegionalControls } from "./CloudRegionalControls.js";
+import { installCloudVolumetricGroups } from "./CloudVolumetricsGroups.js";
 
 /**
  * A backend-neutral, plain data holder for the configuration of a WebGPU
@@ -217,6 +218,8 @@ class CloudVolumetrics {
     /**
      * Volumetric cloud quality preset. One of <code>"auto"</code>,
      * <code>"low"</code>, <code>"medium"</code> or <code>"high"</code>.
+     * <code>"interactive"</code> selects a half-resolution temporal tier that
+     * marches 64 steps; it is never chosen unless set.
      *
      * <code>"ultra"</code> is accepted but reserved — no resolver honours it yet,
      * so today it falls through to the automatic altitude bands. Implementing
@@ -1029,6 +1032,28 @@ class CloudVolumetrics {
       options.experimental?.cloudIndependentWeatherLayers ?? false;
     experimental.cloudSingleDeckSpecialization =
       options.experimental?.cloudSingleDeckSpecialization ?? false;
+    // When true, a collection-owned weather map evolves its synoptic fronts on
+    // the GPU instead of through the weather worker. Defaults to false.
+    experimental.cloudSynopticEvolution =
+      options.experimental?.cloudSynopticEvolution ?? false;
+    experimental.cloudSynopticTimeScale =
+      options.experimental?.cloudSynopticTimeScale ?? 1.0;
+    // When true, the WebGPU march reads a camera-centred toroidal clipmap of
+    // cloud density (with storm stamps, cirrus and orographic lift) and
+    // compiles with CLOUD_TOROIDAL_CLIPMAP; its textures exist only while set.
+    // Defaults to false.
+    experimental.cloudToroidalClipmap =
+      options.experimental?.cloudToroidalClipmap ?? false;
+    // When true, a half-resolution temporal march renders one pixel of each
+    // 2 x 2 block per frame and the temporal resolve fills the rest
+    // (CLOUD_CHECKERBOARD_MARCH). Defaults to false.
+    experimental.cloudCheckerboardMarch =
+      options.experimental?.cloudCheckerboardMarch ?? false;
+    // When true (and cloudCastShadows is on), the WebGPU cloud shadow map is
+    // reused while its inputs are unchanged, uses a planet-wide frame above
+    // 250 km, and redraws only stale shadow cascades. Defaults to false.
+    experimental.cloudShadowScheduling =
+      options.experimental?.cloudShadowScheduling ?? false;
     installCloudSpatialProxyControls(experimental, options.experimental);
     installCloudRegionalControls(experimental, options.experimental ?? options);
     /**
@@ -1045,6 +1070,7 @@ class CloudVolumetrics {
       enumerable: false,
       writable: false,
     });
+    installCloudVolumetricGroups(this, options);
   }
 }
 

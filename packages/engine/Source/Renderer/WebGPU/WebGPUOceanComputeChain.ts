@@ -52,7 +52,7 @@ export const N = 256; // cascade resolution (fits WebGPU default 256 workgroup l
 export const LOG2N = 8;
 export const CASCADE_COUNT = 3;
 export const DEFAULT_CASCADE_LENGTHS: readonly [number, number, number] = [
-  250.0, 42.0, 7.0,
+  379.0, 67.0, 11.0,
 ];
 const WG = 8; // workgroup size per axis
 const MIP_DIMS = { n: N, log2n: LOG2N, cascades: CASCADE_COUNT, wg: WG };
@@ -125,6 +125,9 @@ export interface OceanDrawState {
   _lastUnderwaterGodRaysView?: GPUTextureView | null;
   _lastCoastalSweView?: GPUTextureView | null;
   _lastWakeFieldView?: GPUTextureView | null;
+  _lastHydroFlowBuffer?: GPUBuffer | null;
+  _lastToroidalClipmapView?: GPUTextureView | null;
+  _lastSkyCloudProbeView?: GPUTextureView | null;
   sliceSlots?: Map<number, OceanSliceSlot>;
   cdlodBindGroup?: GPUBindGroup | null;
   cdlodBindGroups?: (GPUBindGroup | null)[];
@@ -135,6 +138,9 @@ export interface OceanDrawState {
   _lastCdlodUnderwaterGodRaysView?: GPUTextureView | null;
   _lastCdlodCoastalSweView?: GPUTextureView | null;
   _lastCdlodWakeFieldView?: GPUTextureView | null;
+  _lastCdlodHydroFlowBuffer?: GPUBuffer | null;
+  _lastCdlodToroidalClipmapView?: GPUTextureView | null;
+  _lastCdlodSkyCloudProbeView?: GPUTextureView | null;
 }
 
 export interface OceanCache
@@ -150,9 +156,14 @@ export interface OceanCache
    */
   simulationSeconds: number;
   hasValidBake?: boolean;
+  _lastH0BakeWallMs?: number;
   lastDispatchedTime: number;
   lastDispatchedKernel?: OceanIfftKernel;
   activeFoamIndex: 0 | 1;
+  hydroFlowBuffer?: GPUBuffer | null;
+  hydroFlowPlaceholder?: GPUBuffer | null;
+  _hydroFlowAnchorU?: number;
+  _hydroFlowAnchorV?: number;
   // Simulation textures
   noiseTexture: GPUTexture | null;
   h0Texture: GPUTexture | null;
@@ -225,6 +236,7 @@ export interface OceanCache
     p: { _multiRateCascades?: boolean },
     activeKernel: string,
     bake: boolean,
+    cameraHeightM?: number,
   ) => { firstLayer: number; activeLayers: number };
   lastLayerFoamTime?: [number, number, number];
   _multiRateMotionReset?: boolean;
@@ -887,42 +899,20 @@ export function recordOceanComputeChain(
       1,
     );
   } else {
-    // IFFT field1: horizontal then vertical (result lands back in field1[0]=A).
-    for (let s = 0; s < LOG2N; s++) {
-      dispatchStage(
-        cache.ifftHPipeline!,
-        cache.ifftBindGroups1[s]!,
-        DISPATCH,
-        DISPATCH,
-        CASCADE_COUNT,
-      );
-    }
-    for (let s = 0; s < LOG2N; s++) {
-      dispatchStage(
-        cache.ifftVPipeline!,
-        cache.ifftBindGroups1[s]!,
-        DISPATCH,
-        DISPATCH,
-        CASCADE_COUNT,
-      );
-    }
-    for (let s = 0; s < LOG2N; s++) {
-      dispatchStage(
-        cache.ifftHPipeline!,
-        cache.ifftBindGroups2[s]!,
-        DISPATCH,
-        DISPATCH,
-        CASCADE_COUNT,
-      );
-    }
-    for (let s = 0; s < LOG2N; s++) {
-      dispatchStage(
-        cache.ifftVPipeline!,
-        cache.ifftBindGroups2[s]!,
-        DISPATCH,
-        DISPATCH,
-        CASCADE_COUNT,
-      );
+    // IFFT field1 & field2: horizontal then vertical (result lands back in [0]=A).
+    const pingPongStages: readonly [
+      GPUComputePipeline,
+      (GPUBindGroup | null)[],
+    ][] = [
+      [cache.ifftHPipeline!, cache.ifftBindGroups1],
+      [cache.ifftVPipeline!, cache.ifftBindGroups1],
+      [cache.ifftHPipeline!, cache.ifftBindGroups2],
+      [cache.ifftVPipeline!, cache.ifftBindGroups2],
+    ];
+    for (const [pipe, bgs] of pingPongStages) {
+      for (let s = 0; s < LOG2N; s++) {
+        dispatchStage(pipe, bgs[s]!, DISPATCH, DISPATCH, CASCADE_COUNT);
+      }
     }
   }
   dispatchStage(

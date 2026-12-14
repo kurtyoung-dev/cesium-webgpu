@@ -265,7 +265,7 @@ function assertFoamMultiRateDecayInvariance(foamRawWgsl) {
     }
   }
   const dt = 0.05;
-  const tau = 1.25;
+  const [tau, layerTauScale] = [1.25, [1.65, 0.92, 0.92]];
   const steps = [
     [2, 1, dt, dt, dt],
     [1, 2, 2 * dt, 2 * dt, dt],
@@ -296,7 +296,7 @@ function assertFoamMultiRateDecayInvariance(foamRawWgsl) {
     active = next;
   }
   for (let l = 0; l < layers; l++) {
-    const expected = seeds[l] * Math.exp((-4 * dt) / tau);
+    const expected = seeds[l] * Math.exp((-4 * dt) / (tau * layerTauScale[l]));
     assert.ok(Math.abs(ping[active].data[l * dim * dim * 4] - expected) < 1e-4);
   }
 }
@@ -458,7 +458,6 @@ test("1. ShaderSourceId 71..73 registry, 0 new ShaderDefineExt bits, Naga valida
     storageTextures: 0,
     ldsBytes: 0,
   });
-
   const lines = (rel) => readLf(rel).split("\n").length - 1;
   assert.ok(lines(SHADER_PATHS.clipmap) < 250);
   assert.ok(lines(SHADER_PATHS.cdlod) < 250);
@@ -475,6 +474,7 @@ test("1. ShaderSourceId 71..73 registry, 0 new ShaderDefineExt bits, Naga valida
     "packages/engine/Source/Renderer/WebGPU/WebGPUOceanCdlod.ts",
     "packages/engine/Source/Scene/ToroidalHydroClipmap.ts",
     "packages/engine/Source/Scene/EllipsoidalOceanQuadtree.ts",
+    "packages/engine/Source/Scene/EllipsoidalOceanQuadtreeSeams.ts",
     "Tools/visual-regression/ocean-compute-fastpaths.spec.mjs",
   ]) {
     assert.ok(lines(capped) < 950, `${capped} >= 950 lines`);

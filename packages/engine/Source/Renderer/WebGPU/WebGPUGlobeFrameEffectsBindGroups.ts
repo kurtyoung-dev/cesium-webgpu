@@ -96,6 +96,7 @@ export interface GlobeFrameEffectsAndLifecycleHost
   _logicalCounters: WebGPUGlobeLogicalCounters | null;
   _enhancedOceanEnabled: boolean;
   _allowGlobeDiscard: boolean;
+  _allowNonOceanGlobeDiscard?: boolean;
   _toroidalClipmapEnabled: boolean;
   _surfaceWeatheringEnabled: boolean;
   _terrainPbrSynthesisEnabled: boolean;
@@ -160,9 +161,38 @@ export function syncGlobeToroidalAndWeatheringState(
   if (toroidalActive && clipmap) {
     uploadToroidalClipmapStrips(host, clipmap);
   }
-  host._applyToroidalClipmapState(
-    toroidalActive && Boolean(clipmap?.anyRingReady),
-  );
+  const toroidalReady = toroidalActive && Boolean(clipmap?.anyRingReady);
+  // Keep `GlobeTerrain.wgsl` on its native 30 m per-tile waterMaskTexture when
+  // the toroidal clipmap is ocean-only (backing `OceanSurface.wgsl` @binding(18)).
+  host._applyToroidalClipmapState(toroidalReady && clipmap?.oceanOnly !== true);
+  const pubCtx = (frameState?.context ?? host._webgpuContext) as
+    | {
+        _globeToroidalClipmapView?: GPUTextureView | null;
+        _globeToroidalClipmapUniformData?: Float32Array | null;
+        _globeToroidalClipmapActive?: boolean;
+      }
+    | null
+    | undefined;
+  if (pubCtx) {
+    if (toroidalReady && clipmap && host._toroidalClipmapView) {
+      let data = pubCtx._globeToroidalClipmapUniformData;
+      if (!data || data.length < 48) {
+        data = new Float32Array(48);
+        pubCtx._globeToroidalClipmapUniformData = data;
+      }
+      clipmap.packUniformFloats(data, 0);
+      data[40] = 0.0;
+      data[41] = 0.0;
+      data[42] = 0.0;
+      data[43] = 0.0;
+      data[44] = tileProvider?.showWaterEffect === true ? 1.0 : 0.5;
+      pubCtx._globeToroidalClipmapView = host._toroidalClipmapView;
+      pubCtx._globeToroidalClipmapActive = true;
+    } else {
+      pubCtx._globeToroidalClipmapView = null;
+      pubCtx._globeToroidalClipmapActive = false;
+    }
+  }
   const weatheringState = resolveGlobeSurfaceWeathering(
     tileProvider as Parameters<typeof resolveGlobeSurfaceWeathering>[0],
     frameState as Parameters<typeof resolveGlobeSurfaceWeathering>[1],
@@ -218,18 +248,17 @@ export function syncGlobeAllowDiscardState(
   const hasCartographicLimit = Boolean(
     limitRect && !Rectangle.equals(limitRect, Rectangle.MAX_VALUE),
   );
-  const hasOceanSeaLidDiscard =
-    isScene3DGuard &&
-    host._enhancedOceanEnabled &&
-    Boolean(
-      (frameState as { oceanFftActive?: boolean } | null | undefined)
-        ?.oceanFftActive,
-    );
-  const nextAllowGlobeDiscard =
-    hasDiscardClippingPlanes ||
-    hasClippingPolygons ||
-    hasCartographicLimit ||
-    hasOceanSeaLidDiscard;
+  const hasNonOceanDiscard =
+    hasDiscardClippingPlanes || hasClippingPolygons || hasCartographicLimit;
+  // Specialize enhanced-ocean 3D pipelines with discard enabled as soon as
+  // enhanced ocean turns on rather than waiting for transient `oceanFftActive`
+  // flips: `GlobeTerrain.wgsl` already gates the sea-lid discard on
+  // `camera.waterCameraControl.z > 0.0`, while keeping `OVR_GLOBE_ALLOW_DISCARD`
+  // stable avoids a 10+ s duplicate recompile storm when `OceanSurfacePrimitive`
+  // activates or sleeps. Default non-ocean globes retain `0` (full Early-Z).
+  const hasOceanSeaLidDiscard = isScene3DGuard && host._enhancedOceanEnabled;
+  const nextAllowGlobeDiscard = hasNonOceanDiscard || hasOceanSeaLidDiscard;
+  host._allowNonOceanGlobeDiscard = hasNonOceanDiscard;
   const vectorClipHost = host as unknown as {
     _globeVectorClipEnabled?: boolean;
   };
@@ -244,6 +273,7 @@ export function syncGlobeAllowDiscardState(
   }
   if (invalidate) {
     host._pipelineCache.clear();
+    host._fallbackPipelineCache.clear();
     host._materialPipelineCache.clear();
     host._capturePipelineCache.clear();
   }
@@ -544,6 +574,13 @@ export function finishOceanTierTick(
   tileProvider: CesiumGlobeTileProvider,
   frameState: CesiumFrameState | null | undefined,
 ): void {
+  // Under enhanced ocean the discard state is settled before the tier work so
+  // the warm plan and the tier see this frame's value; without it the sync
+  // follows the tier work.
+  const syncDiscardFirst = host._enhancedOceanEnabled;
+  if (syncDiscardFirst) {
+    syncGlobeAllowDiscardState(host, tileProvider, frameState);
+  }
   if (tier.warmEligible) {
     for (const candidate of host._underwaterWarmPlan.arm()) {
       scheduleUnderwaterTier2WarmHelper(host, candidate);
@@ -555,7 +592,9 @@ export function finishOceanTierTick(
     (frameState as { afterRender?: Array<() => boolean> } | null | undefined)
       ?.afterRender,
   );
-  syncGlobeAllowDiscardState(host, tileProvider, frameState);
+  if (!syncDiscardFirst) {
+    syncGlobeAllowDiscardState(host, tileProvider, frameState);
+  }
 }
 
 export function sliceGlobePassImageryLayers(
@@ -689,6 +728,14 @@ export function destroyGlobeSurfaceResources(
   host._oceanNormalMapCache.clear();
   host._oceanNormalMapSource = null;
   host._oceanNormalMapView = null;
+  if (host._webgpuContext) {
+    const pubCtx = host._webgpuContext as unknown as {
+      _globeToroidalClipmapView?: GPUTextureView | null;
+      _globeToroidalClipmapActive?: boolean;
+    };
+    pubCtx._globeToroidalClipmapView = null;
+    pubCtx._globeToroidalClipmapActive = false;
+  }
   host._webgpuContext = null;
 
   for (const [, wf] of host._wireframeIndexCache) {

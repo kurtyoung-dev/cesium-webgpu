@@ -30,9 +30,16 @@ import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { OceanCache } from "./WebGPUOceanComputeChain.js";
+import { sampleActiveStormSpindriftDrive } from "./WebGPUOceanWeatherCoupling.js";
+import {
+  createComputePipelinePreferAsync,
+  createRenderPipelinePreferAsync,
+} from "./WebGPUPostProcessEffects.js";
 
 export const SPINDRIFT_CAPACITY = 100000;
 const SPINDRIFT_PARTICLE_BYTES = 32;
+const SPINDRIFT_UBO_FLOATS = 52; // 208 bytes
+const SPINDRIFT_UBO_BYTES = SPINDRIFT_UBO_FLOATS * 4;
 const WAKE_GRID_SIZE = 256;
 const WAKE_GRID_HALF_EXTENT_M = 512.0;
 
@@ -43,18 +50,26 @@ interface SpindriftAndWakesState {
   wakeIndex: 0 | 1;
   wakeUBO: GPUBuffer;
   wakeBGL: GPUBindGroupLayout;
-  wakePipeline: GPUComputePipeline;
+  wakePipeline: GPUComputePipeline | null;
   wakeUboData: Float32Array;
   spindriftParticles: GPUBuffer;
   spindriftIndirect: GPUBuffer;
   spindriftUBO: GPUBuffer;
   spindriftComputeBGL: GPUBindGroupLayout;
   spindriftRenderBGL: GPUBindGroupLayout;
-  spindriftResetPipeline: GPUComputePipeline;
-  spindriftSimPipeline: GPUComputePipeline;
+  spindriftResetPipeline: GPUComputePipeline | null;
+  spindriftSimPipeline: GPUComputePipeline | null;
   spindriftRenderPipelines: Map<string, GPURenderPipeline>;
+  spindriftRenderPending: Set<string>;
   spindriftModule: GPUShaderModule;
+  destroyed: boolean;
   spindriftUboData: Float32Array;
+  fallbackArrayTex: GPUTexture;
+  fallbackArrayView: GPUTextureView;
+  cachedSpindriftRenderBG: GPUBindGroup | null;
+  cachedSpindriftComputeBG: GPUBindGroup | null;
+  lastSpindriftDispView: GPUTextureView | null;
+  lastSpindriftFoamView: GPUTextureView | null;
   prevAnchorX: number;
   prevAnchorY: number;
   hasPrevAnchor: boolean;
@@ -95,11 +110,7 @@ function ensureState(
     label: "OceanWakeScroll WGSL",
     code: OceanWakeScrollWGSL,
   });
-  const wakePipeline = device.createComputePipeline({
-    label: "OceanWakeScroll Pipeline",
-    layout: device.createPipelineLayout({ bindGroupLayouts: [wakeBGL] }),
-    compute: { module: wakeMod, entryPoint: "scrollMain" },
-  });
+  const wakePL = device.createPipelineLayout({ bindGroupLayouts: [wakeBGL] });
   const wakeUBO = device.createBuffer({
     label: "Ocean Wake UB",
     size: 64,
@@ -113,6 +124,14 @@ function ensureState(
       uniformBuffer(0, Stage.COMPUTE),
       storageBuffer(1, Stage.COMPUTE, { readOnly: false }),
       storageBuffer(2, Stage.COMPUTE, { readOnly: false }),
+      texture(3, Stage.COMPUTE, {
+        sampleType: "unfilterable-float",
+        viewDimension: "2d-array",
+      }),
+      texture(4, Stage.COMPUTE, {
+        sampleType: "unfilterable-float",
+        viewDimension: "2d-array",
+      }),
     ],
   );
   const spindriftRenderBGL = makeBindGroupLayout(
@@ -127,16 +146,6 @@ function ensureState(
   const spindriftComputePL = device.createPipelineLayout({
     bindGroupLayouts: [spindriftComputeBGL],
   });
-  const spindriftResetPipeline = device.createComputePipeline({
-    label: "OceanSpindrift Reset Pipeline",
-    layout: spindriftComputePL,
-    compute: { module: spindriftModule, entryPoint: "resetArgsMain" },
-  });
-  const spindriftSimPipeline = device.createComputePipeline({
-    label: "OceanSpindrift Sim Pipeline",
-    layout: spindriftComputePL,
-    compute: { module: spindriftModule, entryPoint: "simulateMain" },
-  });
   const spindriftParticles = device.createBuffer({
     label: "Ocean Spindrift 100k Particles",
     size: SPINDRIFT_CAPACITY * SPINDRIFT_PARTICLE_BYTES,
@@ -149,8 +158,19 @@ function ensureState(
   });
   const spindriftUBO = device.createBuffer({
     label: "Ocean Spindrift UB",
-    size: 160,
+    size: SPINDRIFT_UBO_BYTES,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const fallbackArrayTex = device.createTexture({
+    label: "Ocean Spindrift 1x1x1 crest fallback",
+    size: [1, 1, 1],
+    format: "rgba16float",
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const fallbackArrayView = fallbackArrayTex.createView({
+    dimension: "2d-array",
+    baseArrayLayer: 0,
+    arrayLayerCount: 1,
   });
 
   state = {
@@ -160,23 +180,71 @@ function ensureState(
     wakeIndex: 0,
     wakeUBO,
     wakeBGL,
-    wakePipeline,
+    wakePipeline: null,
     wakeUboData: new Float32Array(16),
     spindriftParticles,
     spindriftIndirect,
     spindriftUBO,
     spindriftComputeBGL,
     spindriftRenderBGL,
-    spindriftResetPipeline,
-    spindriftSimPipeline,
+    spindriftResetPipeline: null,
+    spindriftSimPipeline: null,
     spindriftRenderPipelines: new Map(),
+    spindriftRenderPending: new Set(),
     spindriftModule,
-    spindriftUboData: new Float32Array(40),
+    destroyed: false,
+    spindriftUboData: new Float32Array(SPINDRIFT_UBO_FLOATS),
+    fallbackArrayTex,
+    fallbackArrayView,
+    cachedSpindriftRenderBG: null,
+    cachedSpindriftComputeBG: null,
+    lastSpindriftDispView: null,
+    lastSpindriftFoamView: null,
     prevAnchorX: 0,
     prevAnchorY: 0,
     hasPrevAnchor: false,
     lastTimestampSec: cache.simulationSeconds || 0,
   };
+  const liveState = state;
+  createComputePipelinePreferAsync(
+    device,
+    {
+      label: "OceanWakeScroll Pipeline",
+      layout: wakePL,
+      compute: { module: wakeMod, entryPoint: "scrollMain" },
+    },
+    (p) => {
+      if (!liveState.destroyed) {
+        liveState.wakePipeline = p;
+      }
+    },
+  );
+  createComputePipelinePreferAsync(
+    device,
+    {
+      label: "OceanSpindrift Reset Pipeline",
+      layout: spindriftComputePL,
+      compute: { module: spindriftModule, entryPoint: "resetArgsMain" },
+    },
+    (p) => {
+      if (!liveState.destroyed) {
+        liveState.spindriftResetPipeline = p;
+      }
+    },
+  );
+  createComputePipelinePreferAsync(
+    device,
+    {
+      label: "OceanSpindrift Sim Pipeline",
+      layout: spindriftComputePL,
+      compute: { module: spindriftModule, entryPoint: "simulateMain" },
+    },
+    (p) => {
+      if (!liveState.destroyed) {
+        liveState.spindriftSimPipeline = p;
+      }
+    },
+  );
   stateByCache.set(cache, state);
   (
     cache as { _destroySpindriftAndWakes?: () => void }
@@ -261,12 +329,12 @@ export function warmSpindriftRenderPipelineAsync(
     .catch((): GPURenderPipeline | null => null);
 }
 
-function getOrCreateSpindriftRenderPipeline(
+function getOrRequestSpindriftRenderPipeline(
   device: GPUDevice,
   state: SpindriftAndWakesState,
   format: GPUTextureFormat,
   sampleCount: number,
-): GPURenderPipeline {
+): GPURenderPipeline | null {
   const depthStencil = resolveSceneDepthStencil(device, {
     format: "depth24plus-stencil8",
     depthWriteEnabled: false,
@@ -277,52 +345,64 @@ function getOrCreateSpindriftRenderPipeline(
   if (existing) {
     return existing;
   }
-  const pipeline = device.createRenderPipeline({
-    label: `OceanSpindrift Render [${key}]`,
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [state.spindriftRenderBGL],
-    }),
-    vertex: {
-      module: state.spindriftModule,
-      entryPoint: "vertexMain",
-      buffers: [
-        {
-          arrayStride: SPINDRIFT_PARTICLE_BYTES,
-          stepMode: "instance",
-          attributes: [
-            { shaderLocation: 0, offset: 0, format: "float32x4" },
-            { shaderLocation: 1, offset: 16, format: "float32x4" },
-          ],
-        },
-      ],
-    },
-    fragment: {
-      module: state.spindriftModule,
-      entryPoint: "fragmentMain",
-      targets: [
-        {
-          format,
-          blend: {
-            color: {
-              srcFactor: "src-alpha",
-              dstFactor: "one-minus-src-alpha",
-              operation: "add",
-            },
-            alpha: {
-              srcFactor: "one",
-              dstFactor: "one-minus-src-alpha",
-              operation: "add",
+  if (state.spindriftRenderPending.has(key)) {
+    return null;
+  }
+  state.spindriftRenderPending.add(key);
+  const syncOrNull = createRenderPipelinePreferAsync(
+    device,
+    {
+      label: `OceanSpindrift Render [${key}]`,
+      layout: device.createPipelineLayout({
+        bindGroupLayouts: [state.spindriftRenderBGL],
+      }),
+      vertex: {
+        module: state.spindriftModule,
+        entryPoint: "vertexMain",
+        buffers: [
+          {
+            arrayStride: SPINDRIFT_PARTICLE_BYTES,
+            stepMode: "instance",
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: "float32x4" },
+              { shaderLocation: 1, offset: 16, format: "float32x4" },
+            ],
+          },
+        ],
+      },
+      fragment: {
+        module: state.spindriftModule,
+        entryPoint: "fragmentMain",
+        targets: [
+          {
+            format,
+            blend: {
+              color: {
+                srcFactor: "src-alpha",
+                dstFactor: "one-minus-src-alpha",
+                operation: "add",
+              },
+              alpha: {
+                srcFactor: "one",
+                dstFactor: "one-minus-src-alpha",
+                operation: "add",
+              },
             },
           },
-        },
-      ],
+        ],
+      },
+      primitive: { topology: "triangle-list" },
+      depthStencil,
+      multisample: { count: Math.max(1, sampleCount) },
     },
-    primitive: { topology: "triangle-list" },
-    depthStencil,
-    multisample: { count: Math.max(1, sampleCount) },
-  });
-  state.spindriftRenderPipelines.set(key, pipeline);
-  return pipeline;
+    (p) => {
+      state.spindriftRenderPending.delete(key);
+      if (!state.destroyed && !state.spindriftRenderPipelines.has(key)) {
+        state.spindriftRenderPipelines.set(key, p);
+      }
+    },
+  );
+  return syncOrNull ?? state.spindriftRenderPipelines.get(key) ?? null;
 }
 
 /**
@@ -347,6 +427,9 @@ export function dispatchOceanSpindriftAndWakes(
     _spindriftIntensity?: number;
     _spindriftCount?: number;
     _coastalShelterFactor?: number;
+    _patchLength?: number;
+    _uvOffsetX?: number;
+    _uvOffsetY?: number;
   },
   frameState: {
     camera?: {
@@ -360,9 +443,17 @@ export function dispatchOceanSpindriftAndWakes(
     (primitive._vesselWakeCount ?? 0) > 0 &&
     (primitive._vesselWakeIntensity ?? 0) > 1.0e-4 &&
     Boolean(cache.vesselEmitterBuffer);
-  const windSpeed = primitive._windSpeed ?? 0.0;
+  const stormDrive = sampleActiveStormSpindriftDrive(
+    context,
+    frameState.camera?.positionWC ?? primitive._anchor,
+  );
+  const windSpeed = Math.max(
+    primitive._windSpeed ?? 0.0,
+    stormDrive.active ? stormDrive.windSpeedMps : 0.0,
+  );
   const spindriftActive =
     primitive._spindriftEnabled === true ||
+    stormDrive.active ||
     ((primitive._spindriftIntensity ?? 0) > 1.0e-4 && windSpeed >= 9.0);
 
   if (!wakeActive && !spindriftActive) {
@@ -408,12 +499,33 @@ export function dispatchOceanSpindriftAndWakes(
   s.prevAnchorY = curN;
   s.hasPrevAnchor = true;
 
+  const canDispatchWake =
+    wakeActive && Boolean(cache.vesselEmitterBuffer) && Boolean(s.wakePipeline);
+  const canDispatchSpindrift =
+    spindriftActive &&
+    Boolean(s.spindriftResetPipeline) &&
+    Boolean(s.spindriftSimPipeline);
+  if (spindriftActive && !canDispatchSpindrift) {
+    // Request async render pipeline compilation while compute pipelines warm up.
+    getOrRequestSpindriftRenderPipeline(
+      device,
+      s,
+      cache._scenePipelineFormat ?? "bgra8unorm",
+      cache._msaaSamples ?? 1,
+    );
+  }
+  if (!canDispatchWake && !canDispatchSpindrift) {
+    (cache as { wakeFieldView?: GPUTextureView | null }).wakeFieldView =
+      wakeActive ? s.wakeViews[s.wakeIndex] : null;
+    return;
+  }
+
   const encoder = device.createCommandEncoder({
     label: "Ocean Spindrift & Wake Compute",
   });
   const pass = encoder.beginComputePass({ label: "Ocean Wake + Spindrift" });
 
-  if (wakeActive && cache.vesselEmitterBuffer) {
+  if (canDispatchWake && cache.vesselEmitterBuffer && s.wakePipeline) {
     const u = s.wakeUboData;
     u[0] = step.scrollTexelsX;
     u[1] = step.scrollTexelsY;
@@ -463,94 +575,133 @@ export function dispatchOceanSpindriftAndWakes(
   const warmHaze = Math.max(0.0, 1.0 - Math.min(1.0, Math.abs(sunElev) * 4.5));
 
   if (spindriftActive) {
-    const us = context.uniformState;
-    const su = s.spindriftUboData;
-    const mvp = us?.modelViewProjectionRelativeToEye
-      ? m4Values(us.modelViewProjectionRelativeToEye)
-      : null;
-    for (let i = 0; i < 16; i++) {
-      su[i] = mvp ? Number(mvp[i] ?? 0) : i % 5 === 0 ? 1 : 0;
-    }
-    const camRight = frameState.camera?.rightWC ?? east;
-    const camUp = frameState.camera?.upWC ?? up;
-    su[16] = camRight.x;
-    su[17] = camRight.y;
-    su[18] = camRight.z;
-    su[19] = dt;
-    su[20] = camUp.x;
-    su[21] = camUp.y;
-    su[22] = camUp.z;
-    su[23] = SPINDRIFT_CAPACITY;
-    const wx = (primitive._windDirX ?? 1.0) * windSpeed;
-    const wz = (primitive._windDirZ ?? 0.0) * windSpeed;
-    su[24] = east.x * wx + north.x * wz;
-    su[25] = east.y * wx + north.y * wz;
-    su[26] = east.z * wx + north.z * wz;
-    su[27] = nowSec;
-    su[28] = up.x;
-    su[29] = up.y;
-    su[30] = up.z;
-    su[31] =
-      (primitive._spindriftIntensity ??
-        Math.min(1.0, Math.max(0.0, (windSpeed - 8.0) / 14.0))) * shelter;
-    su[32] = anchor.x - camPos.x;
-    su[33] = anchor.y - camPos.y;
-    su[34] = anchor.z - camPos.z;
-    su[35] = Math.min(
-      SPINDRIFT_CAPACITY,
-      Math.max(1024, primitive._spindriftCount ?? 24000),
-    );
-    const lightScale = 0.22 + 0.78 * dayT;
-    su[36] = (0.92 + 0.08 * warmHaze) * lightScale;
-    su[37] = (0.95 - 0.14 * warmHaze) * lightScale;
-    su[38] = (0.99 - 0.28 * warmHaze) * lightScale;
-    su[39] = 0.0;
-    device.queue.writeBuffer(
-      s.spindriftUBO,
-      0,
-      su as Float32Array<ArrayBuffer>,
-    );
-
-    const spBg = device.createBindGroup({
-      layout: s.spindriftComputeBGL,
-      entries: [
-        { binding: 0, resource: { buffer: s.spindriftUBO } },
-        { binding: 1, resource: { buffer: s.spindriftParticles } },
-        { binding: 2, resource: { buffer: s.spindriftIndirect } },
-      ],
-    });
-    pass.setPipeline(s.spindriftResetPipeline);
-    pass.setBindGroup(0, spBg);
-    pass.dispatchWorkgroups(1, 1, 1);
-
-    const activeBudget = Math.ceil(su[35] / 64);
-    pass.setPipeline(s.spindriftSimPipeline);
-    pass.dispatchWorkgroups(activeBudget, 1, 1);
-
-    // Ensure render pipeline variant is warmed when Spindrift is active
-    const renderPipeline = getOrCreateSpindriftRenderPipeline(
-      device,
-      s,
-      cache._scenePipelineFormat ?? "bgra8unorm",
-      cache._msaaSamples ?? 1,
-    );
-    const fsAny = frameState as { commandList?: unknown[] };
-    if (Array.isArray(fsAny.commandList)) {
-      const cmdBg = device.createBindGroup({
-        layout: s.spindriftRenderBGL,
-        entries: [{ binding: 0, resource: { buffer: s.spindriftUBO } }],
-      });
-      fsAny.commandList.push(
-        new WebGPUDrawCommand({
-          pipeline: renderPipeline,
-          bindGroups: [cmdBg],
-          vertexBuffers: [s.spindriftParticles],
-          drawIndirectBuffer: s.spindriftIndirect,
-          drawIndirectOffset: 0,
-          pass: Pass.TRANSLUCENT,
-          cull: false,
-        }),
+    if (
+      canDispatchSpindrift &&
+      s.spindriftResetPipeline &&
+      s.spindriftSimPipeline
+    ) {
+      const us = context.uniformState;
+      const su = s.spindriftUboData;
+      const mvp = us?.modelViewProjectionRelativeToEye
+        ? m4Values(us.modelViewProjectionRelativeToEye)
+        : null;
+      for (let i = 0; i < 16; i++) {
+        su[i] = mvp ? Number(mvp[i] ?? 0) : i % 5 === 0 ? 1 : 0;
+      }
+      const camRight = frameState.camera?.rightWC ?? east;
+      const camUp = frameState.camera?.upWC ?? up;
+      su[16] = camRight.x;
+      su[17] = camRight.y;
+      su[18] = camRight.z;
+      su[19] = dt;
+      su[20] = camUp.x;
+      su[21] = camUp.y;
+      su[22] = camUp.z;
+      su[23] = SPINDRIFT_CAPACITY;
+      const wx = (primitive._windDirX ?? 1.0) * windSpeed;
+      const wz = (primitive._windDirZ ?? 0.0) * windSpeed;
+      su[24] = east.x * wx + north.x * wz;
+      su[25] = east.y * wx + north.y * wz;
+      su[26] = east.z * wx + north.z * wz;
+      su[27] = nowSec;
+      su[28] = up.x;
+      su[29] = up.y;
+      su[30] = up.z;
+      su[31] =
+        Math.max(
+          primitive._spindriftIntensity ??
+            Math.min(1.0, Math.max(0.0, (windSpeed - 8.0) / 14.0)),
+          stormDrive.active ? stormDrive.intensity : 0.0,
+        ) * shelter;
+      su[32] = anchor.x - camPos.x;
+      su[33] = anchor.y - camPos.y;
+      su[34] = anchor.z - camPos.z;
+      su[35] = Math.min(
+        SPINDRIFT_CAPACITY,
+        Math.max(1024, primitive._spindriftCount ?? 24000),
       );
+      const lightScale = 0.22 + 0.78 * dayT;
+      su[36] = (0.92 + 0.08 * warmHaze) * lightScale;
+      su[37] = (0.95 - 0.14 * warmHaze) * lightScale;
+      su[38] = (0.99 - 0.28 * warmHaze) * lightScale;
+      su[39] = 0.0;
+      const activeFoamSlot = cache.activeFoamIndex === 1 ? 1 : 0;
+      const liveDispView = cache.displacementSampleView ?? null;
+      const liveFoamView = cache.foamSampleViews?.[activeFoamSlot] ?? null;
+      const hasCrestField = Boolean(liveDispView && liveFoamView);
+      su[40] = east.x;
+      su[41] = east.y;
+      su[42] = east.z;
+      su[43] = primitive._patchLength ?? 379.0;
+      su[44] = north.x;
+      su[45] = north.y;
+      su[46] = north.z;
+      su[47] = primitive._uvOffsetX ?? 0.0;
+      su[48] = primitive._uvOffsetY ?? 0.0;
+      su[49] = hasCrestField ? 1.0 : 0.0;
+      su[50] = stormDrive.active ? 1.0 : 0.0;
+      su[51] = 0.0;
+      device.queue.writeBuffer(
+        s.spindriftUBO,
+        0,
+        su as Float32Array<ArrayBuffer>,
+      );
+
+      const dispBinding = liveDispView ?? s.fallbackArrayView;
+      const foamBinding = liveFoamView ?? s.fallbackArrayView;
+      if (
+        !s.cachedSpindriftComputeBG ||
+        s.lastSpindriftDispView !== dispBinding ||
+        s.lastSpindriftFoamView !== foamBinding
+      ) {
+        s.cachedSpindriftComputeBG = device.createBindGroup({
+          layout: s.spindriftComputeBGL,
+          entries: [
+            { binding: 0, resource: { buffer: s.spindriftUBO } },
+            { binding: 1, resource: { buffer: s.spindriftParticles } },
+            { binding: 2, resource: { buffer: s.spindriftIndirect } },
+            { binding: 3, resource: dispBinding },
+            { binding: 4, resource: foamBinding },
+          ],
+        });
+        s.lastSpindriftDispView = dispBinding;
+        s.lastSpindriftFoamView = foamBinding;
+      }
+      pass.setPipeline(s.spindriftResetPipeline);
+      pass.setBindGroup(0, s.cachedSpindriftComputeBG);
+      pass.dispatchWorkgroups(1, 1, 1);
+
+      const activeBudget = Math.ceil(su[35] / 64);
+      pass.setPipeline(s.spindriftSimPipeline);
+      pass.dispatchWorkgroups(activeBudget, 1, 1);
+
+      // Ensure render pipeline variant is warmed asynchronously when Spindrift is active.
+      const renderPipeline = getOrRequestSpindriftRenderPipeline(
+        device,
+        s,
+        cache._scenePipelineFormat ?? "bgra8unorm",
+        cache._msaaSamples ?? 1,
+      );
+      const fsAny = frameState as { commandList?: unknown[] };
+      if (renderPipeline && Array.isArray(fsAny.commandList)) {
+        if (!s.cachedSpindriftRenderBG) {
+          s.cachedSpindriftRenderBG = device.createBindGroup({
+            layout: s.spindriftRenderBGL,
+            entries: [{ binding: 0, resource: { buffer: s.spindriftUBO } }],
+          });
+        }
+        fsAny.commandList.push(
+          new WebGPUDrawCommand({
+            pipeline: renderPipeline,
+            bindGroups: [s.cachedSpindriftRenderBG],
+            vertexBuffers: [s.spindriftParticles],
+            drawIndirectBuffer: s.spindriftIndirect,
+            drawIndirectOffset: 0,
+            pass: Pass.TRANSLUCENT,
+            cull: false,
+          }),
+        );
+      }
     }
   }
 
@@ -580,10 +731,13 @@ export function destroyOceanSpindriftAndWakes(cache: OceanCache): void {
     s.spindriftParticles.destroy();
     s.spindriftIndirect.destroy();
     s.spindriftUBO.destroy();
+    s.fallbackArrayTex.destroy();
   } catch {
     // Lost device handles may throw on destroy.
   }
+  s.destroyed = true;
   s.spindriftRenderPipelines.clear();
+  s.spindriftRenderPending.clear();
   stateByCache.delete(cache);
   (
     cache as { _destroySpindriftAndWakes?: () => void }

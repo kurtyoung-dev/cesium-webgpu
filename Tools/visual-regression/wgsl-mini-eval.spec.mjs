@@ -19,6 +19,7 @@ import {
   vec2,
   vec4,
 } from "./lib/wgsl-mini-eval.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 
 function parseComplete(source) {
   const tokens = tokenize(source);
@@ -628,21 +629,11 @@ test("the shipped log-depth inverse now EXECUTES out of its own source", () => {
   // Before `exp2` existed in the table this function parsed and then threw
   // `unsupported call exp2`, so every depth figure in this campaign was a
   // transcription of the shader rather than a reading of it.
+  // The march as the renderer compiles it, through the shared assembler.
   const source = stripComments(
-    readFileSync(
-      path.join(
-        path.dirname(fileURLToPath(import.meta.url)),
-        "..",
-        "..",
-        "packages",
-        "engine",
-        "Source",
-        "Shaders",
-        "WebGPU",
-        "Environment",
-        "ProceduralClouds.wgsl",
-      ),
-      "utf8",
+    composeRendererTemplate(
+      "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+      "PROCEDURAL_CLOUDS_SOURCE",
     ),
   );
   const logDepthToEyeDistance = compileFunction(
@@ -697,21 +688,11 @@ test("MUTATION control: with the three new entries unreachable the shader functi
   // The harness really loaded the mutant and not the module this file imported.
   assert.notEqual(mutant.compileFunction, compileFunction);
 
+  // The march as the renderer compiles it, through the shared assembler.
   const source = stripComments(
-    readFileSync(
-      path.join(
-        path.dirname(fileURLToPath(import.meta.url)),
-        "..",
-        "..",
-        "packages",
-        "engine",
-        "Source",
-        "Shaders",
-        "WebGPU",
-        "Environment",
-        "ProceduralClouds.wgsl",
-      ),
-      "utf8",
+    composeRendererTemplate(
+      "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+      "PROCEDURAL_CLOUDS_SOURCE",
     ),
   );
   const inert = mutant.compileFunction(source, "logDepthToEyeDistance", {});
@@ -723,5 +704,242 @@ test("MUTATION control: with the three new entries unreachable the shader functi
   // And the real one, on the same source, still answers.
   assert.ok(
     compileFunction(source, "logDepthToEyeDistance", {})(0.5, 1, 1e8) > 0,
+  );
+});
+
+test("round breaks a tie toward the even integer, per lane, and refuses a matrix", () => {
+  // Worked by hand: ties go to the even neighbour (0.5 -> 0, 1.5 -> 2,
+  // 2.5 -> 2, 3.5 -> 4, -2.5 -> -2, -3.5 -> -4); everything else is nearest.
+  const cases = [
+    [0.5, 0],
+    [1.5, 2],
+    [2.5, 2],
+    [3.5, 4],
+    [-2.5, -2],
+    [-3.5, -4],
+    [2.4, 2],
+    [2.6, 3],
+    [-2.4, -2],
+    [-2.6, -3],
+    [7, 7],
+  ];
+  for (const [input, want] of cases) {
+    assert.equal(
+      evaluateComplete("round(x)", { x: input }),
+      want,
+      `round(${input})`,
+    );
+  }
+  const lanes = evaluateComplete("round(v)", { v: vec(0.5, 1.5, 2.5) });
+  assert.deepEqual({ ...lanes }, { x: 0, y: 2, z: 2 });
+  // The neighbour that is NOT in the table still throws, and so does a matrix.
+  assert.throws(() => evaluateComplete("roundEven(x)", { x: 2.5 }), {
+    message: "unsupported call roundEven",
+  });
+  assert.throws(
+    () => evaluateComplete("round(m)", { m: mat4(Array(16).fill(0)) }),
+    /cannot be applied to a matrix/,
+  );
+});
+
+test("& is the bitwise and of two integers or the and of two bools, and nothing else", () => {
+  // 12 = 1100b, 10 = 1010b -> 1000b = 8; 255 & 15 = 15; (3 + 4) & 1 = 7 & 1 = 1.
+  assert.equal(evaluateComplete("12 & 10", {}), 8);
+  assert.equal(evaluateComplete("255 & 15", {}), 15);
+  assert.equal(evaluateComplete("(a + b) & 1", { a: 3, b: 4 }), 1);
+  // Non-negative operands are u32: the top bit survives; a negative one is i32.
+  assert.equal(evaluateComplete("4294967295 & 65535", {}), 65535);
+  assert.equal(evaluateComplete("4294967295 & 4294967295", {}), 4294967295);
+  assert.equal(evaluateComplete("-1 & 5", {}), 5);
+  assert.equal(evaluateComplete("(n & 15) == 3", { n: 19 }), true);
+  assert.equal(evaluateComplete("true & false", {}), false);
+  assert.equal(evaluateComplete("true & (1 < 2)", {}), true);
+  // `&&` is still the short-circuit and, not two `&`.
+  assert.equal(evaluateComplete("(1 < 2) && (2 < 3)", {}), true);
+  // Unsupported neighbours throw.
+  assert.throws(() => evaluateComplete("1.5 & 1", {}), /& takes two integers/);
+  assert.throws(() => evaluateComplete("true & 1", {}), /& takes two integers/);
+  assert.throws(
+    () => evaluateComplete("v & v", { v: vec(1, 2, 3) }),
+    /& takes two integers/,
+  );
+  assert.throws(() => tokenize("1 | 2"), /unexpected character "\|"/);
+  assert.throws(() => evaluateComplete("&x", { x: 1 }), /unexpected token &/);
+});
+
+test("! negates a bool, leaves != alone, and refuses a number", () => {
+  assert.equal(evaluateComplete("!flag", { flag: false }), true);
+  assert.equal(evaluateComplete("!(2 < 1)", {}), true);
+  assert.equal(evaluateComplete("!(1 < 2)", {}), false);
+  assert.equal(evaluateComplete("!!flag", { flag: true }), true);
+  assert.equal(evaluateComplete("!a && b", { a: false, b: true }), true);
+  assert.equal(evaluateComplete("1 != 2", {}), true);
+  assert.equal(evaluateComplete("2 != 2", {}), false);
+  assert.throws(() => evaluateComplete("!x", { x: 1 }), /! takes a bool/);
+});
+
+test("a block with bindings, assignments and an else chain runs; a loop or a member store still throws", () => {
+  const run = (src, name, globals = {}) =>
+    compileFunction(stripComments(src), name, globals);
+  // if body with a binding and an assignment: 3 > 2 -> k = 6, acc = 7.
+  const guarded = run(
+    `fn f(x: f32) -> f32 {
+       var acc = 1.0;
+       if (x > 2.0) { let k = x * 2.0; acc = k + 1.0; }
+       return acc;
+     }`,
+    "f",
+  );
+  assert.equal(guarded(3), 7);
+  assert.equal(guarded(1), 1);
+  // else if / else: exactly one branch.
+  const chain = run(
+    `fn g(x: f32) -> f32 {
+       var r = 9.0;
+       if (x < 0.0) { r = -1.0; } else if (x == 0.0) { r = 0.0; } else { r = 1.0; }
+       return r;
+     }`,
+    "g",
+  );
+  assert.deepEqual([chain(-5), chain(0), chain(9)], [-1, 0, 1]);
+  // a return nested two blocks deep ends the function; falling out continues.
+  const nested = run(
+    `fn h(x: f32) -> f32 {
+       if (x > 0.0) { let y = x + 1.0; if (y > 3.0) { return y; } }
+       return 0.0;
+     }`,
+    "h",
+  );
+  assert.deepEqual([nested(5), nested(1), nested(-1)], [6, 0, 0]);
+  // compound assignment: a = 1 + 3 = 4, then * 2 = 8.
+  const compound = run(
+    `fn c(x: f32) -> f32 {
+       var a = 1.0;
+       if (x > 0.0) { a += x; a *= 2.0; }
+       return a;
+     }`,
+    "c",
+  );
+  assert.equal(compound(3), 8);
+  assert.equal(compound(0), 1);
+  // A binding made inside a block does not exist after it.
+  assert.throws(
+    () =>
+      run(
+        `fn s(x: f32) -> f32 { if (x > 0.0) { let k = 1.0; } return k; }`,
+        "s",
+      )(1),
+    /unbound identifier k/,
+  );
+  // Neighbours still refused: an undeclared target, a module-scope target
+  // (the caller's bindings are never written), a member store, a loop, and a
+  // function that never returns.
+  const globals = { G: 1 };
+  assert.throws(
+    () => run(`fn u() -> f32 { zz = 1.0; return 0.0; }`, "u")(),
+    /assignment to undeclared zz/,
+  );
+  assert.throws(
+    () => run(`fn m() -> f32 { G = 3.0; return G; }`, "m", globals)(),
+    /assignment to undeclared G/,
+  );
+  assert.equal(globals.G, 1);
+  assert.throws(
+    () =>
+      run(
+        `fn p(v: vec3<f32>) -> f32 { v.x = 1.0; return 0.0; }`,
+        "p",
+      )(vec(0, 0, 0)),
+    /unsupported statement starting at v/,
+  );
+  assert.throws(
+    () =>
+      run(
+        `fn l() -> f32 { for (var i = 0; i < 2; i += 1) { } return 0.0; }`,
+        "l",
+      )(),
+    /unsupported statement starting at for/,
+  );
+  assert.throws(
+    () => run(`fn n(x: f32) -> f32 { if (x > 0.0) { let k = 1.0; } }`, "n")(1),
+    /n fell through without returning/,
+  );
+});
+
+test("a helper function is called when the caller hands it over, and is an unsupported call when it is not", () => {
+  // The shipped ocean helper, read out of its own source: a polynomial under
+  // |x| < 0.125, `sin` above it. x = 0.1: 0.1 * (1 + 0.01 * (-0.16666667 +
+  // 0.01 * 0.008333333)) = 0.0998334166633; x = 1: sin(1) = 0.8414709848.
+  const source = stripComments(`
+    fn oceanExactSmallSin(x: f32) -> f32 {
+      let x2 = x * x;
+      let poly = x * (1.0 + x2 * (-0.16666667 + x2 * 0.008333333));
+      return select(sin(x), poly, abs(x) < 0.125);
+    }
+    fn caller(x: f32) -> f32 { return oceanExactSmallSin(x) * 2.0; }`);
+  const trig = { sin: Math.sin };
+  const helper = compileFunction(source, "oceanExactSmallSin", {
+    __functions: trig,
+  });
+  assert.ok(Math.abs(helper(0.1) - 0.0998334166633) < 1e-9);
+  assert.equal(helper(0), 0);
+  assert.ok(Math.abs(helper(1) - 0.8414709848) < 1e-9);
+  const withHelper = compileFunction(source, "caller", {
+    __functions: { ...trig, oceanExactSmallSin: helper },
+  });
+  assert.ok(Math.abs(withHelper(1) - 1.6829419696) < 1e-9);
+  const without = compileFunction(source, "caller", { __functions: trig });
+  assert.throws(() => without(1), {
+    message: "unsupported call oceanExactSmallSin",
+  });
+});
+
+test("inverseSqrt is 1 / sqrt per lane, and the GLSL spelling is still an unsupported call", () => {
+  // Worked by hand: 1 / sqrt(4) = 0.5; 1 / sqrt(0.25) = 2; 1 / sqrt(1) = 1.
+  assert.equal(evaluateComplete("inverseSqrt(4.0)", {}), 0.5);
+  assert.equal(evaluateComplete("inverseSqrt(0.25)", {}), 2);
+  const lanes = evaluateComplete("inverseSqrt(v)", { v: vec(1, 4, 16) });
+  assert.deepEqual({ ...lanes }, { x: 1, y: 0.5, z: 0.25 });
+  assert.throws(() => evaluateComplete("inversesqrt(4.0)", {}), {
+    message: "unsupported call inversesqrt",
+  });
+});
+
+test("cross is the right-handed vec3 product and refuses any other arity", () => {
+  // Worked by hand: x cross y = z; y cross x = -z; (1,2,3) cross (4,5,6) =
+  // (2*6 - 3*5, 3*4 - 1*6, 1*5 - 2*4) = (-3, 6, -3).
+  const axes = { a: vec(1, 0, 0), b: vec(0, 1, 0) };
+  assert.deepEqual(
+    { ...evaluateComplete("cross(a, b)", axes) },
+    {
+      x: 0,
+      y: 0,
+      z: 1,
+    },
+  );
+  assert.deepEqual(
+    { ...evaluateComplete("cross(b, a)", axes) },
+    {
+      x: 0,
+      y: 0,
+      z: -1,
+    },
+  );
+  const general = { a: vec(1, 2, 3), b: vec(4, 5, 6) };
+  assert.deepEqual(
+    { ...evaluateComplete("cross(a, b)", general) },
+    {
+      x: -3,
+      y: 6,
+      z: -3,
+    },
+  );
+  assert.throws(
+    () => evaluateComplete("cross(a, b)", { a: vec2(1, 0), b: vec2(0, 1) }),
+    /cross takes two vec3/,
+  );
+  assert.throws(
+    () => evaluateComplete("cross(1.0, 2.0)", {}),
+    /cross takes a vector/,
   );
 });

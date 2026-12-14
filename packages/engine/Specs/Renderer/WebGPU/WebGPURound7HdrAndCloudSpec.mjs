@@ -284,6 +284,7 @@ describe("WebGPU HDR Sky, Twilight LUT & Froxel Cloud Shadow Integration", () =>
           setSkyViewView() {},
           setMultipleScatterView() {},
           setUseMultiScatterLut() {},
+          setHillaireLutViews() {},
           setFroxelEnabled() {},
           setIntensity() {},
           setInscatterScale() {},

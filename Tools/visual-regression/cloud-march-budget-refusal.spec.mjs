@@ -300,6 +300,22 @@ const REAL_PATHS = [
   "WebGPUCloudWorkBudgets.ts",
   "WeatherCloudMaterialCodec.ts",
   "Queue.js",
+  // Modules the cloud frame path calls on every frame: the checkerboard
+  // module that builds the march attachments and upscale uniforms, the frame
+  // upload ring every uniform write goes through, the synoptic-weather
+  // predicate, the toroidal-clipmap and shadow-scheduling switches, the
+  // collection's grouped dials, and the march chunks the template joins.
+  "WebGPUCloudCheckerboard.ts",
+  "WebGPUFrameUploadRing.ts",
+  "WebGPUProceduralWeatherMapCompute.ts",
+  "WebGPUCloudClipmapFrame.ts",
+  "WebGPUCloudShadowScheduled.ts",
+  "CloudVolumetricsGroups.ts",
+  "CloudGeometryENU.js",
+  "CloudFieldAndStamps.js",
+  "CloudStormStamps.js",
+  "CloudLightingAndTransport.js",
+  "CloudCirrusDeck.js",
 ];
 
 // The real renderer-side modules, whose imports are folded into the stub map

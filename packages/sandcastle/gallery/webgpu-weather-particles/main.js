@@ -2,13 +2,19 @@ import * as Cesium from "cesium";
 
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
+  terrain: Cesium.Terrain.fromWorldTerrain(),
+  shouldAnimate: true,
 });
+viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+  "2026-06-21T20:00:00Z",
+);
+viewer.clock.multiplier = 1.0;
 
 const viewModel = {
   enabled: true,
   weatherType: "0",
-  intensity: 0.5,
-  windSpeed: 10,
+  intensity: 0.85,
+  windSpeed: 16,
 };
 
 function applyWeather() {
@@ -31,9 +37,9 @@ for (const name in viewModel) {
 applyWeather();
 
 viewer.camera.setView({
-  destination: Cesium.Cartesian3.fromDegrees(-122.4, 37.78, 5000),
+  destination: Cesium.Cartesian3.fromDegrees(-122.42, 37.81, 420),
   orientation: {
-    heading: Cesium.Math.toRadians(0),
-    pitch: Cesium.Math.toRadians(-20),
+    heading: Cesium.Math.toRadians(300),
+    pitch: Cesium.Math.toRadians(-10),
   },
 });

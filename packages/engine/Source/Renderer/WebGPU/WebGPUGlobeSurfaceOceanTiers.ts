@@ -363,6 +363,8 @@ export interface OceanTierHostSlice {
   readonly _toroidalClipmapEnabled?: boolean;
   readonly _surfaceWeatheringEnabled?: boolean;
   readonly _terrainPbrSynthesisEnabled?: boolean;
+  readonly _allowGlobeDiscard?: boolean;
+  readonly _allowNonOceanGlobeDiscard?: boolean;
 }
 
 /** Host surface needed to look up a prior ocean tier's cached pipeline. */
@@ -420,6 +422,11 @@ export function withOceanTier<T extends OceanTierHostSlice>(
           _surfaceWeatheringEnabled: false,
           _terrainPbrSynthesisEnabled: false,
         }
+      : null),
+    // A tier without the enhanced ocean has no sea-lid discard, so its
+    // pipelines are built with the non-ocean discard state alone.
+    ...(!enhanced && host._allowNonOceanGlobeDiscard !== undefined
+      ? { _allowGlobeDiscard: host._allowNonOceanGlobeDiscard }
       : null),
   });
 }
@@ -579,10 +586,25 @@ export function markGlobePipelineLidsSea(
     GLOBE_SEA_LID_TOPOLOGIES.has(
       entry.descriptor?.primitive?.topology ?? "triangle-list",
     ) &&
-    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY
+    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY &&
+    entry.descriptor?.fragment?.constants?.OVR_GLOBE_ALLOW_DISCARD !== 0
   ) {
     globePipelinesThatLidTheSea.add(entry.pipeline);
   }
+}
+
+/**
+ * Whether `pipeline` was resolved as an enhanced-ocean triangle pipeline that
+ * runs the sea-lid discard.
+ */
+export function isGlobePipelineLiddingSea(
+  pipeline: GPURenderPipeline | null | undefined,
+): boolean {
+  return (
+    pipeline !== null &&
+    pipeline !== undefined &&
+    globePipelinesThatLidTheSea.has(pipeline)
+  );
 }
 
 /**

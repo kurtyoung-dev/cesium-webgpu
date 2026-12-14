@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build, transform } from "esbuild";
 import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 import * as math from "./lib/wgsl-mini-eval.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -21,6 +22,11 @@ const renderer = readCloudRendererFamilySourceSync();
 const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 const directory = "packages/engine/Source/Shaders/WebGPU/Environment/";
+// The march as the renderer compiles it, through the shared assembler.
+const marchSource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
+);
 const vertical = read(directory + "CloudWeatherVertical.wgsl");
 function block(source, name) {
   const start = source.indexOf("fn " + name + "("),
@@ -198,12 +204,7 @@ function regionalProfile(extended = 0, mutate = (source) => source) {
     },
   };
   const main = math.stripComments(
-    preprocess(
-      mutate(read(directory + "ProceduralClouds.wgsl")),
-      0,
-      0,
-      extended,
-    ),
+    preprocess(mutate(marchSource), 0, 0, extended),
   );
   const gradient = block(main, "heightGradientFor");
   assert.equal(gradient.split("} else if (").length - 1, 1);

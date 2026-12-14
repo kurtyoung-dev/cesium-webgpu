@@ -380,8 +380,10 @@ for (const [name, change] of lowerMutants) {
 }
 
 test("inertness control detects unreachable cinematic spatial jitter", () => {
+  // The cinematic clause names tier 3 exactly: tier 4 (half resolution,
+  // temporal) takes jitter only through the runtime clause.
   const mutant = mutateJitterGate((gate) =>
-    gate.replace("preset.tier >= 3", "false && preset.tier >= 3"),
+    gate.replace("preset.tier === 3", "false && preset.tier === 3"),
   );
   assert.throws(
     () => assertCinematicContract(mutant),

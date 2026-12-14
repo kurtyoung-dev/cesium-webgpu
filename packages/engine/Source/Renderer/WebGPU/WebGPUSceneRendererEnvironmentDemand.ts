@@ -14,6 +14,7 @@ interface EnvironmentalEffectDemandScene {
   _enableSSR?: boolean;
   _enableNPROutlines?: boolean;
   _enableContactShadows?: boolean;
+  aerialPerspective?: boolean;
   globe?: {
     defaultCloudCollection?: {
       renderMode?: number;
@@ -63,6 +64,25 @@ export function hasVolumetricCloudDemand(
     context.hasVolumetricCloudRequest === true ||
     (managedClouds?.renderMode === 1 &&
       managedClouds.volumetric?.enabled === true)
+  );
+}
+
+/**
+ * Whether any post-frustum consumer (volumetric clouds, volumetric fog, ground
+ * fog, or fullscreen aerial perspective) needs multi-frustum canonical merged
+ * log-depth preserved across destructive frustum clears.
+ */
+export function hasCanonicalDepthDemand(
+  scene: unknown,
+  context: EnvironmentalEffectDemandContext,
+): boolean {
+  const demandScene = scene as EnvironmentalEffectDemandScene;
+  const ac = demandScene._frameState?.atmosphericConditions;
+  return (
+    hasVolumetricCloudDemand(scene, context) ||
+    ac?.volumetricFog?.enabled === true ||
+    ac?.effects?.groundFog?.enabled === true ||
+    demandScene.aerialPerspective === true
   );
 }
 

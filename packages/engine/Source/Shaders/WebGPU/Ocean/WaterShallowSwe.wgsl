@@ -31,6 +31,10 @@ struct CoastalSweParams {
   swellDirX: f32,
   swellDirY: f32,
   swellPhase: f32,
+  inflowU: f32,
+  inflowV: f32,
+  _padInflow0: f32,
+  _padInflow1: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: CoastalSweParams;
@@ -369,6 +373,8 @@ fn stepCoastalSweMain(
           qxT = etaS * c0 * params.swellDirX;
           qyT = etaS * c0 * params.swellDirY;
         }
+        qxT = qxT + h0 * params.inflowU;
+        qyT = qyT + h0 * params.inflowV;
         h = (1.0 - alpha) * h + alpha * fmax(0.0, h0 + etaS);
         qx = (1.0 - alpha) * qx + alpha * qxT;
         qy = (1.0 - alpha) * qy + alpha * qyT;

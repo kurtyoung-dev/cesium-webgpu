@@ -14,10 +14,7 @@
  */
 
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   defaultVariant,
   preprocess,
@@ -31,29 +28,15 @@ import {
   U2_CANDIDATE,
   buildModelParameters,
 } from "./lib/cloud-march-transfer-model.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(here, "..", "..");
-const shaderPath = path.join(
-  root,
-  "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
+// The march as the renderer compiles it: PROCEDURAL_CLOUDS_SOURCE through the
+// shared assembler (it includes CloudLightMarch.wgsl and
+// CloudWeatherMaterial.wgsl), line endings already normalised.
+const rawShaderSource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
 );
-const rawShaderSource = [
-  fs.readFileSync(shaderPath, "utf8"),
-  fs.readFileSync(
-    path.join(path.dirname(shaderPath), "CloudLightMarch.wgsl"),
-    "utf8",
-  ),
-  fs.readFileSync(
-    path.join(path.dirname(shaderPath), "CloudWeatherMaterial.wgsl"),
-    "utf8",
-  ),
-]
-  .join("\n")
-  .replace(
-    new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g"),
-    String.fromCharCode(10),
-  );
 const shaderSource = defaultVariant(rawShaderSource);
 const typedShaderSource = preprocess(
   rawShaderSource,

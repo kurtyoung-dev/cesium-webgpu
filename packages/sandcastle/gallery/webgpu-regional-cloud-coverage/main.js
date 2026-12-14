@@ -1,10 +1,9 @@
 import * as Cesium from "cesium";
 
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
-  contextOptions: { renderer: "webgpu" },
+  contextOptions: { renderer: "webgpu", useReverseZ: true },
   qualityPreset: "high",
-  timeline: false,
-  animation: false,
+  shouldAnimate: true,
 });
 
 const scene = viewer.scene;
@@ -14,7 +13,8 @@ window.viewer = viewer;
 const FIXED_ISO = "2026-06-21T18:00:00.000Z";
 const FIXED_TIME_MS = Date.parse(FIXED_ISO);
 viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(FIXED_ISO);
-viewer.clock.shouldAnimate = false;
+viewer.clock.shouldAnimate = true;
+viewer.clock.multiplier = 1.0;
 
 scene.highDynamicRange = true;
 scene.skyAtmosphere.show = true;
@@ -25,10 +25,10 @@ function createOfflineRegionalSource() {
   const width = 128;
   const height = 128;
   const bounds = {
-    west: Cesium.Math.toRadians(-100),
-    east: Cesium.Math.toRadians(-90),
-    south: Cesium.Math.toRadians(32),
-    north: Cesium.Math.toRadians(40),
+    west: Cesium.Math.toRadians(-106),
+    east: Cesium.Math.toRadians(-84),
+    south: Cesium.Math.toRadians(28),
+    north: Cesium.Math.toRadians(46),
   };
   const baseSource = new Cesium.SyntheticWeatherSource();
   return {
@@ -108,10 +108,10 @@ globe.defaultCloudCollection.volumetric.cloudCoverage = 0.55;
 globe.defaultCloudCollection.volumetric.cloudDensity = 0.45;
 
 viewer.camera.setView({
-  destination: Cesium.Cartesian3.fromDegrees(-95.0, 36.0, 1200000),
+  destination: Cesium.Cartesian3.fromDegrees(-95.0, 32.5, 650000),
   orientation: {
-    heading: Cesium.Math.toRadians(15),
-    pitch: Cesium.Math.toRadians(-38),
+    heading: Cesium.Math.toRadians(0),
+    pitch: Cesium.Math.toRadians(-56),
     roll: 0,
   },
 });

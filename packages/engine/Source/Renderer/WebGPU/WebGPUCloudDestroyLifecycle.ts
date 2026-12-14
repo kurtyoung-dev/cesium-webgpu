@@ -14,6 +14,7 @@ import {
   createCloudTemporalHistorySample,
   createCloudTemporalHistoryState,
 } from "./WebGPUCloudTemporalHistory.js";
+import { ShaderDefineExt2 } from "./WebGPUShaderDefines.js";
 import {
   CLOUD_HALF_FORMAT,
   cloudFrameAttempts,
@@ -323,6 +324,32 @@ export function invalidateCloudFrameMask(context: CesiumGraphicsContext): void {
   cache.maskReceiptGeneration = 0;
 }
 
+/**
+ * Whether the planet-centred cloud shell lies wholly outside one frustum plane
+ * (plane.w < -outerR), so the frame has no cloud to march.
+ */
+export function cloudShellOutsideFrustum(
+  frameState: CesiumFrameState,
+  config: CloudVolumetricsConfig,
+): boolean {
+  const planes = frameState.cullingVolume?.planes;
+  if (planes === undefined || planes.length === 0) {
+    return false;
+  }
+  const outerR =
+    6378137.0 +
+    Math.max(
+      config.cloudLayerTop ?? 4000.0,
+      config.cloudIndependentWeatherLayers === true ? 32768.0 : 0.0,
+    );
+  for (let p = 0; p < planes.length; p++) {
+    if (planes[p].w < -outerR) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function finishNegativeCloudFrameAttempt(
   value: unknown,
   reason: CloudNegativeReason,
@@ -504,6 +531,26 @@ export function destroyProceduralCloudResources(
     cache.marchPipelines.clear();
     cache.marchModules = null;
     cache.marchPipelineLayout = null;
+    cache.marchPipelineLayoutClipmap = null;
+    cache.toroidalClipmap?.destroy();
+    cache.toroidalClipmap = null;
+    if (cache.quarterTexture) {
+      destroyCloudGpuResource(
+        context,
+        cache.quarterTexture,
+        "Cloud quarter-res checkerboard target",
+      );
+      cache.quarterTexture = null;
+      cache.quarterView = null;
+      cache.quarterWidth = 0;
+      cache.quarterHeight = 0;
+    }
+    cache.checkerboardActive = false;
+    cache.temporalCheckerboardPipeline = null;
+    cache.temporalCheckerboardBgl = null;
+    cache.temporalCheckerboardBindGroups = [null, null];
+    cache.temporalCheckerboardSourceView = null;
+    cache.temporalCheckerboardDepthView = null;
     cache.pipeline = null;
     cache.uniformBuffer = null;
     cache.bindGroupLayout = null;
@@ -864,9 +911,15 @@ export function ensureCloudMaskResources(
     cache.maskShaderModule &&
     cache.bindGroupLayout
   ) {
+    const useClipmapGroup1 =
+      ((cache.selectedMarchDefinesExt2 ?? 0) &
+        ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !==
+        0 && Boolean(cache.toroidalClipmap?.bindGroupLayout);
     const layout = device.createPipelineLayout({
       label: "ProceduralClouds mask pipeline layout",
-      bindGroupLayouts: [cache.bindGroupLayout],
+      bindGroupLayouts: useClipmapGroup1
+        ? [cache.bindGroupLayout, cache.toroidalClipmap!.bindGroupLayout]
+        : [cache.bindGroupLayout],
     });
     cache.maskPipeline = device.createRenderPipeline({
       label: "ProceduralClouds mask pipeline",

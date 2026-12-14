@@ -127,18 +127,20 @@ const CELESTIAL_MAX_ROUGHNESS = 1.0;
  * @returns {CelestialWaterTail} The packed tail.
  * @private
  */
+const INACTIVE_CELESTIAL_WATER_TAIL = Object.freeze({
+  enable: 0.0,
+  roughness: 0.0,
+  sunIntensity: 0.0,
+  sinAngularRadius: 0.0,
+  moonDirection: Object.freeze({ x: 0.0, y: 0.0, z: 0.0 }),
+  moonPhase: 0.0,
+  moonIntensity: 0.0,
+  moonSinAngularRadius: 0.0,
+});
+
 function resolveCelestialWaterTail(controls, moonDirection, moonPhaseFraction) {
   if (controls?.enabled !== true) {
-    return {
-      enable: 0.0,
-      roughness: 0.0,
-      sunIntensity: 0.0,
-      sinAngularRadius: 0.0,
-      moonDirection: { x: 0.0, y: 0.0, z: 0.0 },
-      moonPhase: 0.0,
-      moonIntensity: 0.0,
-      moonSinAngularRadius: 0.0,
-    };
+    return INACTIVE_CELESTIAL_WATER_TAIL;
   }
 
   const requestedRoughness = controls.roughness;

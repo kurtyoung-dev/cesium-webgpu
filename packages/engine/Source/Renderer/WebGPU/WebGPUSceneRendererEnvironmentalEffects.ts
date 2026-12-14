@@ -508,22 +508,49 @@ export function executeEnvironmentalEffects(
 
   // 1. Procedural clouds. Every full-screen stage consumes the previous graph
   // result and writes the opposite texture. A culled/not-ready stage returns
-  // false and therefore does not advance the graph.
+  // false and therefore does not advance the graph. Where the context was
+  // created with `pruneFrustumSliceWork` and clouds are the sole SDR
+  // environmental stage, with no following fullscreen or precipitation stage,
+  // they composite straight into the swapchain view, which skips the ping
+  // target and the terminal canvas blit.
   if (fullscreen?.cloud && composition) {
     const cloudFR = cloudFrame.renderer;
     const preparation = cloudFrame.preparation;
     if (cloudFR?.executePreparedCloudFrame && preparation) {
+      const weatherSceneCheck = scene as Parameters<
+        typeof resolveViewPrecipitation
+      >[0];
+      const soleCloudDirectCanvas =
+        context._options?.pruneFrustumSliceWork === true &&
+        !preTonemapHdr &&
+        !fullscreen.outlines &&
+        !fullscreen.contact &&
+        !fullscreen.reflections &&
+        !fogActive &&
+        !fullscreen.aurora &&
+        !hasViewPrecipitationDemand(weatherSceneCheck) &&
+        context.currentTextureView !== null &&
+        context.currentTextureView !== undefined &&
+        composition.sourceView !== context.currentTextureView;
+      const cloudTargetView = soleCloudDirectCanvas
+        ? context.currentTextureView!
+        : composition.targetView;
       try {
         const recorded = cloudFR.executePreparedCloudFrame(
           context,
           frameState,
           composition.sourceView,
           cloudFrame.depthView ?? depthView,
-          composition.targetView,
+          cloudTargetView,
           preparation,
         );
         cloudContributed = recorded;
-        commitEnvironmentalFullscreenStage(composition, recorded);
+        if (soleCloudDirectCanvas && recorded) {
+          compositionPresented = true;
+          context.markCanvasContentWritten?.();
+        } else {
+          commitEnvironmentalFullscreenStage(composition, recorded);
+        }
       } catch (e: unknown) {
         reportCloudLifecycleError(
           context,
@@ -749,14 +776,20 @@ export function executeEnvironmentalEffects(
       try {
         fogFR.update(context, frameState, scene);
         if (fogFR.composite) {
+          const fogDepthView = cloudFrame.depthView ?? depthView;
+          const usingCanonicalLogDepth =
+            cloudFrame.depthView !== null &&
+            cloudFrame.depthView !== undefined &&
+            cloudFrame.depthView !== depthView;
           const recorded =
             (fogFR.composite as unknown as (...args: unknown[]) => unknown)(
               context,
               frameState,
               composition.sourceView,
-              depthView,
+              fogDepthView,
               composition.targetView,
               targetFormat,
+              usingCanonicalLogDepth,
             ) === true;
           commitEnvironmentalFullscreenStage(composition, recorded);
         }

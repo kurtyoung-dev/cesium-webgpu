@@ -81,7 +81,7 @@ const ENTRY_SOURCE = [
 ].join("\n");
 
 const REAL_MODULES =
-  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUGlobeSurfaceRenderer.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts webgpuTypeHelpers.ts FeatureRendererKey.js Globe.js findGlobeHeightTile.js GlobeSurfaceTileProvider.js GlobeWater.js WaterRegionCollection.ts OctreeNode.js GlobeSurfaceWeathering.ts GlobeWaterDiveGate.js GlobeWaterOcean.js GlobeNightImagery.js GlobeOceanWaveClock.js CelestialWaterReflection.js OceanSurfacePrimitive.js OceanSurfacePrimitiveHelpers.js SceneMode.js ShadowMode.js".split(
+  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUOceanWeatherCoupling.ts WebGPUGlobeSurfaceRenderer.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts webgpuTypeHelpers.ts FeatureRendererKey.js Globe.js findGlobeHeightTile.js GlobeSurfaceTileProvider.js GlobeWater.js WaterRegionCollection.ts OctreeNode.js GlobeSurfaceWeathering.ts GlobeWaterDiveGate.js GlobeWaterOcean.js GlobeNightImagery.js GlobeOceanWaveClock.js CelestialWaterReflection.js OceanSurfacePrimitive.js OceanSurfacePrimitiveHelpers.js SceneMode.js ShadowMode.js".split(
     " ",
   );
 
@@ -453,6 +453,8 @@ function buildFftLidDiscardEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
       input: {
         v_height: vHeight,
         v_positionEC: V4(posEC[0], posEC[1], posEC[2], 1.0),
+        // The vertex stage writes length(v_positionEC).
+        v_distance: Math.hypot(posEC[0], posEC[1], posEC[2]),
       },
       waterMask,
       lidPositionDx: V3(...face.dx),
@@ -492,6 +494,9 @@ function checkFftLidDropsSkirts(wgslSrc) {
     const at = (vHeight, pos, mask, face) =>
       lid(2100.0, mask, datum + vHeight, pos, ID_COLS, datum, face);
     const inside = [600, 500, -35];
+    // The delivered lid drops the globe's own sea only on an open-ocean texel
+    // (mask > 0.97) within 650 m of the eye.
+    const insideNear = [300, 250, -35];
     const outside = [2200, 600, -35];
     const say = (text) => `${text} (datum ${datum})`;
     for (const skirtDepth of [2.4, 9.6, 30.0, 38.2]) {
@@ -535,17 +540,29 @@ function checkFftLidDropsSkirts(wgslSrc) {
       ),
     );
     assert.equal(
-      at(0.0, inside, 0.9, HORIZONTAL_FACE),
+      at(0.0, insideNear, 0.98, HORIZONTAL_FACE),
       true,
       say("the globe's own sea at the datum inside the core is discarded"),
     );
     assert.equal(
-      at(1.5, inside, 0.9, HORIZONTAL_FACE),
+      at(1.5, insideNear, 0.98, HORIZONTAL_FACE),
       true,
       say("the globe's own sea within the lid band is discarded"),
     );
     assert.equal(
-      at(0.0, outside, 0.9, HORIZONTAL_FACE),
+      at(0.0, inside, 0.98, HORIZONTAL_FACE),
+      false,
+      say(
+        "the sea inside the core but 650 m or more from the eye keeps drawing",
+      ),
+    );
+    assert.equal(
+      at(0.0, insideNear, 0.9, HORIZONTAL_FACE),
+      false,
+      say("a sea texel below the open-ocean mask keeps drawing"),
+    );
+    assert.equal(
+      at(0.0, outside, 0.98, HORIZONTAL_FACE),
       false,
       say("the sea outside the core keeps drawing"),
     );
@@ -744,8 +761,8 @@ test("end-to-end 3D FFT lid discard: Globe.beginFrame -> OceanSurfacePrimitive.u
 
   const evalDiscard = buildFftLidDiscardEvaluator(ENHANCED_UW_WGSL);
   for (const [mask, vh, pos, want, msg] of [
-    [0.9, 0.0, [600, 500, -35], true, "inside core"],
-    [0.9, 0.0, [2200, 600, -35], false, "outside core"],
+    [0.98, 0.0, [300, 250, -35], true, "inside core"],
+    [0.98, 0.0, [2200, 600, -35], false, "outside core"],
     [0.9, 4.5, [300, 200, -30], false, "coastal >=2m"],
     [0.1, 0.0, [300, 200, -35], false, "dry land"],
   ]) {
@@ -756,9 +773,17 @@ test("end-to-end 3D FFT lid discard: Globe.beginFrame -> OceanSurfacePrimitive.u
     );
   }
   assert.equal(cam3D[267], 0.0, "an ellipsoid globe packs a 0 m datum");
+  // The capture variant carries no lid discard; its one read of the FFT core
+  // is the coastal seabed colour blend.
+  assert.equal(ENHANCED_CAPTURE_WGSL.includes("deepOpenOceanDiscard"), false);
+  assert.equal(ENHANCED_CAPTURE_WGSL.includes("fftHorizontalEnu"), false);
   assert.equal(
-    ENHANCED_CAPTURE_WGSL.includes("camera.waterCameraControl.z > 0.0"),
-    false,
+    ENHANCED_CAPTURE_WGSL.split("camera.waterCameraControl.z > 0.0").length - 1,
+    1,
+  );
+  assert.match(
+    ENHANCED_CAPTURE_WGSL,
+    /let insideFftLid =\s*camera\.waterCameraControl\.z > 0\.0 &&/,
   );
 });
 
@@ -799,7 +824,7 @@ function checkFftLidOnGeoidTerrain(wgslSrc) {
     assert.equal(geoidFloats[266], 2100.0);
     assert.equal(geoidFloats[267], Math.fround(geoidN));
     const evalDiscard = buildFftLidDiscardEvaluator(wgslSrc);
-    const lid = (vHeight, pos, mask = 0.9) =>
+    const lid = (vHeight, pos, mask = 0.98) =>
       evalDiscard(
         geoidFloats[266],
         mask,
@@ -809,27 +834,27 @@ function checkFftLidOnGeoidTerrain(wgslSrc) {
         geoidFloats[267],
       );
     assert.equal(
-      lid(geoidN, [600, 500, -35]),
+      lid(geoidN, [300, 250, -35]),
       true,
       "geoid sea inside the core is discarded",
     );
     assert.equal(
-      lid(geoidN + 1.5, [600, 500, -35]),
+      lid(geoidN + 1.5, [300, 250, -35]),
       true,
       "within 2 m of the geoid datum",
     );
     assert.equal(
-      lid(geoidN + 4.64, [600, 500, -35]),
+      lid(geoidN + 4.64, [300, 250, -35]),
       false,
       "a 4.6 m coast above the geoid sea stays",
     );
     assert.equal(
-      lid(0.0, [600, 500, -35]),
+      lid(0.0, [300, 250, -35]),
       false,
       "land at the ellipsoid, 100 m above the geoid sea, stays",
     );
     assert.equal(lid(geoidN, [2200, 600, -35]), false, "outside the core");
-    assert.equal(lid(geoidN, [600, 500, -35], 0.1), false, "dry land");
+    assert.equal(lid(geoidN, [300, 250, -35], 0.1), false, "dry land");
     // The same camera over ellipsoid terrain packs a 0 m datum and keeps the
     // ellipsoid cases.
     const ellipsoidFloats = pack(undefined, 22);
@@ -837,9 +862,9 @@ function checkFftLidOnGeoidTerrain(wgslSrc) {
     const lidEllipsoid = (vHeight) =>
       evalDiscard(
         ellipsoidFloats[266],
-        0.9,
+        0.98,
         vHeight,
-        [600, 500, -35],
+        [300, 250, -35],
         ID_COLS,
         ellipsoidFloats[267],
       );
@@ -857,7 +882,7 @@ test("3D FFT lid drops the tile skirts under the FFT ocean on water texels insid
 test("INERTNESS MUTANT — the round-1 lid predicate (only fragments within 2 m of the datum) turns the skirt check RED", () => {
   const start = ENHANCED_UW_WGSL.indexOf("let lidHeightAboveDatum");
   const anchor =
-    "        lidHeightAboveDatum < 2.0 &&\n        (lidHeightAboveDatum > -2.0 || lidSkirtWall)\n";
+    "        lidHeightAboveDatum < 2.0 &&\n        deepOpenOceanDiscard\n";
   assert.ok(start >= 0);
   assert.equal(ENHANCED_UW_WGSL.split(anchor).length - 1, 1);
   const roundOne = ENHANCED_UW_WGSL.replace(
@@ -871,11 +896,11 @@ test("INERTNESS MUTANT — the round-1 lid predicate (only fragments within 2 m 
 
 test("INERTNESS MUTANT — a lid that drops everything below the band on a water texel turns the seabed case RED", () => {
   const anchor =
-    "        lidHeightAboveDatum < 2.0 &&\n        (lidHeightAboveDatum > -2.0 || lidSkirtWall)\n";
+    "        lidHeightAboveDatum < 2.0 &&\n        deepOpenOceanDiscard\n";
   assert.equal(ENHANCED_UW_WGSL.split(anchor).length - 1, 1);
   const dropAll = ENHANCED_UW_WGSL.replace(
     anchor,
-    "        lidHeightAboveDatum < 2.0\n",
+    "        lidHeightAboveDatum < 2.0 &&\n        waterMask > 0.80\n",
   );
   assert.throws(() => checkFftLidDropsSkirts(dropAll), {
     code: "ERR_ASSERTION",
@@ -890,6 +915,61 @@ test("INERTNESS MUTANT — a lid that drops everything below the band on a water
 
 test("3D FFT lid discard on geoid terrain compares the fragment with the resolved sea-level datum the camera packs", () => {
   checkFftLidOnGeoidTerrain(ENHANCED_UW_WGSL);
+});
+
+// With no FFT core published (`waterCameraControl.z` = 0: the ocean opt-in is
+// off) the lid cannot discard, on any mask, height, face or datum that drops
+// inside a 2,100 m core.
+function checkFftLidGatedByCore(wgslSrc) {
+  const lid = buildFftLidDiscardEvaluator(wgslSrc);
+  const cases = [];
+  for (const datum of [0.0, -101.64]) {
+    for (const mask of [0.98, 0.9]) {
+      for (const vHeight of [0.0, 1.5, -2.4, -38.2]) {
+        for (const face of [HORIZONTAL_FACE, SKIRT_FACE]) {
+          for (const pos of [
+            [300, 250, -35],
+            [600, 500, -35],
+          ]) {
+            cases.push([mask, datum + vHeight, pos, datum, face]);
+          }
+        }
+      }
+    }
+  }
+  const dropped = cases.filter(([mask, h, pos, datum, face]) =>
+    lid(2100.0, mask, h, pos, ID_COLS, datum, face),
+  );
+  assert.ok(dropped.length > 0, "the same cases drop inside a 2,100 m core");
+  for (const [mask, h, pos, datum, face] of cases) {
+    assert.equal(
+      lid(0.0, mask, h, pos, ID_COLS, datum, face),
+      false,
+      `no FFT core: mask ${mask}, height ${h} m, datum ${datum} m keeps drawing`,
+    );
+  }
+}
+
+test("3D FFT lid: with no FFT core published (waterCameraControl.z = 0, the ocean opt-in off) the predicate cannot discard", () => {
+  checkFftLidGatedByCore(ENHANCED_UW_WGSL);
+});
+
+test("INERTNESS MUTANT — the lid's two core gates widened to a fixed 2,100 m turn the opt-in-off check RED", () => {
+  const outer =
+    "        OVR_GLOBE_ALLOW_DISCARD &&\n        camera.waterCameraControl.z > 0.0 &&\n";
+  const inner = "if (length(fftHorizontalEnu) < camera.waterCameraControl.z) {";
+  assert.equal(ENHANCED_UW_WGSL.split(outer).length - 1, 1);
+  assert.equal(ENHANCED_UW_WGSL.split(inner).length - 1, 1);
+  const ungated = ENHANCED_UW_WGSL.replace(
+    outer,
+    "        OVR_GLOBE_ALLOW_DISCARD &&\n        camera.waterCameraControl.z >= 0.0 &&\n",
+  ).replace(
+    inner,
+    "if (length(fftHorizontalEnu) < camera.waterCameraControl.z + 2100.0) {",
+  );
+  assert.throws(() => checkFftLidGatedByCore(ungated), {
+    code: "ERR_ASSERTION",
+  });
 });
 
 test("INERTNESS MUTANT — comparing the lid's fragment height with the ellipsoid again turns the geoid lid check RED", () => {

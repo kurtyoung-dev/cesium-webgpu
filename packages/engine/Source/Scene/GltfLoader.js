@@ -794,7 +794,32 @@ function getPackedTypedArray(gltf, accessor, bufferViewTypedArray) {
   const componentsLength = count * componentCount;
 
   if (byteStride === defaultByteStride) {
-    // Copy the typed array and let the underlying ArrayBuffer be freed
+    const byteLength = componentsLength * componentByteLength;
+    if (
+      bufferViewTypedArray.BYTES_PER_ELEMENT === 1 &&
+      byteOffset >= 0 &&
+      byteOffset % componentByteLength === 0 &&
+      byteOffset + byteLength <= bufferViewTypedArray.length
+    ) {
+      // Copy only this accessor's byte range so the full GLB / bufferView
+      // ArrayBuffer can be freed and multi-attribute bufferViews are not
+      // duplicated in full per attribute. Taken only for a range that a view
+      // over the whole buffer view would also accept, so the elements are the
+      // same either way.
+      const sliced = bufferViewTypedArray.slice(
+        byteOffset,
+        byteOffset + byteLength,
+      );
+      return ComponentDatatype.createArrayBufferView(
+        componentType,
+        sliced.buffer,
+        0,
+        componentsLength,
+      );
+    }
+
+    // Copy the typed array and let the underlying ArrayBuffer be freed. A
+    // misaligned or out-of-range accessor fails here, in the view constructor.
     bufferViewTypedArray = new Uint8Array(bufferViewTypedArray);
     return ComponentDatatype.createArrayBufferView(
       componentType,

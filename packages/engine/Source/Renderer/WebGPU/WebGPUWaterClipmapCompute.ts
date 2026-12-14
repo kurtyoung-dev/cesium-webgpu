@@ -204,15 +204,18 @@ export function prepareWaterClipmapGpuInputs(
     srcBathyDepths = new Float32Array(1);
   }
 
-  const sdfRadius = clamp(p.sdfRadiusTexels ?? 2, 0, 6) | 0;
+  const wetEdt = p.wetSideCoastEdt === true && (hasRgba || hasMask);
+  const sdfRadius = clamp(p.sdfRadiusTexels ?? 2, 0, wetEdt ? 14 : 6) | 0;
   const applySdf =
     options?.applySdf !== undefined
       ? options.applySdf
         ? 1
         : 0
-      : !hasRgba && !hasMask
-        ? 1
-        : 0;
+      : wetEdt
+        ? 2
+        : !hasRgba && !hasMask
+          ? 1
+          : 0;
   const envelopeRadius = Math.max(
     sdfRadius + 1,
     Math.min(CLIPMAP_GPU_MAX_DIM, (options?.envelopeRadius ?? 16) | 0),

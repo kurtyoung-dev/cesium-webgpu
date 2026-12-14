@@ -7,6 +7,7 @@ import {
 } from "@cesium/core";
 import Resource from "../Core/Resource.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
+import { HYDRO_FLOW_WEBGL_VEL_MAX_MPS } from "./HydroFlowClipmap.js";
 import { mulberry32 } from "./Weather/SeededRandom.js";
 
 const TWO_PI = 2.0 * Math.PI;
@@ -83,12 +84,21 @@ class FlowFieldWindLayer {
   constructor(options) {
     options = options ?? Frozen.EMPTY_OBJECT;
 
-    if (!defined(options.url) && !defined(options.image)) {
+    const hydroFlowClipmap = options.hydroFlowClipmap;
+    if (
+      !defined(options.url) &&
+      !defined(options.image) &&
+      !defined(hydroFlowClipmap)
+    ) {
       throw new DeveloperError(
-        "FlowFieldWindLayer requires options.url or options.image.",
+        "FlowFieldWindLayer requires options.url, options.image, or options.hydroFlowClipmap.",
       );
     }
-    if (defined(options.image) && !defined(options.metadata)) {
+    if (
+      defined(options.image) &&
+      !defined(options.metadata) &&
+      !defined(hydroFlowClipmap)
+    ) {
       throw new DeveloperError(
         "FlowFieldWindLayer requires options.metadata when options.image is supplied.",
       );
@@ -105,22 +115,32 @@ class FlowFieldWindLayer {
 
     // ── Simulation / appearance dials (read by the feature renderer each
     // frame, so they can be tuned live). Underscore-prefixed = renderer ABI.
+    const isOceanMode = defined(hydroFlowClipmap);
     this._particleCount = options.particleCount ?? 65536;
-    this._speedScale = options.speedScale ?? 0.0002;
+    this._speedScale = options.speedScale ?? (isOceanMode ? 0.0022 : 0.0002);
     this._lifetime = options.lifetime ?? 120;
     this._dropRate = options.dropRate ?? 0.003;
-    this._maxSpeed = options.maxSpeed ?? 40;
-    this._heightOffset = options.heightOffset ?? 15000;
+    this._maxSpeed = options.maxSpeed ?? (isOceanMode ? 2.0 : 40);
+    this._heightOffset = options.heightOffset ?? (isOceanMode ? 1500 : 15000);
     this._pixelSize = options.pixelSize ?? 2.5;
     this._alpha = options.alpha ?? 0.9;
     this._colorSlow = Color.clone(
-      options.colorSlow ?? new Color(0.1, 0.35, 1.0, 1.0),
+      options.colorSlow ??
+        (isOceanMode
+          ? new Color(0.05, 0.45, 0.85, 1.0)
+          : new Color(0.1, 0.35, 1.0, 1.0)),
     );
-    this._colorFast = Color.clone(options.colorFast ?? Color.WHITE);
+    this._colorFast = Color.clone(
+      options.colorFast ??
+        (isOceanMode ? new Color(0.32, 0.98, 0.92, 1.0) : Color.WHITE),
+    );
     this._seed = options.seed ?? 1;
 
-    // ── Velocity field state (populated by the async load). ──
+    // ── Velocity field state (populated by async load or HydroFlowClipmap). ──
+    this._hydroFlowClipmap = hydroFlowClipmap;
+    this._hydroFlowVersionSeen = -1;
     this._velocityImage = options.image;
+    this._velocityRgbaBytes = undefined;
     this._velocityWidth = 0;
     this._velocityHeight = 0;
     this._velocityReady = false;
@@ -140,7 +160,9 @@ class FlowFieldWindLayer {
     if (defined(options.metadata)) {
       this._applyMetadata(options.metadata);
     }
-    if (defined(options.image) && defined(options.metadata)) {
+    if (defined(hydroFlowClipmap)) {
+      this._syncFromHydroFlowClipmap();
+    } else if (defined(options.image) && defined(options.metadata)) {
       // Pre-decoded image path: ready immediately.
       this._velocityReady = true;
       this._velocityVersion++;
@@ -235,10 +257,37 @@ class FlowFieldWindLayer {
     }
   }
 
+  _syncFromHydroFlowClipmap() {
+    const clipmap = this._hydroFlowClipmap;
+    if (!defined(clipmap) || !clipmap.enabled || clipmap.isDestroyed()) {
+      return;
+    }
+    if (clipmap.version === this._hydroFlowVersionSeen && this._velocityReady) {
+      return;
+    }
+    const w = clipmap.ring0Width;
+    const h = clipmap.ring0Height;
+    const atlas = clipmap.getWebGLAtlasBytes();
+    const ring0Len = w * h * 4;
+    if (!defined(atlas) || atlas.byteLength < ring0Len) {
+      return;
+    }
+    this._velocityRgbaBytes = atlas.subarray(0, ring0Len);
+    this._velocityWidth = w;
+    this._velocityHeight = h;
+    this._uMin = -HYDRO_FLOW_WEBGL_VEL_MAX_MPS;
+    this._uMax = HYDRO_FLOW_WEBGL_VEL_MAX_MPS;
+    this._vMin = -HYDRO_FLOW_WEBGL_VEL_MAX_MPS;
+    this._vMax = HYDRO_FLOW_WEBGL_VEL_MAX_MPS;
+    this._hydroFlowVersionSeen = clipmap.version;
+    this._velocityReady = true;
+    this._velocityVersion++;
+  }
+
   _maybeReady() {
-    // Both the image and the metadata (dimensions + min/max) must be present.
+    // Both the image (or raw RGBA8 velocity slice) and the metadata must be present.
     if (
-      defined(this._velocityImage) &&
+      (defined(this._velocityImage) || defined(this._velocityRgbaBytes)) &&
       this._velocityWidth > 0 &&
       this._velocityHeight > 0
     ) {
@@ -253,6 +302,9 @@ class FlowFieldWindLayer {
   update(frameState) {
     if (this.show === false || this._particleCount === 0) {
       return;
+    }
+    if (defined(this._hydroFlowClipmap)) {
+      this._syncFromHydroFlowClipmap();
     }
     // The image resolves on a separate promise than the metadata; flip ready
     // once both have landed (cheap re-check each frame until ready).

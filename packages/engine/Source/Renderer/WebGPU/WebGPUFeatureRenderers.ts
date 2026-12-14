@@ -232,6 +232,8 @@ import {
   reprojectWebMercatorWebGPU,
   reprojectImageSourceWebGPU,
   uploadAndReprojectMercatorImage,
+  uploadMercatorImageWebGPU,
+  enqueueMercatorReprojectionWebGPU,
 } from "./WebGPUImageryReprojection.js";
 
 // SSR, Weather, and Procedural Clouds are also lazy — see the
@@ -816,12 +818,24 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
   });
 
   // ── Imagery ──
+  // The deferred Mercator upload and the batched reprojection hooks are
+  // registered only for a context created with `batchedImageryUploads`.
+  // Without them the imagery layer uploads and reprojects each tile when it
+  // is ready, with no per-frame cap.
+  const batchedImageryUploads =
+    context._options?.batchedImageryUploads === true;
   context.registerFeatureRenderer(FeatureRendererKey.IMAGERY_REPROJECTION, {
     init: initWebGPUImageryReprojection,
     destroy: destroyWebGPUImageryReprojectionResources,
     reproject: reprojectWebMercatorWebGPU,
     reprojectFromImage: reprojectImageSourceWebGPU,
     uploadAndReproject: uploadAndReprojectMercatorImage,
+    ...(batchedImageryUploads
+      ? {
+          uploadMercator: uploadMercatorImageWebGPU,
+          reprojectFromMercator: enqueueMercatorReprojectionWebGPU,
+        }
+      : {}),
   });
 
   // NOTE: FeatureRendererKey.GROUND_ATMOSPHERE (29) is retired — ground

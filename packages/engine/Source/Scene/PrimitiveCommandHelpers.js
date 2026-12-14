@@ -517,8 +517,14 @@ function updateAndQueueCommands(
       }
     }
 
-    // WebGPU: Update and queue pick commands
-    if (allowPicking && defined(pickCommands) && pickCommands.length > 0) {
+    // WebGPU: Update and queue pick commands only during pick passes so normal
+    // render frames skip redundant RTE matrix + pick camera writeBuffer traffic.
+    if (
+      passes.pick &&
+      allowPicking &&
+      defined(pickCommands) &&
+      pickCommands.length > 0
+    ) {
       const pickLength = pickCommands.length;
       for (let k = 0; k < pickLength; ++k) {
         const pickCommand = pickCommands[k];

@@ -17,10 +17,14 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 
 export interface SSRTemporalFilterState {
+  shaderModule: GPUShaderModule | null;
   pipeline: GPURenderPipeline | null;
   pipelineMrt: GPURenderPipeline | null;
+  pipelineCompositeMrt: GPURenderPipeline | null;
   bgl: GPUBindGroupLayout | null;
+  bglComposite: GPUBindGroupLayout | null;
   layout: GPUPipelineLayout | null;
+  layoutComposite: GPUPipelineLayout | null;
   ubo: GPUBuffer | null;
   sampler: GPUSampler | null;
   rawTexture: GPUTexture | null;
@@ -29,6 +33,9 @@ export interface SSRTemporalFilterState {
   historyViews: [GPUTextureView | null, GPUTextureView | null];
   cachedBindGroups: [GPUBindGroup | null, GPUBindGroup | null];
   cachedDepthViews: [GPUTextureView | null, GPUTextureView | null];
+  cachedCompositeBindGroups: [GPUBindGroup | null, GPUBindGroup | null];
+  cachedCompositeDepthViews: [GPUTextureView | null, GPUTextureView | null];
+  cachedCompositeColorViews: [GPUTextureView | null, GPUTextureView | null];
   historyIndex: 0 | 1;
   hasValidHistory: boolean;
   width: number;
@@ -65,10 +72,14 @@ function multiplyMat4(
 
 export function createSSRTemporalFilterState(): SSRTemporalFilterState {
   return {
+    shaderModule: null,
     pipeline: null,
     pipelineMrt: null,
+    pipelineCompositeMrt: null,
     bgl: null,
+    bglComposite: null,
     layout: null,
+    layoutComposite: null,
     ubo: null,
     sampler: null,
     rawTexture: null,
@@ -77,6 +88,9 @@ export function createSSRTemporalFilterState(): SSRTemporalFilterState {
     historyViews: [null, null],
     cachedBindGroups: [null, null],
     cachedDepthViews: [null, null],
+    cachedCompositeBindGroups: [null, null],
+    cachedCompositeDepthViews: [null, null],
+    cachedCompositeColorViews: [null, null],
     historyIndex: 0,
     hasValidHistory: false,
     width: 0,
@@ -143,6 +157,9 @@ function ensureTemporalTargets(
   state.rawHeight = rawH;
   state.cachedBindGroups = [null, null];
   state.cachedDepthViews = [null, null];
+  state.cachedCompositeBindGroups = [null, null];
+  state.cachedCompositeDepthViews = [null, null];
+  state.cachedCompositeColorViews = [null, null];
 
   if (!state.bgl) {
     state.bgl = makeBindGroupLayout(device, "SSR Temporal BGL", [
@@ -179,6 +196,8 @@ function ensureTemporalTargets(
       label: "SSR Temporal Shader",
       code: SSRTemporalFilterWGSL,
     });
+    state.shaderModule = mod;
+    state.pipelineCompositeMrt = null;
     state.pipeline = device.createRenderPipeline({
       label: "SSR Temporal Pipeline",
       layout: state.layout,
@@ -205,6 +224,48 @@ function ensureTemporalTargets(
   state.format = format;
 }
 
+function ensureCompositePipeline(
+  device: GPUDevice,
+  state: SSRTemporalFilterState,
+): void {
+  if (!state.format || !state.shaderModule) {
+    return;
+  }
+  if (!state.bglComposite) {
+    state.bglComposite = makeBindGroupLayout(
+      device,
+      "SSR Temporal Composite BGL",
+      [
+        texture(0, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+        texture(1, Stage.FRAGMENT),
+        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+        sampler(3, Stage.FRAGMENT),
+        uniformBuffer(4, Stage.FRAGMENT),
+        texture(5, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+      ],
+    );
+  }
+  if (!state.layoutComposite) {
+    state.layoutComposite = device.createPipelineLayout({
+      label: "SSR Temporal Composite PL",
+      bindGroupLayouts: [state.bglComposite],
+    });
+  }
+  if (!state.pipelineCompositeMrt) {
+    state.pipelineCompositeMrt = device.createRenderPipeline({
+      label: "SSR Temporal Composite MRT Pipeline",
+      layout: state.layoutComposite,
+      vertex: { module: state.shaderModule, entryPoint: "vertexMain" },
+      fragment: {
+        module: state.shaderModule,
+        entryPoint: "fragmentMainCompositeMrt",
+        targets: [{ format: state.format }, { format: state.format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+  }
+}
+
 export function resolveSSRIntermediateOutputView(
   device: GPUDevice,
   state: SSRTemporalFilterState,
@@ -229,10 +290,13 @@ export function executeSSRTemporalResolve(
   logActiveFloat: number,
   logNear: number,
   logFar: number,
+  colorView?: GPUTextureView | null,
+  resetHistory: boolean = false,
 ): boolean {
   if (!state.pipeline || !state.rawView || !state.ubo) {
     return false;
   }
+  const useComposite = Boolean(colorView) && state.rawWidth < state.width;
   const u = state.uniformData;
   if (previousViewProjection && inverseView) {
     multiplyMat4(previousViewProjection, inverseView, u, 0);
@@ -258,8 +322,8 @@ export function executeSSRTemporalResolve(
   u[33] = state.height;
   u[34] = 1.0 / Math.max(state.width, 1);
   u[35] = 1.0 / Math.max(state.height, 1);
-  u[36] = 0.85;
-  u[37] = state.hasValidHistory ? 1.0 : 0.0;
+  u[36] = useComposite ? 0.72 : 0.85;
+  u[37] = state.hasValidHistory && !resetHistory ? 1.0 : 0.0;
   u[38] = logActiveFloat;
   u[39] = 0.0;
   u[40] = logNear;
@@ -272,6 +336,57 @@ export function executeSSRTemporalResolve(
   const nextIdx: 0 | 1 = prevIdx === 0 ? 1 : 0;
   const prevHistory = state.historyViews[prevIdx] ?? state.rawView;
   const nextHistory = state.historyViews[nextIdx];
+
+  if (useComposite && colorView && nextHistory) {
+    ensureCompositePipeline(device, state);
+    if (state.pipelineCompositeMrt && state.bglComposite) {
+      let cbg = state.cachedCompositeBindGroups[prevIdx];
+      if (
+        !cbg ||
+        state.cachedCompositeDepthViews[prevIdx] !== depthView ||
+        state.cachedCompositeColorViews[prevIdx] !== colorView
+      ) {
+        cbg = device.createBindGroup({
+          layout: state.bglComposite,
+          entries: [
+            { binding: 0, resource: state.rawView },
+            { binding: 1, resource: prevHistory },
+            { binding: 2, resource: depthView },
+            { binding: 3, resource: state.sampler! },
+            { binding: 4, resource: { buffer: state.ubo } },
+            { binding: 5, resource: colorView },
+          ],
+        });
+        state.cachedCompositeBindGroups[prevIdx] = cbg;
+        state.cachedCompositeDepthViews[prevIdx] = depthView;
+        state.cachedCompositeColorViews[prevIdx] = colorView;
+      }
+      const pass = encoder.beginRenderPass({
+        label: "SSR Half-Res Bilateral Composite MRT",
+        colorAttachments: [
+          {
+            view: outputView,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+          {
+            view: nextHistory,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+            storeOp: "store",
+          },
+        ],
+      });
+      pass.setPipeline(state.pipelineCompositeMrt);
+      pass.setBindGroup(0, cbg);
+      pass.draw(3);
+      pass.end();
+      state.historyIndex = nextIdx;
+      state.hasValidHistory = true;
+      return true;
+    }
+  }
   let bg = state.cachedBindGroups[prevIdx];
   if (!bg || state.cachedDepthViews[prevIdx] !== depthView) {
     bg = device.createBindGroup({
@@ -369,10 +484,17 @@ export function destroySSRTemporalFilterState(
   state.historyViews = [null, null];
   state.cachedBindGroups = [null, null];
   state.cachedDepthViews = [null, null];
+  state.cachedCompositeBindGroups = [null, null];
+  state.cachedCompositeDepthViews = [null, null];
+  state.cachedCompositeColorViews = [null, null];
+  state.shaderModule = null;
   state.pipeline = null;
   state.pipelineMrt = null;
+  state.pipelineCompositeMrt = null;
   state.bgl = null;
+  state.bglComposite = null;
   state.layout = null;
+  state.layoutComposite = null;
   state.sampler = null;
   state.hasValidHistory = false;
 }

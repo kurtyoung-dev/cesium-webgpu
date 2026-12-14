@@ -177,8 +177,10 @@ export function createBindGroupLayouts(host: LayoutsHost): void {
       // Binding 11: draped-vector flat-word lookup (`array<u32>`).
       // Binding 13: tile-UV exact `ClippingPolygon` lookup (`array<u32>`),
       // kept separate from binding 12 (`GlobeToroidalClipmapUniforms`).
+      // Binding 14: shared two-ring `HydroFlowClipmap` read-only storage buffer.
       storageBuffer(11, Stage.FRAGMENT, { readOnly: true }),
       storageBuffer(13, Stage.FRAGMENT, { readOnly: true }),
+      storageBuffer(14, Stage.FRAGMENT, { readOnly: true }),
     ],
   );
 
@@ -205,6 +207,7 @@ export function createBindGroupLayouts(host: LayoutsHost): void {
         minBindingSize: TOROIDAL_CLIPMAP_UNIFORM_BYTES,
       }),
       storageBuffer(13, Stage.FRAGMENT, { readOnly: true }),
+      storageBuffer(14, Stage.FRAGMENT, { readOnly: true }),
     ],
   );
 

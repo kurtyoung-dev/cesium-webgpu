@@ -644,8 +644,8 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
   assert.equal(entry10.resource, customShadowView);
   assert.equal(
     log.liveBuffers().length,
-    29,
-    "29 live GPU buffers: the merge loop's 26, the two downsample parameter buffers and the Stockham layer-parameter buffer",
+    31,
+    '31 live GPU buffers: the merge loop\'s 26, the two downsample parameter buffers, the Stockham layer-parameter buffer, "Ocean hydro-flow disabled placeholder (80 B)" and "Ocean toroidal clipmap UBO (192 B)"',
   );
 
   const atmoFloats = new Float32Array(
@@ -655,6 +655,17 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
   );
   assert.equal(atmoFloats[16], 1.0);
   assert.ok(atmoFloats[43] > 0.3);
+  const synProbe = prim._octSkyProbe;
+  assert.deepEqual(
+    Array.from(atmoFloats.slice(24, 40)),
+    Array.from(synProbe.weights.slice(0, 16), (w) => Math.fround(w)),
+    "ad[24..39] carry the synoptic oct sky probe's weights, not the live analytic fallback probe",
+  );
+  assert.equal(
+    atmoFloats[43],
+    Math.fround(Math.max(0.0, Math.min(1.0, synProbe.blendWeight))),
+    "ad[43] is the synoptic oct sky probe's blend weight, not the live analytic fallback's 0.86",
+  );
 
   const cleanSurface = stripComments(preprocess(surfaceSrc, 0, 0));
   const surfaceConsts = readConstants(cleanSurface);

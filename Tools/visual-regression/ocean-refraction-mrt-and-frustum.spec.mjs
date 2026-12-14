@@ -345,7 +345,7 @@ function assertRefractionAndBackdropOpacity(surfaceSrc = WGSL_SURFACE) {
   );
   assert.ok(
     Math.abs(
-      composeOceanSurfaceAlpha(0.12, 0.0, 1.0, foreground.w > 0.5) - 0.28,
+      composeOceanSurfaceAlpha(0.12, 0.0, 1.0, foreground.w > 0.5) - 0.16,
     ) < 1e-6,
   );
 
@@ -1289,8 +1289,9 @@ test("6. BEHAVIOURAL MUTANTS: M-D1, MY-1, MY-3, MY-11, MY-12, MY-15a, and MY-15b
     { code: "ERR_ASSERTION" },
   );
 
+  // The render pipeline descriptor moved, unchanged, into the setup companion.
   const mY12 = mutation(
-    "WebGPUOceanRenderer.ts",
+    "WebGPUOceanPipelineSetup.ts",
     "emitsGBuffer: mrtActive,",
     "emitsGBuffer: false,",
   );
@@ -1306,8 +1307,8 @@ test("6. BEHAVIOURAL MUTANTS: M-D1, MY-1, MY-3, MY-11, MY-12, MY-15a, and MY-15b
     WGSL_SURFACE,
     (s) =>
       s.replace(
-        "let surfaceAlpha = select(fallbackAlpha, edgeAlpha, backdropValid);",
-        "let surfaceAlpha = fallbackAlpha;",
+        "return select(clamp(closeAlpha + foam * 0.90, 0.16, 1.0) * edgeAlpha, edgeAlpha, backdropValid);",
+        "return clamp(closeAlpha + foam * 0.90, 0.16, 1.0) * edgeAlpha;",
       ),
     "MY-15a force fallbackAlpha",
   );
@@ -1319,8 +1320,8 @@ test("6. BEHAVIOURAL MUTANTS: M-D1, MY-1, MY-3, MY-11, MY-12, MY-15a, and MY-15b
     WGSL_SURFACE,
     (s) =>
       s.replace(
-        "let surfaceAlpha = select(fallbackAlpha, edgeAlpha, backdropValid);",
-        "let surfaceAlpha = edgeAlpha;",
+        "return select(clamp(closeAlpha + foam * 0.90, 0.16, 1.0) * edgeAlpha, edgeAlpha, backdropValid);",
+        "return edgeAlpha;",
       ),
     "MY-15b force edgeAlpha without backdrop",
   );
@@ -1491,8 +1492,8 @@ test("10. W3-D8: the ocean reads, at draw time, the depth the pre-ocean repack w
   await rejectsWithAssertion(async () => {
     const r = await runFrustumLoopScenario(
       exactlyOnceInLoop(
-        "((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||",
-        "((false && hasDeferredOceanSurface && oceanRefractionDepthView === null) ||",
+        "((hasDeferredOceanSurface &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null) ||",
+        "((false &&\n        hasDeferredOceanSurface &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null) ||",
       ),
       { oceanFrusta: [0], scenePicking: false },
     );
@@ -1502,8 +1503,8 @@ test("10. W3-D8: the ocean reads, at draw time, the depth the pre-ocean repack w
   await rejectsWithAssertion(async () => {
     const r = await runFrustumLoopScenario(
       exactlyOnceInLoop(
-        "        host._globeDepth.executeUpdateDepth(enc, depthSource);\n        host._resumeScenePass(context);\n        // The packed target",
-        "        host._resumeScenePass(context);\n        // The packed target",
+        "        host._globeDepth.executeUpdateDepth(enc, depthSource);\n        // Without `pruneWork` the scene pass",
+        "        // Without `pruneWork` the scene pass",
       ),
       { oceanFrusta: [0] },
     );
@@ -1708,8 +1709,8 @@ test("11c. INERTNESS MUTANTS: a whole copy in every ocean frustum, the kept-fram
   await assert.rejects(
     assertFrameCumulativeRefractionDepth(
       exactlyOnceInLoop(
-        "      if (\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
-        "      if (\n        false &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+        "      if (\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+        "      if (\n        false &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
       ),
     ),
     {
@@ -1779,7 +1780,7 @@ test("12. INERTNESS MUTANTS: the ocean routed back to the post-clear packed view
   await rejectsWithAssertion(() =>
     cleared(
       exactlyOnceInLoop(
-        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
+        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
         "    const oceanReadsGlobePassDepth = true;",
       ),
     ),
@@ -1952,7 +1953,7 @@ function assertNoSurfaceTexelIsAnAbsorbedColumn(surfaceSrc = WGSL_SURFACE) {
           edgeAlpha,
           foreground.w > 0.5,
         ) -
-          0.28 * edgeAlpha,
+          0.16 * edgeAlpha,
       ) < 1e-6,
       `${name}: a foreground texel composes to the fallback alpha floor`,
     );
@@ -2507,8 +2508,8 @@ const D2_MUTANTS = {
   },
   A3: {
     note: "the snapshot copy taken where the globe keeps its sea",
-    from: "      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&",
-    to: "      hasDeferredOceanSurface &&\n      config.clearGlobeDepth &&",
+    from: "      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&",
+    to: "      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      config.clearGlobeDepth &&",
     red: ["C1", "C3", "C7c", "C9a", "C9c", "C11c"],
     reason: {
       cleared: /no packed depth is copied/,
@@ -2588,7 +2589,7 @@ const D2_MUTANTS = {
 // decision block this change reworked.
 const TEST_12_ANCHORS = {
   "oceanReadsGlobePassDepth = true":
-    "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
+    "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
   "snapshot never taken": "        if (oceanReadsGlobePassDepth) {",
   "hand-off to null":
     "setOceanRefractionDepthView(context, oceanRefractionDepthView);",
@@ -3186,8 +3187,8 @@ const RECORD_MUTANTS = {
     (text) =>
       replaceOnce(
         text,
-        '    entry.pipeline &&\n    GLOBE_SEA_LID_TOPOLOGIES.has(\n      entry.descriptor?.primitive?.topology ?? "triangle-list",\n    ) &&\n    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY\n',
-        "    entry.pipeline\n",
+        '    entry.pipeline &&\n    GLOBE_SEA_LID_TOPOLOGIES.has(\n      entry.descriptor?.primitive?.topology ?? "triangle-list",\n    ) &&\n    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY &&\n',
+        "    entry.pipeline &&\n",
       ),
   ),
   // The depth-only front-face pre-pass dropped from the record.

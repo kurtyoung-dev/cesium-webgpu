@@ -9,6 +9,13 @@ import {
 import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import MortonOrder from "../Core/MortonOrder.js";
 import TideModel from "../Core/TideModel.js";
+import {
+  applyCdlodNeighborEdgeMasksAndMorph,
+  clampLongitudeToInterval,
+  reconcileCoarseEdgeCornerTides,
+  spatialKey,
+  wrapDeltaLongitude,
+} from "./EllipsoidalOceanQuadtreeSeams.ts";
 import type {
   CandidateNode,
   EllipsoidalOceanLeafNode,
@@ -50,7 +57,7 @@ export const CDLOD_NODE_BUFFER_BYTES =
 export const CDLOD_INDIRECT_NODE_BUFFER_BYTES =
   CDLOD_MAX_INDIRECT_CANDIDATES * CDLOD_NODE_STRIDE_BYTES;
 export const CDLOD_DEFAULT_MAX_LEAVES = 116;
-export const CDLOD_MORPH_START_RATIO = 0.935;
+export const CDLOD_MORPH_START_RATIO = 0.78;
 
 export const MAX_OCEAN_HULL_EXCLUSIONS = 8;
 export const HULL_EXCLUSION_STRIDE_FLOATS = 16;
@@ -58,7 +65,6 @@ export const HULL_EXCLUSION_STRIDE_BYTES = HULL_EXCLUSION_STRIDE_FLOATS * 4;
 export const OCEAN_HULL_EXCLUSION_BUFFER_BYTES =
   MAX_OCEAN_HULL_EXCLUSIONS * HULL_EXCLUSION_STRIDE_BYTES;
 
-const TWO_PI = Math.PI * 2.0;
 const HALF_PI = Math.PI * 0.5;
 
 export type {
@@ -72,22 +78,6 @@ export type {
 import type { OceanHullExclusionInput } from "./OceanHullExclusions.js";
 
 export type { OceanHullExclusionInput };
-
-function wrapDeltaLongitude(deltaRad: number): number {
-  const d = deltaRad % TWO_PI;
-  return d > Math.PI ? d - TWO_PI : d < -Math.PI ? d + TWO_PI : d;
-}
-
-function clampLongitudeToInterval(
-  lonRad: number,
-  westRad: number,
-  eastRad: number,
-): number {
-  const mid = 0.5 * (westRad + eastRad),
-    halfSpan = 0.5 * (eastRad - westRad);
-  const d = wrapDeltaLongitude(lonRad - mid);
-  return d <= -halfSpan ? westRad : d >= halfSpan ? eastRad : mid + d;
-}
 
 export function wgs84GeodeticToCartesianF64(
   lonRad: number,
@@ -345,6 +335,11 @@ export class EllipsoidalOceanQuadtree {
   private readonly _levelNodesA: CandidateNode[] = [];
   private readonly _levelNodesB: CandidateNode[] = [];
   private readonly _finalCandidates: CandidateNode[] = [];
+  private readonly _balanceLookup = new Map<number, number>();
+  private readonly _edgeMaskLookup = new Map<number, number>();
+  private readonly _edgeMasksScratch = new Uint16Array(
+    CDLOD_MAX_INDIRECT_CANDIDATES,
+  );
 
   private _acquireCandidate(): CandidateNode {
     if (this._candidateCursor < this._candidatePool.length) {
@@ -464,10 +459,11 @@ export class EllipsoidalOceanQuadtree {
           nextLevelNodes.length +
           (currentLevelNodes.length - i - 1) +
           4;
+        const splitBudget = Math.max(24, maxLeaves - 16);
         const shouldSplit =
           (node.minDist < splitRange ||
-            (lvl < 3 && projectedTotal <= maxLeaves)) &&
-          projectedTotal <= maxLeaves;
+            (lvl < 3 && projectedTotal <= splitBudget)) &&
+          projectedTotal <= splitBudget;
         if (!shouldSplit) {
           finalCandidates.push(node);
           continue;
@@ -556,6 +552,118 @@ export class EllipsoidalOceanQuadtree {
       }
       if (finalCandidates.length === 0) {
         break;
+      }
+    }
+
+    // Drain ALL 2:1 quadtree level-balance violations before leaf packing so
+    // every LOD seam snaps cleanly via the 8-bit bidirectional edge mask with
+    // zero T-junctions or 2-level vertical tears near meridians.
+    for (
+      let pass = 0;
+      pass < 48 && finalCandidates.length + 3 <= maxLeaves;
+      pass++
+    ) {
+      const lookup = this._balanceLookup;
+      lookup.clear();
+      let lvlMask = 0;
+      for (let i = 0; i < finalCandidates.length; i++) {
+        const c = finalCandidates[i]!;
+        const lvl = c.level;
+        lvlMask |= 1 << lvl;
+        lookup.set(spatialKey(lvl, (c.rootIndex << lvl) + c.x, c.y), i);
+      }
+      const toSplitIndices: number[] = [];
+      const seenSplit = new Set<number>();
+      for (let i = 0; i < finalCandidates.length; i++) {
+        const f = finalCandidates[i]!;
+        const fLvl = f.level;
+        if (fLvl < 2) {
+          continue;
+        }
+        const dim = 1 << fLvl;
+        const twoDim = dim << 1;
+        const gx = (f.rootIndex << fLvl) + f.x;
+        const fy = f.y;
+        for (let cLvl = 0; cLvl <= fLvl - 2; cLvl++) {
+          if ((lvlMask & (1 << cLvl)) === 0) {
+            continue;
+          }
+          const shift = fLvl - cLvl;
+          const mask = (1 << shift) - 1;
+          if ((gx & mask) === 0) {
+            const wGx = gx === 0 ? twoDim - 1 : gx - 1;
+            const idx = lookup.get(
+              spatialKey(cLvl, wGx >>> shift, fy >>> shift),
+            );
+            if (idx !== undefined && !seenSplit.has(idx)) {
+              seenSplit.add(idx);
+              toSplitIndices.push(idx);
+            }
+          }
+          if (((gx + 1) & mask) === 0) {
+            const eGx = gx + 1 === twoDim ? 0 : gx + 1;
+            const idx = lookup.get(
+              spatialKey(cLvl, eGx >>> shift, fy >>> shift),
+            );
+            if (idx !== undefined && !seenSplit.has(idx)) {
+              seenSplit.add(idx);
+              toSplitIndices.push(idx);
+            }
+          }
+          if (fy > 0 && (fy & mask) === 0) {
+            const idx = lookup.get(
+              spatialKey(cLvl, gx >>> shift, (fy - 1) >>> shift),
+            );
+            if (idx !== undefined && !seenSplit.has(idx)) {
+              seenSplit.add(idx);
+              toSplitIndices.push(idx);
+            }
+          }
+          if (fy + 1 < dim && ((fy + 1) & mask) === 0) {
+            const idx = lookup.get(
+              spatialKey(cLvl, gx >>> shift, (fy + 1) >>> shift),
+            );
+            if (idx !== undefined && !seenSplit.has(idx)) {
+              seenSplit.add(idx);
+              toSplitIndices.push(idx);
+            }
+          }
+        }
+      }
+      if (toSplitIndices.length === 0) {
+        break;
+      }
+      // Split highest indices first so swap-pop never invalidates pending indices.
+      toSplitIndices.sort((a, b) => b - a);
+      for (
+        let s = 0;
+        s < toSplitIndices.length && finalCandidates.length + 3 <= maxLeaves;
+        s++
+      ) {
+        const splitIdx = toSplitIndices[s]!;
+        const chosen = finalCandidates[splitIdx]!;
+        const last = finalCandidates.pop()!;
+        if (splitIdx < finalCandidates.length) {
+          finalCandidates[splitIdx] = last;
+        }
+        for (let dy = 0; dy < 2; dy++) {
+          for (let dx = 0; dx < 2; dx++) {
+            const child = buildCandidate(
+              chosen.rootIndex,
+              chosen.level + 1,
+              chosen.x * 2 + dx,
+              chosen.y * 2 + dy,
+              cameraPosWC,
+              camLonRad,
+              camLatRad,
+              options.cullingVolume,
+              this._acquireCandidate(),
+            );
+            if (child.visible) {
+              finalCandidates.push(child);
+            }
+          }
+        }
       }
     }
 
@@ -695,6 +803,12 @@ export class EllipsoidalOceanQuadtree {
         this._packedGpuData,
       );
       if (Array.isArray(wasmLeaves)) {
+        applyCdlodNeighborEdgeMasksAndMorph(
+          wasmLeaves,
+          this._packedGpuData,
+          this._edgeMaskLookup,
+          this._edgeMasksScratch,
+        );
         this._activeLeaves = wasmLeaves;
         this._leafOctree = null;
         this._leafOctreeEllipsoid = ellipsoid;
@@ -766,6 +880,12 @@ export class EllipsoidalOceanQuadtree {
       this._packedGpuData = new Float32Array(Math.min(cap, neededFloats));
     }
     packCdlodLeavesGpuBuffer(leaves, this._packedGpuData);
+    applyCdlodNeighborEdgeMasksAndMorph(
+      leaves,
+      this._packedGpuData,
+      this._edgeMaskLookup,
+      this._edgeMasksScratch,
+    );
     this._activeLeaves = leaves;
     this._leafOctree = null;
     this._leafOctreeEllipsoid = ellipsoid;
@@ -811,95 +931,6 @@ export class EllipsoidalOceanQuadtree {
       centerWC,
       radiusMeters,
     );
-  }
-}
-
-const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
-const spatialKey = (lvl: number, gx: number, y: number): number =>
-  lvl * 4294967296 + gx * 65536 + y;
-
-function reconcileCoarseEdgeCornerTides(
-  leaves: EllipsoidalOceanLeafNode[],
-): void {
-  if (leaves.length < 2) {
-    return;
-  }
-  const buckets: EllipsoidalOceanLeafNode[][] = Array.from(
-    { length: CDLOD_MAX_LEVEL + 1 },
-    (): EllipsoidalOceanLeafNode[] => [],
-  );
-  const table = new Map<number, EllipsoidalOceanLeafNode>();
-  let levelMask = 0;
-  for (let i = 0; i < leaves.length; i++) {
-    const lf = leaves[i]!;
-    const lvl = Math.max(0, Math.min(CDLOD_MAX_LEVEL, lf.level | 0));
-    buckets[lvl]!.push(lf);
-    levelMask |= 1 << lvl;
-    table.set(spatialKey(lvl, (lf.rootIndex << lvl) + lf.x, lf.y), lf);
-  }
-  for (let fLvl = 1; fLvl <= CDLOD_MAX_LEVEL; fLvl++) {
-    const fineList = buckets[fLvl]!;
-    if (fineList.length === 0) {
-      continue;
-    }
-    const dim = 1 << fLvl;
-    const twoDim = dim << 1;
-    for (let fi = 0; fi < fineList.length; fi++) {
-      const f = fineList[fi]!;
-      const gx = (f.rootIndex << fLvl) + f.x;
-      const fy = f.y;
-      for (let cLvl = 0; cLvl < fLvl; cLvl++) {
-        if ((levelMask & (1 << cLvl)) === 0) {
-          continue;
-        }
-        const shift = fLvl - cLvl;
-        const mask = (1 << shift) - 1;
-        const inv = 1.0 / (1 << shift);
-        const ft = f.cornerTides;
-        if ((gx & mask) === 0) {
-          const wGx = gx === 0 ? twoDim - 1 : gx - 1;
-          const c = table.get(spatialKey(cLvl, wGx >>> shift, fy >>> shift));
-          if (c) {
-            const ly = fy & mask,
-              ct = c.cornerTides;
-            ft.sw = lerp(ct.se, ct.ne, ly * inv);
-            ft.nw = lerp(ct.se, ct.ne, (ly + 1) * inv);
-          }
-        }
-        if (((gx + 1) & mask) === 0) {
-          const eGx = gx + 1 === twoDim ? 0 : gx + 1;
-          const c = table.get(spatialKey(cLvl, eGx >>> shift, fy >>> shift));
-          if (c) {
-            const ly = fy & mask,
-              ct = c.cornerTides;
-            ft.se = lerp(ct.sw, ct.nw, ly * inv);
-            ft.ne = lerp(ct.sw, ct.nw, (ly + 1) * inv);
-          }
-        }
-        if (fy > 0 && (fy & mask) === 0) {
-          const c = table.get(
-            spatialKey(cLvl, gx >>> shift, (fy - 1) >>> shift),
-          );
-          if (c) {
-            const lx = gx & mask,
-              ct = c.cornerTides;
-            ft.sw = lerp(ct.nw, ct.ne, lx * inv);
-            ft.se = lerp(ct.nw, ct.ne, (lx + 1) * inv);
-          }
-        }
-        if (fy + 1 < dim && ((fy + 1) & mask) === 0) {
-          const c = table.get(
-            spatialKey(cLvl, gx >>> shift, (fy + 1) >>> shift),
-          );
-          if (c) {
-            const lx = gx & mask,
-              ct = c.cornerTides;
-            ft.nw = lerp(ct.sw, ct.se, lx * inv);
-            ft.ne = lerp(ct.sw, ct.se, (lx + 1) * inv);
-          }
-        }
-      }
-    }
   }
 }
 

@@ -653,12 +653,15 @@ test("CLN-3: Hillaire (2016) near-vs-far nocturnal horizon haze separation keeps
 });
 
 test("Mutants M1..M4: defeating Kasten-Young chromatic star reddening, WebGL lunar glare washout, coastal night-light reflection, or near-far night haze turns red", () => {
-  const surfaceRaw = SHADERS.surface();
+  // The star glint and the coastal night glow reach the surface through
+  // include chunks, so the surface mutants mutate the text with its includes
+  // expanded.
+  const surfaceExpanded = preprocess(SHADERS.surface(), 0);
   const globeFsRaw = SHADERS.globeFs();
 
   assertInertnessMutantTurnsRed(
     "M1-kasten-young-reddening",
-    surfaceRaw,
+    surfaceExpanded,
     [
       [
         "let slantTrans = exp2(-vec3<f32>(0.068, 0.118, 0.215) * (max(airmass - 1.0, 0.0) * INV_LN2));",
@@ -718,7 +721,7 @@ test("Mutants M1..M4: defeating Kasten-Young chromatic star reddening, WebGL lun
 
   assertInertnessMutantTurnsRed(
     "M3-ocean-coastal-night-glow",
-    surfaceRaw,
+    surfaceExpanded,
     [
       [
         "return vec3<f32>(1.0, 0.72, 0.38) * (coastalGlowIntensity * shoreGate * clamp(fresnel, 0.02, 1.0) * streakBoost * clamp(nightGate, 0.0, 1.0) * clamp(cloudTransmittance, 0.15, 1.0) * 0.22);",
@@ -748,7 +751,7 @@ test("Mutants M1..M4: defeating Kasten-Young chromatic star reddening, WebGL lun
 
   assertInertnessMutantTurnsRed(
     "M4-nocturnal-horizon-haze",
-    surfaceRaw,
+    surfaceExpanded,
     [
       [
         "return baseColor * nearDarkKeep + vec3<f32>(0.016, 0.024, 0.044) * horizonBand;",

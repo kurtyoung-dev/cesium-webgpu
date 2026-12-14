@@ -58,6 +58,7 @@ import {
   type GlobePipelineEntry,
 } from "./WebGPUGlobeSurfaceTypes.js";
 import {
+  isGlobePipelineLiddingSea,
   quantizedStrideFor,
   resolvePriorOceanTierSyncPipeline,
   scheduleOceanTier2WarmTask,
@@ -411,11 +412,25 @@ export function resolveGlobePipelineEntry(
   }
   const pipelineCache = host._centralPipelineCache;
   if (pipelineCache) {
+    const cacheRev = pipelineCache.cacheRevision;
+    if (
+      entry.pending &&
+      typeof cacheRev === "number" &&
+      entry._pendingCheckedRev === cacheRev
+    ) {
+      if (entry.fallbackPipeline) {
+        return entry.fallbackPipeline;
+      }
+      return null;
+    }
     if (
       entry.pending &&
       typeof pipelineCache.isPipelinePending === "function" &&
       pipelineCache.isPipelinePending(entry.descriptor)
     ) {
+      if (typeof cacheRev === "number") {
+        entry._pendingCheckedRev = cacheRev;
+      }
       return entry.fallbackPipeline ?? null;
     }
     const sync = pipelineCache.getPipelineSync(entry.descriptor);
@@ -631,6 +646,49 @@ export function selectPipeline(
     }
     host._pipelineCache.set(cacheKey, entry);
     entryWasJustCreated = true;
+  } else if (
+    !entry.pipeline &&
+    host._enhancedOceanEnabled &&
+    host._underwaterOpticsEnabled &&
+    !useClipDistances &&
+    entry.priorTierPromoted !== true &&
+    !isGlobePipelineLiddingSea(entry.fallbackPipeline)
+  ) {
+    // While Tier 2 (`enhOceanUw`) is still compiling, upgrade a Tier 0
+    // fallback to Tier 1 (`enhOcean`) as soon as Tier 1 resolves so the
+    // sea-lid discard engages immediately instead of waiting on Tier 2.
+    // Re-probe only when the central pipeline cache revision changes so
+    // pending tiles do not rebuild 3 descriptors + cache keys every frame.
+    const cacheRev = host._centralPipelineCache?.cacheRevision;
+    if (
+      typeof cacheRev !== "number" ||
+      entry._priorTierCheckedRev !== cacheRev
+    ) {
+      if (typeof cacheRev === "number") {
+        entry._priorTierCheckedRev = cacheRev;
+      }
+      const promoted = resolvePriorOceanTierSyncPipeline(
+        host,
+        cacheKey,
+        (enhanced, underwater, waterProviderParity) =>
+          buildPipelineDescriptor(
+            withOceanTier(host, enhanced, underwater, waterProviderParity),
+            isQuantized,
+            hasNormals,
+            hasWebMercatorT,
+            isBlend,
+            strideBytes,
+            DebugFragmentMode.NONE,
+            false,
+            hasGeodeticSurfaceNormals,
+            disableCulling,
+          ),
+      );
+      if (promoted) {
+        entry.fallbackPipeline = promoted;
+        entry.priorTierPromoted = true;
+      }
+    }
   }
   const pipeline = resolveGlobePipelineEntry(host, entry);
 

@@ -27,7 +27,10 @@ import type {
   ImageryGPUTexture,
   WebGPUGlobeLogicalCounters,
 } from "./WebGPUGlobeSurfaceTypes.js";
-import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
+import {
+  isComputeMipGenerationEnabled,
+  WebGPUMipmapGenerator,
+} from "./WebGPUMipmapGenerator.js";
 import type { WebGPUSharedImageryRealizations } from "./WebGPUSharedImageryRealizations.js";
 import { getShareableImagerySourceIdentity } from "../ImagerySourceIdentity.js";
 export {
@@ -606,6 +609,13 @@ function createUploadedImageryTexture(
   needsFlipY: boolean,
   mipLevelCount: number,
 ): GPUTexture {
+  // Storage binding usage only where a compute pass writes the mip chain,
+  // that is for a context created with `computeMipGeneration`.
+  const storageBit = !isComputeMipGenerationEnabled(device)
+    ? 0
+    : typeof GPUTextureUsage !== "undefined"
+      ? GPUTextureUsage.STORAGE_BINDING
+      : 0x08;
   const texture = device.createTexture({
     label: `Globe ${cacheKey}`,
     size: [width, height],
@@ -614,7 +624,8 @@ function createUploadedImageryTexture(
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.COPY_DST |
-      GPUTextureUsage.RENDER_ATTACHMENT,
+      GPUTextureUsage.RENDER_ATTACHMENT |
+      storageBit,
   });
   try {
     device.queue.copyExternalImageToTexture(

@@ -320,10 +320,13 @@ function packRealTileAndCameraPhases(rectangle, enhanced = true) {
 }
 
 function buildWorldPhaseEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
+  // The slice stops before the hydro-flow block (binding 14); the wrappers
+  // bind its locals at their values with no hydro source (header0.x = 0:
+  // flow inactive, zero current, zero hydro tide shift).
   const worldRepSlice = sliceExactlyOnce(
     wgslSrc,
     "let worldRep1 = tile.oceanWavePhaseA.xy + euvLocal * OCEAN_OCTAVE_REPEATS_1;",
-    "if (showOceanWaves && waveIntensityFade > 1.0e-5)",
+    "let hydroFlowActive = hydroFlowBuffer.header0.x > 0.5;",
   );
   const subHarmonicSlice = sliceExactlyOnce(
     wgslSrc,
@@ -428,6 +431,10 @@ fn __evalWorldLockedContinuum(uv: vec2<f32>, sphereDir: vec3<f32>, t: f32, enuFr
   let euvDx = vec2<f32>(1.0e-5, 0.0);
   let euvDy = vec2<f32>(0.0, 1.0e-5);
   ${worldRepSlice}
+  let hydroFlowActive = false;
+  let hydroFlow = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  let hydroCosLatInv = 1.0;
+  let oceanCurrentShift = vec2<f32>(0.0, 0.0);
   ${subHarmonicSlice}
   ${microSlice}
   let riverFlowAdvection = vec2<f32>(0.0, 0.0);
@@ -1354,6 +1361,7 @@ function buildRiverAndOpticsEvaluators(wgslSrc = ENHANCED_UW_WGSL) {
       let coastalWashSuppress = max(flightToSurfaceHandover, allAltitudeCoastGate);
       let multiBiomeGate = 0.0; let nonSwampBiomeWeight = 0.0; let hypersalineWeight = 0.0;
       let swampBiomeGate = 0.0; let tidalShift = 0.0; let tidalWaterMask = waterMaskValue;
+      let hydroFlowActive = false; let tidalWaterMaskHydro = tidalWaterMask;
       ${ochreMaskSlice.replace("hasHydroRgba && hydroTypeCode == 9u", "isHydroRiver")}
       return coastalEffectiveMask;
     }`,
@@ -1689,11 +1697,26 @@ test("INERTNESS MUTANT — coupling the glint roughness to the Toksvig variance 
 // texture. The bilinear mask sample is computed here too, with texel centres
 // at +0.5 as the sampler has them.
 function buildRiverEdgeEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
+  // The shader computes the fraction only under its guard (a river texel or a
+  // partly-water fragment); otherwise the fraction keeps its 0.0 start. The
+  // guard's condition is read from the shader and the fraction evaluated as
+  // select(0.0, mix(...), guard); the guard's closing brace is dropped.
+  const guard = sliceExactlyOnce(
+    wgslSrc,
+    "if (isFragRiver || (rawWaterMask > 0.001",
+    ") {\n",
+  ).slice("if (".length);
   const fraction = sliceExactlyOnce(
     wgslSrc,
     "let riverTc = waterUV * wmDim - 0.5;",
     "      }\n      var wideBoundaryMask",
-  ).replace("fragRiverFraction = mix(", "let fragRiverFraction = mix(");
+  )
+    .replace(/\n\s*\}\s*$/, "")
+    .replace(
+      "fragRiverFraction = mix(",
+      "let fragRiverFraction = select(0.0, mix(",
+    )
+    .replace(/riverF\.y\);\s*$/, `riverF.y), ${guard});`);
   const oneLine = (anchor) =>
     `${sliceExactlyOnce(wgslSrc, anchor, ";\n").trimEnd()};`;
   const body = [

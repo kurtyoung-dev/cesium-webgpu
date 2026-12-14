@@ -78,13 +78,9 @@ export const SHADER_READER_ALLOWLIST = Object.freeze({
     "raw read of CloudDensityDomain.wgsl, ProceduralClouds.wgsl, ProceduralSkyCubemap.wgsl and 4 more; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/visual-regression/cloud-density-lod.spec.mjs":
     "raw read of CloudDensityDomain.wgsl, ProceduralClouds.wgsl, ProceduralSkyCubemap.wgsl and 1 more; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
-  "Tools/visual-regression/cloud-genus-morphology.spec.mjs":
-    "raw read of ProceduralClouds.wgsl, CloudViewIntegration.wgsl, CloudDensityDomain.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/visual-regression/cloud-march-emission.spec.mjs":
     "raw read of ProceduralClouds.wgsl, CloudViewIntegration.wgsl, CloudReconstructionAttachments.wgsl and 1 more; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/visual-regression/cloud-march-transfer.spec.mjs":
-    "raw read of ProceduralClouds.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
-  "Tools/visual-regression/cloud-morphology-composition.spec.mjs":
     "raw read of ProceduralClouds.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/visual-regression/cloud-noise-mipmaps.spec.mjs":
     "raw read of CloudNoiseMipmap.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",

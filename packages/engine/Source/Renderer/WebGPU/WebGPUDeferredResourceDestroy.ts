@@ -7,12 +7,21 @@ export interface DeferredDestroyResource {
 class CloudResourceDestroyRequest {
   submitted = false;
   settled = false;
+  readonly resource: DeferredDestroyResource;
+  private readonly acknowledge: (success: boolean) => void;
+  private readonly callbackFailed: () => void;
 
+  // Plain fields rather than parameter properties, so Node's type stripping can
+  // load this module (and every module that imports it) in the specs.
   constructor(
-    readonly resource: DeferredDestroyResource,
-    private readonly acknowledge: (success: boolean) => void,
-    private readonly callbackFailed: () => void,
-  ) {}
+    resource: DeferredDestroyResource,
+    acknowledge: (success: boolean) => void,
+    callbackFailed: () => void,
+  ) {
+    this.resource = resource;
+    this.acknowledge = acknowledge;
+    this.callbackFailed = callbackFailed;
+  }
 
   destroy(): void {
     if (this.settled) {

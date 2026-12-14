@@ -183,8 +183,10 @@ const WEBGPU_ENTRY_SOURCE = [
   ...CORE_DEFAULTS,
 ].join("\n");
 
+// WebGPUOceanWeatherCoupling.ts is real: the camera-blocks packer reads its
+// storm lightning bounce (0 with no storm).
 const WEBGPU_REAL =
-  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts GlobeSurfaceWeathering.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
+  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUOceanWeatherCoupling.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts GlobeSurfaceWeathering.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
     " ",
   );
 

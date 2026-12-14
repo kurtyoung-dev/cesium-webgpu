@@ -18,6 +18,7 @@ import {
   preprocess,
   shaderDefines,
 } from "./lib/wgsl-variant.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 const cloudRecipe =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchRecipe.ts");
 const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
@@ -63,26 +64,28 @@ const cloudShaderPath = path.join(
   root,
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
 );
+// The march exactly as the renderer compiles it: every chunk of
+// PROCEDURAL_CLOUDS_SOURCE, in the renderer's order, through the shared
+// assembler. It already carries CloudDensityDomain.wgsl and
+// CloudMaterialFlow.wgsl, so no test prepends them again. Validation and
+// variant tests read this.
+const cloudMarchSource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
+);
+// The same chunks with ProceduralClouds.wgsl moved to the front, for the
+// source-shape tests: a first-match search then lands in the march's own file
+// before the preview chunks that carry #ifdef alternatives of the same
+// functions. WGSL declarations are order-free, so nothing is lost.
+const proceduralCloudsText = fs
+  .readFileSync(cloudShaderPath, "utf8")
+  .replace(/\r\n/g, "\n");
+const proceduralCloudsAt = cloudMarchSource.indexOf(proceduralCloudsText);
+assert.ok(proceduralCloudsAt > 0, "ProceduralClouds.wgsl is a whole chunk");
 const cloudShaderSource =
-  [
-    "CloudMarchSampling.wgsl",
-    "CloudSolarLighting.wgsl",
-    "CloudAerialTransport.wgsl",
-    "CloudAirLight.wgsl",
-    "CloudDensityFormation.wgsl",
-    "CloudDensityMoments.wgsl",
-    "CloudWeatherVertical.wgsl",
-    "CloudDeckResolve.wgsl",
-    "CloudRayEllipsoid.wgsl",
-    "CloudViewIntegration.wgsl",
-    "CloudLightMarch.wgsl",
-  ]
-    .map((name) =>
-      fs.readFileSync(path.join(path.dirname(cloudShaderPath), name), "utf8"),
-    )
-    .join("\n") +
+  cloudMarchSource.slice(proceduralCloudsAt) +
   "\n" +
-  fs.readFileSync(cloudShaderPath, "utf8");
+  cloudMarchSource.slice(0, proceduralCloudsAt);
 
 function functionSource(source, name) {
   const start = source.indexOf(`fn ${name}(`);
@@ -426,6 +429,43 @@ test("the CPU phase writer is packed, periodic, and allocation-free by contract"
   assert.doesNotMatch(writer, /\.slice\s*\(|\.map\s*\(|\.filter\s*\(/);
 });
 
+// Horizontal wind displacement in the geocentric local East-North-Up frame at
+// `origin`, written from the definition: longitude lambda and geocentric
+// latitude psi give east = (-sin lambda, cos lambda, 0) and
+// north = (-sin psi cos lambda, -sin psi sin lambda, cos psi).
+function enuWindDisplacement(origin, windEast, windNorth, advectionMeters) {
+  const [x, y, z] = origin;
+  const horizontal = Math.hypot(x, y);
+  assert.ok(horizontal > 1.0, "the oracle is defined away from the poles");
+  const lambda = Math.atan2(y, x);
+  const psi = Math.atan2(z, horizontal);
+  const east = [-Math.sin(lambda), Math.cos(lambda), 0.0];
+  const north = [
+    -Math.sin(psi) * Math.cos(lambda),
+    -Math.sin(psi) * Math.sin(lambda),
+    Math.cos(psi),
+  ];
+  const dEast = windEast * advectionMeters;
+  const dNorth = windNorth * advectionMeters;
+  return [0, 1, 2].map((axis) => east[axis] * dEast + north[axis] * dNorth);
+}
+
+test("ENU wind displacement stays in the local tangent plane", () => {
+  const origin = [-6_382_042.382917, 127_194.289311, 98_731.471];
+  const displacement = enuWindDisplacement(origin, 0.71, -0.34, 1000.0);
+  const radius = Math.hypot(...origin);
+  const up = origin.map((value) => value / radius);
+  const vertical = displacement.reduce(
+    (sum, value, axis) => sum + value * up[axis],
+    0,
+  );
+  assert.ok(Math.abs(vertical) < 1e-9, "no vertical component");
+  assert.ok(
+    Math.abs(Math.hypot(...displacement) - Math.hypot(710.0, 340.0)) < 1e-9,
+    "the horizontal length is the wind length",
+  );
+});
+
 test("CPU-f64 advection is folded before periodic phase down-cast", () => {
   const origin = [-6_382_042.382917, 127_194.289311, 98_731.471];
   const windX = 0.71;
@@ -448,12 +488,18 @@ test("CPU-f64 advection is folded before periodic phase down-cast", () => {
     windSpeed,
     timeSeconds,
   );
+  const displacement = enuWindDisplacement(
+    origin,
+    windX,
+    windY,
+    advectionMeters,
+  );
   writeCloudDensityOriginPhases(
     direct,
     0,
-    origin[0] + windX * advectionMeters,
-    origin[1],
-    origin[2] + windY * advectionMeters,
+    origin[0] + displacement[0],
+    origin[1] + displacement[1],
+    origin[2] + displacement[2],
     0.45,
   );
   assert.deepEqual(advected, direct);
@@ -485,13 +531,9 @@ test("encoded morphology origin is unwrapped, advected, and RTE-stable", () => {
   );
 
   const advection = windSpeed * timeSeconds;
+  const displacement = enuWindDisplacement(origin, windX, windY, advection);
   for (let component = 0; component < 3; component++) {
-    const windComponent =
-      component === 0
-        ? windX * advection
-        : component === 2
-          ? windY * advection
-          : 0;
+    const windComponent = displacement[component];
     const direct = Math.fround(
       (origin[component] + relative[component] + windComponent) *
         CLOUD_DENSITY_WORLD_TO_NOISE,
@@ -793,6 +835,27 @@ test("LIVE and bit-13-off preserve the literal legacy density route", () => {
   // route the same gate through the shared Domain helper. The original hashes
   // remain below and are checked after reversing only that exact call change.
   // Ordinary positive behavior and live/inert zero laws have separate callers.
+  //
+  // Re-frozen for the orbital macro blend: legacyCloudDensity and
+  // legacyCloudBaseDensity, with the macro route, blend the orbital macro base
+  // in above 30 km and feed it a synoptic coverage ramp when the weather map is
+  // on. It is a deliberate field change that moves the legacy and macro routes
+  // together. `currentLegacyHashes` pins the text as it stands; the earlier
+  // hashes are checked after removing exactly those two insertions, which
+  // proves the re-freeze is confined to them. `legacyBakedBase` is untouched.
+  const orbitalMacroInsertions = [
+    "  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);\n" +
+      "  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);\n",
+    "  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {\n" +
+      "    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.\n" +
+      "    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);\n" +
+      "    density = mix(\n" +
+      "      density,\n" +
+      "      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),\n" +
+      "      orbitalMacroBlend,\n" +
+      "    );\n" +
+      "  }\n",
+  ];
   const frozenLegacyHashes = {
     legacyBakedBase:
       "63cc67e6e7790a33c3ac39a3958d74335debe667d67d24a0e0e2c35609af4cde",
@@ -808,8 +871,26 @@ test("LIVE and bit-13-off preserve the literal legacy density route", () => {
     legacyCloudBaseDensity:
       "fec6d015c22a6d638abce60d56bd7e0a88a614ee5d245b20ab45af5c4b422970",
   };
+  const currentLegacyHashes = {
+    ...frozenLegacyHashes,
+    legacyCloudDensity:
+      "1ea72971a7b6ca5c4ce88ad4f5a597f67bd6bfa5b904beb81f4607add532fb91",
+    legacyCloudBaseDensity:
+      "6dd68d03db1bd0828511f5119b4d51afc2ab54569f71474eb73654c8081ec6c9",
+  };
   for (const [name, hash] of Object.entries(frozenLegacyHashes)) {
-    const current = functionSource(cloudShaderSource, name);
+    let current = functionSource(cloudShaderSource, name);
+    assert.equal(
+      normalizedLegacyHash(current),
+      currentLegacyHashes[name],
+      `${name} drifted from the current legacy route`,
+    );
+    if (name !== "legacyBakedBase") {
+      for (const insertion of orbitalMacroInsertions) {
+        assert.equal(current.split(insertion).length, 2);
+        current = current.replace(insertion, "");
+      }
+    }
     assert.equal(normalizedLegacyHash(current), guardedLegacyHashes[name]);
     let historical = current;
     if (name !== "legacyBakedBase") {
@@ -1118,7 +1199,7 @@ test("baked cloud specialization removes live FBM without changing the historica
   const { preprocess, shaderDefines } = await import("./lib/wgsl-variant.mjs");
   const bit = shaderDefines.ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY;
   assert.equal(bit, 1 << 8);
-  const source = wgslSource + "\n" + cloudShaderSource;
+  const source = cloudMarchSource;
   const baked = preprocess(source, 0, bit);
   const live = defaultVariant(source);
   assert.match(live, /fn fbmNoise\(/);
@@ -1379,13 +1460,7 @@ test("moment producer and all selected detailed/preview/emission shaders validat
     flags.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     flags.CLOUD_LIGHTING_PREVIEW,
   ])
-    naga.validate_wgsl(
-      preprocess(
-        wgslSource + "\n" + cloudShaderSource,
-        0,
-        selected | additional,
-      ),
-    );
+    naga.validate_wgsl(preprocess(cloudMarchSource, 0, selected | additional));
   const source = fs.readFileSync(
     path.join(
       root,
@@ -1573,12 +1648,7 @@ test("zero-coverage statistical bins are empty even at the largest possible nois
 
 test("geographic material work is omitted from disabled recipes and shared by primary and shadow density", async () => {
   const { hiVariant, ShaderDefineHi } = await import("./lib/wgsl-variant.mjs");
-  const directory = path.dirname(cloudShaderPath);
-  const flow = fs.readFileSync(
-    path.join(directory, "CloudMaterialFlow.wgsl"),
-    "utf8",
-  );
-  const raw = flow + "\n" + cloudShaderSource;
+  const raw = cloudMarchSource;
   const disabled = defaultVariant(raw);
   assert.ok(!disabled.includes("var<storage, read> cloudMaterialFlow"));
   assert.ok(!disabled.includes("cloudMaterialNoiseOffset(worldPos)"));
@@ -1626,7 +1696,7 @@ test("geographic material work is omitted from disabled recipes and shared by pr
       path.join(nagaDirectory, "naga_wasm_tools_bg.wasm"),
     ),
   });
-  const source = wgslSource + "\n" + flow + "\n" + cloudShaderSource;
+  const source = cloudMarchSource;
   const { readCloudRendererFamilySourceSync } =
     await import("./lib/cloud-renderer-family-source.mjs");
   const renderer = readCloudRendererFamilySourceSync();
@@ -1854,7 +1924,7 @@ test("aerial transport uses contributing distance and altitude rather than empty
 test("cloud lighting preview preserves density integration and validates each startup recipe", async () => {
   const { preprocess, shaderDefines } = await import("./lib/wgsl-variant.mjs");
   const flags = shaderDefines.ShaderDefineHi;
-  const source = wgslSource + "\n" + cloudShaderSource;
+  const source = cloudMarchSource;
   const preview = preprocess(source, 0, flags.CLOUD_LIGHTING_PREVIEW);
   const complete = defaultVariant(source);
   assert.equal(

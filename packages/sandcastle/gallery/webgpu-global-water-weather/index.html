@@ -5,20 +5,26 @@
     position: absolute;
     top: 10px;
     left: 10px;
-    width: 320px;
+    width: 326px;
     max-height: calc(100vh - 30px);
     overflow-y: auto;
-    background: rgba(22, 25, 30, 0.92);
+    color-scheme: dark;
+    accent-color: #38bdf8;
+    background: rgba(16, 20, 28, 0.92);
     backdrop-filter: blur(8px);
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    border: 1px solid rgba(125, 211, 252, 0.22);
     border-radius: 8px;
     padding: 12px 14px;
-    color: #f0f0f0;
+    color: #f0f4f8;
     font-family:
       -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     font-size: 12px;
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.6);
     z-index: 1000;
+  }
+  #waterWeatherPanel :where(button, input, select):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
   }
   #waterWeatherPanel h2 {
     margin: 0 0 8px;
@@ -36,11 +42,12 @@
   }
   #waterWeatherPanel .btn-group button {
     flex: 1;
+    min-block-size: 26px;
     padding: 6px 8px;
     border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 4px;
     background: #282c34;
-    color: #ddd;
+    color: #e2e8f0;
     font-weight: 600;
     font-size: 11px;
     cursor: pointer;
@@ -538,6 +545,25 @@
       <input type="checkbox" id="multiRateCascades" checked />
     </div>
     <div class="control-row">
+      <label for="flowAdvectionEnabled"
+        >Flow Advection (Currents &amp; Rivers)</label
+      >
+      <input type="checkbox" id="flowAdvectionEnabled" checked />
+    </div>
+    <div class="control-row">
+      <label for="flowStreamlinesEnabled">Ocean Current Streamlines</label>
+      <input type="checkbox" id="flowStreamlinesEnabled" />
+    </div>
+    <div class="control-row">
+      <label for="hydroClipmapQuality">Clipmap VRAM Preset</label>
+      <select id="hydroClipmapQuality">
+        <option value="low">Low (256&sup2; / 2.5 MiB)</option>
+        <option value="medium" selected>Medium (512&sup2; / 10.0 MiB)</option>
+        <option value="high">High (896&sup2; / 30.6 MiB)</option>
+        <option value="ultra">Ultra (1024&sup2; / 40.0 MiB)</option>
+      </select>
+    </div>
+    <div class="control-row">
       <label for="celestialGlint">Solar &amp; Lunar Glint</label>
       <input type="checkbox" id="celestialGlint" checked />
     </div>
@@ -688,11 +714,29 @@
       >
         Nocturnal City &amp; Star Glint
       </button>
+      <button
+        id="btnScenarioGulfStream"
+        onclick="selectFeatureScenario('gulfStreamRipWaves')"
+      >
+        Gulf Stream Rip Waves
+      </button>
+      <button
+        id="btnScenarioStreamlines"
+        onclick="selectFeatureScenario('oceanStreamlines')"
+      >
+        Ocean Streamlines
+      </button>
+      <button
+        id="btnScenarioTidalEstuary"
+        onclick="selectFeatureScenario('tidalEstuaryFlow')"
+      >
+        Tidal Estuary Flow
+      </button>
       <button id="btnScenarioReset" onclick="selectFeatureScenario('reset')">
         Reset
       </button>
     </div>
-    <div id="featureScenarioReadout" class="preset-desc">
+    <div id="featureScenarioReadout" class="preset-desc" aria-live="polite">
       Idle: select a Wave 6/7 hydrodynamic scenario above.
     </div>
     <div class="control-row">
@@ -708,9 +752,10 @@
       <span id="tidalElevationReadout" class="readout">+0.00 m</span>
     </div>
     <div class="control-row">
-      <label>Clipmap Telemetry</label>
+      <label>Clipmap &amp; Flow Telemetry</label>
       <button
         id="btnRefreshHydroTelemetry"
+        type="button"
         style="
           padding: 2px 6px;
           font-size: 10px;
@@ -728,9 +773,21 @@
     <div
       id="hydroTelemetryReadout"
       class="preset-desc"
-      style="margin-bottom: 0; font-family: monospace; font-size: 10px"
+      style="margin-bottom: 4px; font-family: monospace; font-size: 10px"
     >
-      5 rings x 1024 px (idle / awaiting PMTiles)
+      5 rings x 512 px (idle / awaiting PMTiles)
+    </div>
+    <div
+      id="hydroFlowTelemetryReadout"
+      class="preset-desc"
+      style="
+        margin-bottom: 0;
+        font-family: monospace;
+        font-size: 10px;
+        color: #7dd3fc;
+      "
+    >
+      HydroFlow: 288 KiB active (sampling camera)
     </div>
   </fieldset>
 

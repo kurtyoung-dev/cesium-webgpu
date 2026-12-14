@@ -93,6 +93,9 @@ interface TemplateOp {
 }
 
 const _expandedCache = new Map<string, string>();
+let _expandedCacheVersion = -1;
+const _zeroMaskPreprocessCache = new Map<string, string>();
+let _zeroMaskPreprocessVersion = -1;
 const _templateCache = new Map<string, ReadonlyArray<TemplateOp>>();
 const MAX_TEMPLATE_CACHE_ENTRIES = 128;
 
@@ -158,11 +161,13 @@ export function expandIncludes(source: string): string {
     return source;
   }
 
-  const cacheKey = `${getWgslIncludeVersion()}\0${source}`;
-  const cached = _expandedCache.get(cacheKey);
+  const version = getWgslIncludeVersion();
+  if (_expandedCacheVersion !== version) {
+    _expandedCache.clear();
+    _expandedCacheVersion = version;
+  }
+  const cached = _expandedCache.get(source);
   if (cached !== undefined) {
-    _expandedCache.delete(cacheKey);
-    _expandedCache.set(cacheKey, cached);
     return cached;
   }
 
@@ -179,7 +184,7 @@ export function expandIncludes(source: string): string {
       _expandedCache.delete(oldest);
     }
   }
-  _expandedCache.set(cacheKey, expanded);
+  _expandedCache.set(source, expanded);
   return expanded;
 }
 
@@ -289,9 +294,35 @@ export function preprocess(
   definesExt: number = 0,
   definesExt2: number = 0,
 ): string {
+  const isZeroMask =
+    (defines as number) === 0 &&
+    definesHi === 0 &&
+    definesExt === 0 &&
+    definesExt2 === 0;
+  if (isZeroMask) {
+    const version = getWgslIncludeVersion();
+    if (_zeroMaskPreprocessVersion !== version) {
+      _zeroMaskPreprocessCache.clear();
+      _zeroMaskPreprocessVersion = version;
+    }
+    const cachedZero = _zeroMaskPreprocessCache.get(source);
+    if (cachedZero !== undefined) {
+      return cachedZero;
+    }
+  }
+
   const expandedSource = expandIncludes(source);
   const ops = getParsedTemplate(expandedSource);
   if (ops.length === 1 && ops[0].kind === "text") {
+    if (isZeroMask) {
+      if (_zeroMaskPreprocessCache.size >= MAX_TEMPLATE_CACHE_ENTRIES) {
+        const oldest = _zeroMaskPreprocessCache.keys().next().value;
+        if (oldest !== undefined) {
+          _zeroMaskPreprocessCache.delete(oldest);
+        }
+      }
+      _zeroMaskPreprocessCache.set(source, expandedSource);
+    }
     return expandedSource;
   }
 
@@ -398,5 +429,15 @@ export function preprocess(
     );
   }
 
-  return output.join("\n");
+  const result = output.join("\n");
+  if (isZeroMask) {
+    if (_zeroMaskPreprocessCache.size >= MAX_TEMPLATE_CACHE_ENTRIES) {
+      const oldest = _zeroMaskPreprocessCache.keys().next().value;
+      if (oldest !== undefined) {
+        _zeroMaskPreprocessCache.delete(oldest);
+      }
+    }
+    _zeroMaskPreprocessCache.set(source, result);
+  }
+  return result;
 }

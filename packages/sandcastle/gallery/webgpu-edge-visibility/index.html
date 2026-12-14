@@ -20,6 +20,18 @@
   <table>
     <tbody>
       <tr>
+        <td>Display mode</td>
+        <td>
+          <select id="edgeDisplayMode">
+            <option value="SURFACES_AND_EDGES" selected>
+              Surfaces &amp; Edges
+            </option>
+            <option value="EDGES_ONLY">Edges Only</option>
+            <option value="SURFACES_ONLY">Surfaces Only</option>
+          </select>
+        </td>
+      </tr>
+      <tr>
         <td>Edge color</td>
         <td>
           <input type="color" id="edgeColor" value="#ffcc00" />
@@ -34,9 +46,9 @@
             min="1"
             max="6"
             step="1"
-            value="2"
+            value="3"
           />
-          <span id="lineWidthLabel">2</span>
+          <span id="lineWidthLabel">3</span>
         </td>
       </tr>
       <tr>

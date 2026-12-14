@@ -13,6 +13,12 @@ const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   animation: false,
 });
 
+// Solar noon at (0°, 0°) so the PBR faces are sunlit rather than midnight-black.
+window.viewer = viewer;
+viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+  "2026-06-21T12:00:00Z",
+);
+
 // Local glTF asset that uses EXT_mesh_primitive_edge_visibility.
 // Simpler asset chosen for this demo so it isolates the edge stage;
 // the per-feature variant (BENTLEY_materials_line_style.gltf) is
@@ -31,6 +37,7 @@ try {
   modelPrimitive = await Cesium.Model.fromGltfAsync({
     url: modelUrl,
     modelMatrix: modelMatrix,
+    edgeDisplayMode: Cesium.EdgeDisplayMode.SURFACES_AND_EDGES,
   });
   viewer.scene.primitives.add(modelPrimitive);
 
@@ -61,6 +68,7 @@ try {
 // overrides go through `model.edgeColor` / `model.edgeWidth` /
 // `model.edgeLinePattern` once the model is ready. The Batch 48 inline
 // stage reads these values per-frame from the EffectsBindGroup UBO.
+const edgeDisplayModeEl = document.getElementById("edgeDisplayMode");
 const edgeColorEl = document.getElementById("edgeColor");
 const lineWidthEl = document.getElementById("lineWidth");
 const lineWidthLabel = document.getElementById("lineWidthLabel");
@@ -81,9 +89,17 @@ function applyEdgeProperties() {
   const width = Number(lineWidthEl.value);
   const pattern = Number(linePatternEl.value);
 
-  // The Model class exposes runtime edge-style slots so apps can override
-  // the values authored in EXT_mesh_primitive_edge_visibility. Guarded
-  // because pre-Batch-46 builds only had `edgeColor`.
+  // Drive WebGPU edge emitter display mode, color, width, and pattern overrides
+  // (read by WebGPUModelPrimitiveDerivedAndEdges) plus guarded public slots.
+  if (edgeDisplayModeEl && Cesium.EdgeDisplayMode) {
+    const modeKey = edgeDisplayModeEl.value;
+    if (modeKey in Cesium.EdgeDisplayMode) {
+      modelPrimitive.edgeDisplayMode = Cesium.EdgeDisplayMode[modeKey];
+    }
+  }
+  modelPrimitive._edgeColor = color;
+  modelPrimitive._edgeLineWidth = width;
+  modelPrimitive._edgeLinePattern = pattern;
   if ("edgeColor" in modelPrimitive) {
     modelPrimitive.edgeColor = color;
   }
@@ -93,8 +109,12 @@ function applyEdgeProperties() {
   if ("edgeLinePattern" in modelPrimitive) {
     modelPrimitive.edgeLinePattern = pattern;
   }
+  viewer.scene.requestRender();
 }
 
+if (edgeDisplayModeEl) {
+  edgeDisplayModeEl.addEventListener("change", applyEdgeProperties);
+}
 edgeColorEl.addEventListener("input", applyEdgeProperties);
 lineWidthEl.addEventListener("input", () => {
   lineWidthLabel.textContent = lineWidthEl.value;

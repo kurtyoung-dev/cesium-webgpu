@@ -242,7 +242,7 @@ const loadGlobePipelines = () => {
       "./WebGPUGlobeSurfaceTypes.js":
         "export const DebugFragmentMode = { NONE: 0, TRIANGULATION: 1, LOD: 2, NORMAL: 3 };",
       "./WebGPUGlobeSurfaceOceanTiers.js":
-        "export const quantizedStrideFor = (v) => v; export const resolvePriorOceanTierSyncPipeline = () => null; export const scheduleOceanTier2WarmTask = () => {}; export const withOceanTier = (k) => k; export const markGlobePipelineLidsSea = () => {};",
+        "export const quantizedStrideFor = (v) => v; export const resolvePriorOceanTierSyncPipeline = () => null; export const scheduleOceanTier2WarmTask = () => {}; export const withOceanTier = (k) => k; export const markGlobePipelineLidsSea = () => {}; export const isGlobePipelineLiddingSea = () => false;",
       "./WebGPUPickCommandHelpers.js":
         "export function buildPickPipelineDescriptor() { return {}; }",
       "./WebGPUGlobeSurfaceShaders.js":

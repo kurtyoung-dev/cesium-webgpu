@@ -126,27 +126,49 @@ export class SunBloomEffect implements PostProcessEffect {
   // Mirrors `Uniforms` in AdditiveBlend.wgsl: centre.xy, radius, height.
   private _compositeData = new Float32Array(4);
 
+  private _brightDirty = true;
+  private _compositeDirty = true;
+
   /**
-   * Push this frame's resolved glow state. Two uniform-buffer writes; the
-   * shape constants are fixed at initialize.
+   * Push this frame's resolved glow state. Skips GPU writes when inert or
+   * unchanged so offscreen-sun / static views pay zero writeBuffer traffic.
    */
   setFrameState(state: SunBloomFrameState): void {
     const b = this._brightData;
-    b[1] = state.brightPassThreshold;
-    b[2] = state.brightPassOffset;
+    const nextB1 = state.brightPassThreshold;
+    const nextB2 = state.brightPassOffset;
+    if (b[1] !== nextB1 || b[2] !== nextB2) {
+      b[1] = nextB1;
+      b[2] = nextB2;
+      this._brightDirty = true;
+    }
     const c = this._compositeData;
-    c[0] = state.centerX;
-    c[1] = state.centerY;
-    c[2] = state.radiusPx > 0.0 ? state.radiusPx : 0.0;
-    c[3] = this._height;
-    if (!this._device) {
+    const nextC0 = state.centerX;
+    const nextC1 = state.centerY;
+    const nextC2 = state.radiusPx > 0.0 ? state.radiusPx : 0.0;
+    const nextC3 = this._height;
+    if (
+      c[0] !== nextC0 ||
+      c[1] !== nextC1 ||
+      c[2] !== nextC2 ||
+      c[3] !== nextC3
+    ) {
+      c[0] = nextC0;
+      c[1] = nextC1;
+      c[2] = nextC2;
+      c[3] = nextC3;
+      this._compositeDirty = true;
+    }
+    if (!this._device || !(c[2] > 0.0)) {
       return;
     }
-    if (this._brightUniforms) {
+    if (this._brightUniforms && this._brightDirty) {
       this._device.queue.writeBuffer(this._brightUniforms, 0, b);
+      this._brightDirty = false;
     }
-    if (this._compositeUniforms) {
+    if (this._compositeUniforms && this._compositeDirty) {
       this._device.queue.writeBuffer(this._compositeUniforms, 0, c);
+      this._compositeDirty = false;
     }
   }
 
@@ -257,6 +279,7 @@ export class SunBloomEffect implements PostProcessEffect {
       "SunBloom-BrightPass-UB",
       this._brightData,
     );
+    this._brightDirty = false;
     // The blur's `step` is `stepSize * pixelRatio * texelSize`, and the WebGL
     // twin feeds `1 / bufferSize` to both directions. On a square buffer the
     // per-axis form below is that same number, so a step size of one texel and
@@ -298,6 +321,7 @@ export class SunBloomEffect implements PostProcessEffect {
       "SunBloom-Composite-UB",
       this._compositeData,
     );
+    this._compositeDirty = false;
   }
 
   resize(width: number, height: number): void {

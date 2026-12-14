@@ -531,10 +531,12 @@ export class WasmOceanQuadtreeBridge {
     let paddedConstituents = 0;
     let gridI16Bytes = 0;
 
-    if (params.tideEnabled && params.time) {
-      if (params.hasCustomTideEvaluator) {
-        tideMode = 3;
-      } else if (isFastTcg1Atlas(params.tideAtlas)) {
+    if (params.hasCustomTideEvaluator) {
+      // Custom evaluators include per-corner EGM2008 geoid undulation and
+      // vertical exaggeration, which MUST run even when tideEnabled is false.
+      tideMode = 3;
+    } else if (params.tideEnabled && params.time) {
+      if (isFastTcg1Atlas(params.tideAtlas)) {
         tideMode = 1;
         fastAtlas = params.tideAtlas;
         constituentCount = fastAtlas.constituentCount;

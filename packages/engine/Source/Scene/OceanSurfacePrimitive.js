@@ -137,6 +137,8 @@ import { updateOceanPrimitiveCoastalSwe } from "./CoastalShallowWaterSolver.js";
  * @param {boolean} [options.windMacroVariation=false] WebGPU only; experimental. Whether the wind direction and macro chop gain are passed to the surface shader for wind-aligned macro chop, de-tiling and surf direction.
  * @param {boolean} [options.enableTierCoupling=false] WebGPU only; experimental. Whether the active water tier is resolved each frame and synoptic wind and bathymetry are coupled into the wave state.
  * @param {boolean} [options.spdMipPyramid=false] WebGPU only; experimental. Whether the displacement and slope mip pyramids are reduced by four single-pass downsample dispatches instead of one merge dispatch per level.
+ * @param {boolean} [options.skyCloudReflectionProbe=false] WebGPU only; experimental. Whether a live sky, cloud and storm reflection probe is baked for the surface every few frames.
+ * @param {boolean} [options.throttleSpectrumRebake=false] WebGPU only; experimental. Whether a changed wave spectrum is rebaked at most every 120 ms instead of on the next frame.
  * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
  */
 function OceanSurfacePrimitive(options) {
@@ -201,10 +203,31 @@ function OceanSurfacePrimitive(options) {
    */
   this.spdMipPyramid = options.spdMipPyramid ?? false;
 
+  /**
+   * Whether a live 128x64 octahedral sky, cloud and storm reflection probe is
+   * baked in the ocean's compute pass every few frames and reflected by the
+   * surface. When <code>false</code> the surface reflects its analytic sky
+   * probe and no probe is allocated or baked. WebGPU only; read every frame.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.skyCloudReflectionProbe = options.skyCloudReflectionProbe ?? false;
+
+  /**
+   * Whether a changed wave spectrum (wind, amplitude, cascade lengths) is
+   * rebaked at most every 120 ms of wall-clock time once a first bake exists,
+   * instead of on the next frame. WebGPU only; read every frame.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.throttleSpectrumRebake = options.throttleSpectrumRebake ?? false;
+
   // ── Renderer-consumed packed fields (scene-logic-extractor outputs). ──
   this._enabled = true;
   this._resolutionN = 256;
-  this._patchLength = options.patchLength ?? 250.0;
+  this._patchLength = options.patchLength ?? 379.0;
   initOceanExtendedState(this, options);
   initOceanCdlodState(this, options);
   this._patchExtent = options.patchExtent ?? 3000.0;
@@ -228,7 +251,11 @@ function OceanSurfacePrimitive(options) {
   this._ifftKernel = normalizeIfftKernel(options.ifftKernel) ?? "stockham";
 
   const deep = options.deepColor ?? new Color(0.02, 0.08, 0.13, 1.0);
-  this._deepColor = { x: deep.red, y: deep.green, z: deep.blue };
+  this._deepColor = {
+    x: deep.red ?? deep.x ?? 0.02,
+    y: deep.green ?? deep.y ?? 0.08,
+    z: deep.blue ?? deep.z ?? 0.13,
+  };
   const shallow = options.shallowColor ?? new Color(0.05, 0.22, 0.32, 1.0);
   this._shallowColor = { x: shallow.red, y: shallow.green, z: shallow.blue };
 
@@ -554,16 +581,24 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
   this._fftComputeActive =
     heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&
     heightAboveSeaM <= OCEAN_SLEEP_MAX_HEIGHT_M;
+  // Cap both planar and wholeEarthCdlod at OCEAN_SLEEP_MAX_HEIGHT_M (15 km) so
+  // high-altitude and orbital views hand off seamlessly to unified GlobeTerrain.wgsl
+  // with zero ellipsoid-sag continent holes, polka-dot tile grids, or polar rings.
   if (
     heightAboveSeaM < OCEAN_SLEEP_MIN_HEIGHT_M ||
-    (!this._fftComputeActive && !effectiveWholeEarth) ||
-    heightAboveSeaM > OCEAN_ORBITAL_MAX_HEIGHT_M
+    heightAboveSeaM > OCEAN_SLEEP_MAX_HEIGHT_M
   ) {
-    if (!(frameState.oceanFftCoreRadiusM > 0.0)) {
+    if (
+      !(frameState.oceanFftCoreRadiusM > 0.0) ||
+      frameState._oceanSceneWaterPrimitive === this
+    ) {
       frameState.oceanFftActive = false;
+      frameState.oceanFftCoreRadiusM = 0.0;
     }
     return;
   }
+  void effectiveWholeEarth;
+  void OCEAN_ORBITAL_MAX_HEIGHT_M;
 
   const celestial = resolveCelestialReflection(this, frameState);
   this._celestialEnable = celestial.enable;
@@ -773,6 +808,28 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
           this._windDirX = east;
           this._windDirZ = north;
           this._paramsDirty = true;
+        }
+      }
+    },
+  },
+
+  /**
+   * Deep-water linear RGB base tint for the FFT ocean surface. Accepts either
+   * a {@link Color} (`{ red, green, blue }`) or `{ x, y, z }`.
+   * @memberof OceanSurfacePrimitive.prototype
+   * @type {object}
+   */
+  deepColor: {
+    get: function () {
+      return this._deepColor;
+    },
+    set: function (v) {
+      if (defined(v)) {
+        const r = v.red ?? v.x;
+        const g = v.green ?? v.y;
+        const b = v.blue ?? v.z;
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          this._deepColor = { x: r, y: g, z: b };
         }
       }
     },

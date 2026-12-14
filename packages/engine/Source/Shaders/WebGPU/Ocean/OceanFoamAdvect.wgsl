@@ -56,7 +56,11 @@ fn wrapCoord(c: i32, n: i32) -> i32 {
   return select(m, m + n, m < 0);
 }
 
-fn samplePrevFoamBilinear(posTexel: vec2<f32>, layer: i32, n: i32) -> f32 {
+fn samplePrevFoamAndFreshnessBilinear(
+  posTexel: vec2<f32>,
+  layer: i32,
+  n: i32,
+) -> vec2<f32> {
   let bx = floor(posTexel.x);
   let by = floor(posTexel.y);
   let fx = posTexel.x - bx;
@@ -66,30 +70,15 @@ fn samplePrevFoamBilinear(posTexel: vec2<f32>, layer: i32, n: i32) -> f32 {
   let ix1 = wrapCoord(ix0 + 1, n);
   let iy1 = wrapCoord(iy0 + 1, n);
 
-  let f00 = textureLoad(PrevFoam, vec2<i32>(ix0, iy0), layer, 0).x;
-  let f10 = textureLoad(PrevFoam, vec2<i32>(ix1, iy0), layer, 0).x;
-  let f01 = textureLoad(PrevFoam, vec2<i32>(ix0, iy1), layer, 0).x;
-  let f11 = textureLoad(PrevFoam, vec2<i32>(ix1, iy1), layer, 0).x;
+  let t00 = textureLoad(PrevFoam, vec2<i32>(ix0, iy0), layer, 0);
+  let t10 = textureLoad(PrevFoam, vec2<i32>(ix1, iy0), layer, 0);
+  let t01 = textureLoad(PrevFoam, vec2<i32>(ix0, iy1), layer, 0);
+  let t11 = textureLoad(PrevFoam, vec2<i32>(ix1, iy1), layer, 0);
 
-  let top = f00 + (f10 - f00) * fx;
-  let bot = f01 + (f11 - f01) * fx;
-  return top + (bot - top) * fy;
-}
-
-fn samplePrevFoamFreshnessBilinear(posTexel: vec2<f32>, layer: i32, n: i32) -> f32 {
-  let bx = floor(posTexel.x);
-  let by = floor(posTexel.y);
-  let fx = posTexel.x - bx;
-  let fy = posTexel.y - by;
-  let ix0 = wrapCoord(i32(bx), n);
-  let iy0 = wrapCoord(i32(by), n);
-  let ix1 = wrapCoord(ix0 + 1, n);
-  let iy1 = wrapCoord(iy0 + 1, n);
-
-  let f00 = textureLoad(PrevFoam, vec2<i32>(ix0, iy0), layer, 0).w;
-  let f10 = textureLoad(PrevFoam, vec2<i32>(ix1, iy0), layer, 0).w;
-  let f01 = textureLoad(PrevFoam, vec2<i32>(ix0, iy1), layer, 0).w;
-  let f11 = textureLoad(PrevFoam, vec2<i32>(ix1, iy1), layer, 0).w;
+  let f00 = vec2<f32>(t00.x, t00.w);
+  let f10 = vec2<f32>(t10.x, t10.w);
+  let f01 = vec2<f32>(t01.x, t01.w);
+  let f11 = vec2<f32>(t11.x, t11.w);
 
   let top = f00 + (f10 - f00) * fx;
   let bot = f01 + (f11 - f01) * fx;
@@ -118,28 +107,32 @@ fn advectFoam(@builtin(global_invocation_id) id: vec3<u32>) {
   let lengthM = cascadeLengthAt(layer);
   let dtPos = max(layerDtAt(layer), 0.0);
   let texelsPerMeter = f32(params.size) / lengthM;
-  let driftScale = 0.03 * params.windSpeed * dtPos * texelsPerMeter;
+  let driftScale = 0.085 * params.windSpeed * dtPos * texelsPerMeter;
   let backPos = vec2<f32>(
     f32(id.x) - params.windX * driftScale,
     f32(id.y) - params.windZ * driftScale,
   );
 
-  let advectedPrev = samplePrevFoamBilinear(backPos, layer, n);
-  let decayFactor = exp(-dtPos / max(params.decayTau, 1.0e-3));
+  let prevPair = samplePrevFoamAndFreshnessBilinear(backPos, layer, n);
+  // Keep cascade 0 (macro swell) foam decay exact; accelerate micro-cascade
+  // (67 m / 11 m) foam decay 0.45x and gate injection by crest height so
+  // small chop never floods deep troughs with milky foam soup.
+  let layerTauScale = select(1.65, 0.92, layer > 0);
+  let decayFactor = exp(-dtPos / max(params.decayTau * layerTauScale, 1.0e-3));
   let dissipated = select(
-    advectedPrev * decayFactor,
+    prevPair.x * decayFactor,
     0.0,
     params.resetFlag != 0u,
   );
 
   let disp = textureLoad(Displacement, coord, layer, 0);
-  let injected = clamp(disp.w * params.foamStrength, 0.0, 1.0);
-  let combined = max(dissipated, dissipated * 0.65 + injected * 0.85);
+  let crestGate = select(1.0, smoothstep(0.02, 0.22, disp.y), layer > 0);
+  let injected = clamp(disp.w * params.foamStrength * 1.05 * crestGate, 0.0, 1.0);
+  let combined = max(dissipated, dissipated * 0.62 + injected * 0.92);
   let nextFoam = clamp(combined, 0.0, 1.0);
 
-  let prevFresh = samplePrevFoamFreshnessBilinear(backPos, layer, n);
   let freshDecay = exp(-dtPos * 1.6);
-  let advectedFresh = select(prevFresh * freshDecay, 0.0, params.resetFlag != 0u);
+  let advectedFresh = select(prevPair.y * freshDecay, 0.0, params.resetFlag != 0u);
   let nextFresh = clamp(max(advectedFresh * 0.72, injected), 0.0, 1.0);
 
   textureStore(

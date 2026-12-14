@@ -14,6 +14,7 @@ import {
   shouldRebuildForDevice,
 } from "./WebGPUDeviceInvalidationBus.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { isHeavyCloudComputeFrame } from "./WebGPUFastClockBudget.js";
 import {
   GROUND_FOG_BAND_HEIGHT,
   GROUND_FOG_PEAK_EXTINCTION,
@@ -44,6 +45,7 @@ import {
 } from "./WebGPUVolumetricFogBindGroups.js";
 import {
   packAndDispatchVolumetricFogUpdate,
+  resolveVolumetricFogSleepState,
   type VolumetricFogUpdateState,
 } from "./WebGPUVolumetricFogUniforms.js";
 
@@ -92,6 +94,7 @@ class WebGPUVolumetricFogRenderer {
   private _updateState: VolumetricFogUpdateState = {
     temporalFrameIndex: 0,
     temporalResolvedThisFrame: false,
+    sleeping: false,
     prevCameraWC: null,
     groundFogDiagnostics: {
       active: false,
@@ -137,6 +140,7 @@ class WebGPUVolumetricFogRenderer {
 
   getStatistics(): {
     enabled: boolean;
+    sleeping: boolean;
     frozen: boolean;
     snapshotRegistered: boolean;
     destroyed: boolean;
@@ -155,6 +159,7 @@ class WebGPUVolumetricFogRenderer {
         albedo: { ...gfd.albedo },
       },
       enabled: this._lastEnabled,
+      sleeping: this._updateState.sleeping,
       frozen: this._frozen,
       snapshotRegistered: this._snapshotRegistered,
       destroyed: this._isDestroyed,
@@ -173,7 +178,12 @@ class WebGPUVolumetricFogRenderer {
     scene: CesiumScene | undefined,
     autoFromDeviceLimits = false,
   ): QualityKey {
-    if (quality === "high" || quality === "medium" || quality === "low") {
+    if (
+      quality === "high" ||
+      quality === "medium" ||
+      quality === "balanced" ||
+      quality === "low"
+    ) {
       return quality;
     }
     const vpt = (
@@ -310,9 +320,28 @@ class WebGPUVolumetricFogRenderer {
     const fogMasterOn = vf?.enabled === true;
     if (!fogMasterOn && !groundFogActive) {
       this._lastEnabled = false;
+      this._updateState.sleeping = false;
       return;
     }
     this._lastEnabled = true;
+
+    const wasSleeping = this._updateState.sleeping;
+    const nowSleeping = resolveVolumetricFogSleepState(
+      frameState.camera,
+      scene,
+      wasSleeping,
+    );
+    this._updateState.sleeping = nowSleeping;
+    if (nowSleeping) {
+      this._updateState.temporalResolvedThisFrame = false;
+      return;
+    }
+    if (wasSleeping) {
+      this._updateState.prevCameraWC = null;
+      if (this._resources) {
+        this._resources.temporalFirstFrame = true;
+      }
+    }
 
     const device: GPUDevice = context.device;
     if (!device) return;
@@ -338,6 +367,30 @@ class WebGPUVolumetricFogRenderer {
       this._updatesSkippedFrozen++;
       return;
     }
+
+    // Fast-clock stampede guard: when a heavy cloud shadow/weather compute pass
+    // already ran on this frame and we have a converged temporal froxel volume
+    // without a large camera jump, reuse the temporal history for 1 frame.
+    const camNow = frameState.camera?.positionWC;
+    const prevCam = this._updateState.prevCameraWC;
+    const camJumpM =
+      camNow && prevCam
+        ? Math.hypot(
+            camNow.x - prevCam.x,
+            camNow.y - prevCam.y,
+            camNow.z - prevCam.z,
+          )
+        : Number.POSITIVE_INFINITY;
+    if (
+      vf?.temporal === true &&
+      r.temporalHistoryAllocated &&
+      !r.temporalFirstFrame &&
+      camJumpM < 120.0 &&
+      isHeavyCloudComputeFrame(context, frameState.frameNumber)
+    ) {
+      this._updateState.temporalResolvedThisFrame = true;
+      return;
+    }
     this._updatesDispatched++;
 
     packAndDispatchVolumetricFogUpdate(
@@ -357,8 +410,11 @@ class WebGPUVolumetricFogRenderer {
     depthView: GPUTextureView,
     outputView: GPUTextureView,
     outputFormat: GPUTextureFormat,
+    usingCanonicalLogDepth = false,
   ): boolean {
-    if (this._isDestroyed || !this._resources) return false;
+    if (this._isDestroyed || !this._resources || this._updateState.sleeping) {
+      return false;
+    }
     const ac = frameState.atmosphericConditions;
     const vf = ac && ac.volumetricFog ? ac.volumetricFog : undefined;
     const groundFogActive = ac?.effects?.groundFog?.enabled === true;
@@ -473,11 +529,12 @@ class WebGPUVolumetricFogRenderer {
       context as unknown as Parameters<typeof isWebGPULogDepthActive>[0],
       frameState as unknown as Parameters<typeof isWebGPULogDepthActive>[1],
     );
-    r.compositeUniformData[19] = compositeLogDepth
-      ? 0
-      : compositeReverseZ
-        ? 1
-        : 2;
+    r.compositeUniformData[19] =
+      usingCanonicalLogDepth || compositeLogDepth
+        ? 0
+        : compositeReverseZ
+          ? 1
+          : 2;
     r.compositeUniformData[20] = context.drawingBufferWidth ?? 1;
     r.compositeUniformData[21] = context.drawingBufferHeight ?? 1;
     r.compositeUniformData[22] = 0;

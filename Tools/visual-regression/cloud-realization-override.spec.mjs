@@ -203,6 +203,28 @@ test("A1 tier 3 + primarySteps 48 keeps the tier path; the escape hatch's 48 doe
   assert.notEqual(orbitalWord(live, escape), orbitalWord(live, tier3));
 });
 
+test("A1b the interactive dial is the only way to tier 4, and the override keeps its tier path", () => {
+  const tier4 = live.resolveCloudPreset(inputsFor("interactive"));
+  assert.equal(tier4.tier, 4, "'interactive' resolves tier 4");
+  assert.equal(tier4.primarySteps, 64);
+  assert.equal(tier4.lightSteps, 5);
+  assert.equal(tier4.renderResScale, 0.5);
+  assert.equal(tier4.temporalEnabled, true);
+  // No other dial, and no altitude band, reaches tier 4: the tier-3 dial and
+  // the "auto" bands resolve as they did before tier 4 existed.
+  assert.equal(live.resolveCloudPreset(inputsFor("high")).tier, 3);
+  assert.equal(
+    live.resolveCloudPreset(inputsFor("auto", { cameraHeightMeters: 0 })).tier,
+    3,
+  );
+  const overridden = live.resolveCloudPreset(
+    inputsFor("interactive", { realizationOverride: { primarySteps: 48 } }),
+  );
+  assert.equal(overridden.tier, 4, "an override on tier 4 keeps the tier path");
+  assert.equal(overridden.primarySteps, 48);
+  assert.deepEqual(withoutSteps(overridden), withoutSteps(tier4));
+});
+
 test("A2 the step override reaches every tier and the escape hatch, late", () => {
   for (const preset of ["low", "medium", "high"]) {
     const base = live.resolveCloudPreset(inputsFor(preset));
@@ -353,6 +375,20 @@ const REFERENCE_TABLE = [
     multiScatterOctaves: 3,
     ...REFERENCE_ROW_TAIL,
   },
+  {
+    tier: 4,
+    primarySteps: 64,
+    lightSteps: 5,
+    noiseSource: 1,
+    renderResScale: 0.5,
+    temporalEnabled: true,
+    temporalUpdateFraction: 1 / 6,
+    jitterEnabled: true,
+    lightSampleScale: 0.75,
+    lightConeSampling: true,
+    multiScatterOctaves: 3,
+    ...REFERENCE_ROW_TAIL,
+  },
 ];
 
 function referenceResolve(inputs) {
@@ -381,6 +417,8 @@ function referenceResolve(inputs) {
     tier = 2;
   } else if (preset === "high") {
     tier = 3;
+  } else if (preset === "interactive") {
+    tier = 4;
   } else if (inputs.cameraHeightMeters >= inputs.disableAltitudeMeters) {
     tier = 1;
   } else if (inputs.cameraHeightMeters <= inputs.enableAltitudeMeters) {
@@ -404,7 +442,15 @@ function serialize(preset) {
 }
 
 function* sweepInputs() {
-  const presets = ["low", "medium", "high", "auto", undefined, "unknown"];
+  const presets = [
+    "low",
+    "medium",
+    "high",
+    "interactive",
+    "auto",
+    undefined,
+    "unknown",
+  ];
   const heights = [-1, 0, 49_999, 50_000, 50_001, 75_000, 100_000, 6_608_000];
   const raws = [undefined, 64, 0, -5, 24, 32, 48, 63.5, 96, 128, 256, NaN];
   const bands = [
@@ -489,8 +535,8 @@ test("C1 with no override the resolver reproduces the reference for every tier a
   }
   assert.deepEqual(
     [...tiersSeen].sort(),
-    [1, 2, 3],
-    "the sweep reaches tiers 1-3",
+    [1, 2, 3, 4],
+    "the sweep reaches tiers 1-4",
   );
   assert.ok(escapeSeen > 0, "the sweep reaches the escape hatch");
   assert.ok(cases > 1000);
@@ -524,31 +570,35 @@ test("C2 the pre-override module agrees except the march budget and realized-his
     const pre = await import(pathToFileURL(file).href);
     assert.equal(typeof pre.resolveCloudRealization, "undefined");
     for (const inputs of sweepInputs()) {
-      const expected = serialize(pre.resolveCloudPreset(inputs));
-      assert.equal(
-        serialize(referenceResolve(inputs)),
-        expected,
-        "transcription",
-      );
-      assertReferenceOrBudgeted(
-        inputs,
-        live.resolveCloudPreset(inputs),
-        pre.resolveCloudPreset(inputs),
-      );
+      const refPreset = referenceResolve(inputs);
       const preset = live.resolveCloudPreset(inputs);
-      const historicalFlags = pre.buildCloudQualityBlock(
-        pre.resolveCloudPreset(inputs),
-        FULL_RES_BAKED,
-      ).qualityFlags;
-      const expectedFlags =
-        preset.tier < 3
-          ? historicalFlags & ~live.CLOUD_QF_JITTER
-          : historicalFlags;
-      assert.equal(
-        live.buildCloudQualityBlock(preset, FULL_RES_BAKED).qualityFlags,
-        expectedFlags,
-        "flag word except the lower-tier realized-history jitter policy",
-      );
+      // The pre-override module has no tier 4: the "interactive" dial (64 x 5, half
+      // resolution, temporal) is compared against the reference table instead.
+      const isTier4 = refPreset.tier === 4;
+      if (!isTier4) {
+        const expected = serialize(pre.resolveCloudPreset(inputs));
+        assert.equal(serialize(refPreset), expected, "transcription");
+        assertReferenceOrBudgeted(
+          inputs,
+          preset,
+          pre.resolveCloudPreset(inputs),
+        );
+        const historicalFlags = pre.buildCloudQualityBlock(
+          pre.resolveCloudPreset(inputs),
+          FULL_RES_BAKED,
+        ).qualityFlags;
+        const expectedFlags =
+          preset.tier < 3
+            ? historicalFlags & ~live.CLOUD_QF_JITTER
+            : historicalFlags;
+        assert.equal(
+          live.buildCloudQualityBlock(preset, FULL_RES_BAKED).qualityFlags,
+          expectedFlags,
+          "flag word except the lower-tier realized-history jitter policy",
+        );
+      } else {
+        assertReferenceOrBudgeted(inputs, preset, refPreset);
+      }
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1001,7 +1051,10 @@ function assertPublishWiring(loaded) {
   // An absent bake refuses bit 0 on the escape word.
   const unbaked = { qualityFlagsSet: 1 };
   const escape = presets.resolveCloudPreset(
-    inputsFor("high", { rawCloudQuality: 96, realizationOverride: unbaked }),
+    inputsFor("high", {
+      rawCloudQuality: 96,
+      realizationOverride: unbaked,
+    }),
   );
   const unbakedRun = runPublish(loaded, escape, 4400, unbaked, false);
   assert.equal(unbakedRun.uploaded, 4400, "bit 0 needs the bake");
@@ -1150,7 +1203,9 @@ function assertRendererWiring(source) {
   assert.ok(publish > lastFold, "the publish is float 74's last writer");
   const upload = onlyIndex(
     lines,
-    (l) => l === "device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
+    (l) =>
+      l === "stageFrameBufferWrite(device, cache.uniformBuffer!, 0, data);" ||
+      l === "device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
     "the uniform upload",
   );
   assert.ok(publish < upload, "the publish precedes the upload");
@@ -1240,8 +1295,8 @@ test("F4 each renderer mutant turns F1 or F3 red", async () => {
     ],
     [
       "a fold after the publish",
-      "    device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
-      "    data[74] = data[74] | 0;\n    device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
+      "    stageFrameBufferWrite(device, cache.uniformBuffer!, 0, data);",
+      "    data[74] = data[74] | 0;\n    stageFrameBufferWrite(device, cache.uniformBuffer!, 0, data);",
     ],
     ["executeSerial never advances", "    cache.executeSerial++;\n", ""],
   ];

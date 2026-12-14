@@ -132,6 +132,10 @@ import { evaluateUnifiedTideMeters } from "../../Scene/OceanTideAtlasHelper.js";
 
 const scratchCartographic = new Cartographic();
 const scratchCartesian = new Cartesian3();
+const tideFrameCache = new Map<number, number>();
+let tideCacheFrameNumber = -1;
+let tideCacheTimeSeconds = NaN;
+let tideCacheTimeDay = -1;
 
 /**
  * TideModel is the Earth's equilibrium tide (lunar and solar GM), so the tide
@@ -803,39 +807,82 @@ export function createTileUniformBuffer(
         );
         if (posWC) {
           const time = frameState.time as unknown as JulianDate;
-          const unifiedTide = evaluateUnifiedTideMeters({
-            time,
-            posWC,
-            lonRad: midLon,
-            latRad: midLat,
-            tideEnabled: true,
-            tideExaggeration: tileProvider.oceanTideExaggeration,
-            tideCallback: tileProvider.oceanTideCallback,
-            harmonicTideModel:
-              tileProvider.oceanHarmonicTideModel ??
-              tileProvider.oceanTideModel,
-            tideAtlas: tileProvider.oceanTideAtlas,
-            creditDisplay: frameState.creditDisplay,
-          });
-          if (typeof unifiedTide === "number" && Number.isFinite(unifiedTide)) {
-            tideHeight = unifiedTide;
+          // The per-frame tide cache serves only while the uniform slot pool
+          // does; otherwise every tile evaluates its own tide.
+          const canCacheTide =
+            host._tileUniformSlotPoolActive === true &&
+            typeof tileProvider.oceanTideCallback !== "function" &&
+            !tileProvider.oceanTideAtlas;
+          const curFrameNum =
+            (frameState as unknown as { frameNumber?: number }).frameNumber ??
+            -1;
+          const timeDay =
+            (time as unknown as { dayNumber?: number })?.dayNumber ?? -1;
+          const timeSec =
+            (time as unknown as { secondsOfDay?: number })?.secondsOfDay ?? NaN;
+          if (
+            canCacheTide &&
+            (curFrameNum !== tideCacheFrameNumber ||
+              timeDay !== tideCacheTimeDay ||
+              timeSec !== tideCacheTimeSeconds)
+          ) {
+            tideFrameCache.clear();
+            tideCacheFrameNumber = curFrameNum;
+            tideCacheTimeDay = timeDay;
+            tideCacheTimeSeconds = timeSec;
+          }
+          // Equilibrium tide varies < 0.5 mm across 0.5 deg (~55 km); bucket
+          // per frame so 350 coastal tiles reuse 1-2 ephemeris evaluations.
+          const tideBucketKey = canCacheTide
+            ? ((Math.round(midLon * 114.6) + 2048) << 12) |
+              (Math.round(midLat * 114.6) + 2048)
+            : -1;
+          const cachedTide = canCacheTide
+            ? tideFrameCache.get(tideBucketKey)
+            : undefined;
+          if (cachedTide !== undefined) {
+            tideHeight = cachedTide;
           } else {
-            const callback = tileProvider.oceanTideCallback;
-            const harmonicModel =
-              tileProvider.oceanHarmonicTideModel ??
-              tileProvider.oceanTideModel;
-            if (typeof callback === "function") {
-              tideHeight = callback(posWC, time);
-            } else if (typeof harmonicModel?.evaluateHeight === "function") {
-              tideHeight = harmonicModel.evaluateHeight(time, midLon, midLat);
+            const unifiedTide = evaluateUnifiedTideMeters({
+              time,
+              posWC,
+              lonRad: midLon,
+              latRad: midLat,
+              tideEnabled: true,
+              tideExaggeration: tileProvider.oceanTideExaggeration,
+              tideCallback: tileProvider.oceanTideCallback,
+              harmonicTideModel:
+                tileProvider.oceanHarmonicTideModel ??
+                tileProvider.oceanTideModel,
+              tideAtlas: tileProvider.oceanTideAtlas,
+              creditDisplay: frameState.creditDisplay,
+            });
+            if (
+              typeof unifiedTide === "number" &&
+              Number.isFinite(unifiedTide)
+            ) {
+              tideHeight = unifiedTide;
             } else {
-              tideHeight = TideModel.equilibriumHeight(time, posWC);
+              const callback = tileProvider.oceanTideCallback;
+              const harmonicModel =
+                tileProvider.oceanHarmonicTideModel ??
+                tileProvider.oceanTideModel;
+              if (typeof callback === "function") {
+                tideHeight = callback(posWC, time);
+              } else if (typeof harmonicModel?.evaluateHeight === "function") {
+                tideHeight = harmonicModel.evaluateHeight(time, midLon, midLat);
+              } else {
+                tideHeight = TideModel.equilibriumHeight(time, posWC);
+              }
+              if (!Number.isFinite(tideHeight)) {
+                tideHeight = 0.0;
+              }
+              const exag = tileProvider.oceanTideExaggeration;
+              tideHeight *= Number.isFinite(exag) ? exag : 1.0;
             }
-            if (!Number.isFinite(tideHeight)) {
-              tideHeight = 0.0;
+            if (canCacheTide) {
+              tideFrameCache.set(tideBucketKey, tideHeight);
             }
-            const exag = tileProvider.oceanTideExaggeration;
-            tideHeight *= Number.isFinite(exag) ? exag : 1.0;
           }
         }
       }

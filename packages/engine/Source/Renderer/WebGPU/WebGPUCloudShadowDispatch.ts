@@ -57,6 +57,10 @@ import {
   writeCloudShadowInverseViewProjectionRelativeToEye,
   writeCloudShadowViewProjection,
 } from "./WebGPUCloudShadowFrame.js";
+import {
+  bindCloudShadowClipmapGroup,
+  encodeScheduledCloudShadowPasses,
+} from "./WebGPUCloudShadowScheduled.js";
 import { CloudSpatialOccupancy } from "./WebGPUCloudSpatialOccupancy.js";
 import { CLOUD_TEMPORAL_RESET_RESOURCE } from "./WebGPUCloudTemporalHistory.js";
 import {
@@ -68,7 +72,7 @@ import {
 import { CLOUD_QUALITY_FLAGS_SLOT } from "./WebGPUCloudUniformLayout.js";
 import { CloudWeatherBounds } from "./WebGPUCloudWeatherBounds.js";
 import { prepareCloudFrameAndEncodeMask } from "./WebGPUProceduralCloudRenderer.js";
-import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
+import { ShaderDefineExt2, ShaderDefineHi } from "./WebGPUShaderDefines.js";
 
 export interface CloudProducerSourceProviders {
   readonly getDensityProducerSource: () => string;
@@ -588,7 +592,16 @@ export function ensureShadowResources(
       label: "CloudShadow pipeline",
       layout: device.createPipelineLayout({
         label: "CloudShadow pipeline layout",
-        bindGroupLayouts: [cache.shadowBindGroupLayout],
+        bindGroupLayouts:
+          cache.toroidalClipmap &&
+          ((cache.selectedMarchDefinesExt2 ?? 0) &
+            ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !==
+            0
+            ? [
+                cache.shadowBindGroupLayout,
+                cache.toroidalClipmap.bindGroupLayout,
+              ]
+            : [cache.shadowBindGroupLayout],
       }),
       vertex: { module: shaderModule, entryPoint: "vertexMain" },
       fragment: {
@@ -629,6 +642,7 @@ export function ensureCascadeResources(
     });
     cache.shadowCascadeView = cache.shadowCascadeTexture.createView();
     cache.shadowCascadeSize = CLOUD_SHADOW_SIZE;
+    cache.shadowCascadeInitialized = false;
   }
   if (!cache.shadowCascadeUniformBuffer) {
     cache.shadowCascadeUniformBuffer = device.createBuffer({
@@ -678,6 +692,24 @@ export function encodeCloudShadowPasses(
       if (!shadowOk) {
         console.error(
           `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow map allocation failed; falling back to no-shadow placeholder.`,
+        );
+      } else if (
+        (config as CloudVolumetricsConfig & { cloudShadowScheduling?: boolean })
+          .cloudShadowScheduling === true
+      ) {
+        encodeScheduledCloudShadowPasses(
+          context,
+          device,
+          encoder,
+          frameState,
+          cache,
+          config,
+          weatherView,
+          noise,
+          materialFlowBuffer,
+          nonColorBindings,
+          camPos,
+          sunDir,
         );
       } else {
         const cpx = camPos?.x ?? 0;
@@ -768,6 +800,7 @@ export function encodeCloudShadowPasses(
         );
         shadowPass.setPipeline(cache.shadowPipeline!);
         shadowPass.setBindGroup(0, shadowBindGroup);
+        bindCloudShadowClipmapGroup(shadowPass, cache);
         shadowPass.draw(3);
         shadowPass.end();
         cache.shadowActive = frameOk;
@@ -865,6 +898,7 @@ export function encodeCloudShadowPasses(
                 nonColorBindings.lutSampler,
               );
               cascadePass.setBindGroup(0, cascadeBindGroup);
+              bindCloudShadowClipmapGroup(cascadePass, cache);
               cascadePass.draw(3);
             }
             cascadePass.end();
@@ -874,42 +908,42 @@ export function encodeCloudShadowPasses(
             counters.shadowCascadeCount = CLOUD_SHADOW_CASCADE_COUNT;
           }
         }
-        const attempt = openCloudFrameAttempts.get(context);
-        const frameView =
-          (frameState as CesiumFrameState & { view?: object }).view ?? null;
-        if (cache.shadowActive || cache.shadowCascadeActive) {
-          if (
-            !attempt ||
-            (isViewFeatureResourcesCurrent(attempt.view, context) &&
-              !attempt.shadowViewReleased)
-          ) {
-            const pubFrame = attempt?.frameNumber ?? frameState.frameNumber;
-            const pubView = attempt?.view ?? frameView;
-            cache.shadowPublicationFrame = pubFrame;
-            cache.shadowPublicationView = pubView;
-            const ticket = { lease, encoder };
-            cache.shadowPendingWrite = ticket;
-            const accepted = context.enqueueAfterCommandEncoderSubmit?.(
-              encoder,
-              (submitted) => {
-                if (cache.shadowPendingWrite === ticket) {
-                  cache.shadowPendingWrite = null;
-                }
-                if (
-                  !submitted &&
-                  cache.shadowPublicationFrame === pubFrame &&
-                  cache.shadowPublicationView === pubView
-                ) {
-                  cache.shadowActive = false;
-                  cache.shadowCascadeActive = false;
-                  cache.shadowPublicationFrame = undefined;
-                  cache.shadowPublicationView = null;
-                }
-              },
-            );
-            if (!accepted) {
-              cache.shadowPendingWrite = null;
-            }
+      }
+      const attempt = openCloudFrameAttempts.get(context);
+      const frameView =
+        (frameState as CesiumFrameState & { view?: object }).view ?? null;
+      if (cache.shadowActive || cache.shadowCascadeActive) {
+        if (
+          !attempt ||
+          (isViewFeatureResourcesCurrent(attempt.view, context) &&
+            !attempt.shadowViewReleased)
+        ) {
+          const pubFrame = attempt?.frameNumber ?? frameState.frameNumber;
+          const pubView = attempt?.view ?? frameView;
+          cache.shadowPublicationFrame = pubFrame;
+          cache.shadowPublicationView = pubView;
+          const ticket = { lease, encoder };
+          cache.shadowPendingWrite = ticket;
+          const accepted = context.enqueueAfterCommandEncoderSubmit?.(
+            encoder,
+            (submitted) => {
+              if (cache.shadowPendingWrite === ticket) {
+                cache.shadowPendingWrite = null;
+              }
+              if (
+                !submitted &&
+                cache.shadowPublicationFrame === pubFrame &&
+                cache.shadowPublicationView === pubView
+              ) {
+                cache.shadowActive = false;
+                cache.shadowCascadeActive = false;
+                cache.shadowPublicationFrame = undefined;
+                cache.shadowPublicationView = null;
+              }
+            },
+          );
+          if (!accepted) {
+            cache.shadowPendingWrite = null;
           }
         }
       }

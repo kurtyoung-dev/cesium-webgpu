@@ -64,6 +64,28 @@ import type {
   SceneCaptureModelsLike,
 } from "./WebGPUModelTypes.js";
 
+const SHARED_MODEL_EFFECTS_OWNER = Object.freeze({});
+
+interface SharedModelEffectsCacheEntry {
+  frameNumber: number;
+  device: GPUDevice;
+  shadowMap: unknown;
+  csmParamsBuffer: unknown;
+  csmCascadeArrayView: unknown;
+  csmPcfRadius: number;
+  edgesReady: boolean;
+  edgesHasFeatureId: boolean;
+  clusteredLighting: unknown;
+  clippingPlanes: unknown;
+  clippingPolygons: unknown;
+  fxRes: ReturnType<typeof createEffectsBindGroup>;
+}
+
+const sharedModelEffectsByContext = new WeakMap<
+  object,
+  SharedModelEffectsCacheEntry
+>();
+
 export function setupWebGPUModelFrame(
   model: ModelLike,
   frameState: CesiumFrameState,
@@ -781,10 +803,64 @@ export function setupWebGPUModelFrame(
     clusteredLighting: (frameState.context as unknown as ModelRenderContext)
       ._clusteredLightingBuffers,
   };
+  // One effects bind group is shared between models only for a context
+  // created with `sharedModelEffectsBindGroup`. Without it every model
+  // prepares its own, owned by the model.
+  const canShareSceneEffects =
+    defined(ctx) &&
+    (
+      ctx as unknown as {
+        _options?: { sharedModelEffectsBindGroup?: boolean };
+      }
+    )._options?.sharedModelEffectsBindGroup === true;
   if (defined(preparationWork)) {
     preparationWork.effectsPreparations++;
   }
-  const fxRes = createEffectsBindGroup(device, frameState, effectsOptions);
+  let fxRes: ReturnType<typeof createEffectsBindGroup>;
+  const csmParamsBuf = csmBinding?.paramsBuffer;
+  const csmCascadeView = csmBinding?.cascadeArrayView;
+  const csmPcf = csmBinding?.pcfRadius ?? 0;
+  const edgesHasFeat = edgesPayload?.hasFeatureId === true;
+  if (canShareSceneEffects) {
+    const cached = sharedModelEffectsByContext.get(ctx as object);
+    if (
+      cached &&
+      cached.frameNumber === frameState.frameNumber &&
+      cached.device === device &&
+      cached.shadowMap === receiveShadowMap &&
+      cached.csmParamsBuffer === csmParamsBuf &&
+      cached.csmCascadeArrayView === csmCascadeView &&
+      cached.csmPcfRadius === csmPcf &&
+      cached.edgesReady === edgesReady &&
+      cached.edgesHasFeatureId === edgesHasFeat &&
+      cached.clusteredLighting === effectsOptions.clusteredLighting &&
+      cached.clippingPlanes === effectsOptions.clippingPlanes &&
+      cached.clippingPolygons === effectsOptions.clippingPolygons
+    ) {
+      fxRes = cached.fxRes;
+    } else {
+      effectsOptions.owner = (effectsOptions.clippingPolygons ??
+        effectsOptions.clippingPlanes ??
+        SHARED_MODEL_EFFECTS_OWNER) as unknown as ModelLike;
+      fxRes = createEffectsBindGroup(device, frameState, effectsOptions);
+      sharedModelEffectsByContext.set(ctx as object, {
+        frameNumber: frameState.frameNumber,
+        device,
+        shadowMap: receiveShadowMap,
+        csmParamsBuffer: csmParamsBuf,
+        csmCascadeArrayView: csmCascadeView,
+        csmPcfRadius: csmPcf,
+        edgesReady,
+        edgesHasFeatureId: edgesHasFeat,
+        clusteredLighting: effectsOptions.clusteredLighting,
+        clippingPlanes: effectsOptions.clippingPlanes,
+        clippingPolygons: effectsOptions.clippingPolygons,
+        fxRes,
+      });
+    }
+  } else {
+    fxRes = createEffectsBindGroup(device, frameState, effectsOptions);
+  }
   cache.effectsBG = fxRes.bindGroup;
   const receiveShadowMapIsPointLight =
     (

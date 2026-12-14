@@ -268,7 +268,9 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
   // color when its alpha is non-negative, else keep the surface/model
   // base color carried in edge.color.
   var finalColor = edge.color;
-  if (input.edgeColor.a >= 0.0) {
+  if (edge.color.a < -0.5) {
+    finalColor = vec4<f32>(edge.color.rgb, clamp(-edge.color.a - 1.0, 0.0, 1.0));
+  } else if (input.edgeColor.a >= 0.0) {
     finalColor = input.edgeColor;
   }
   out.color = finalColor;
@@ -310,6 +312,9 @@ fn fragmentMain(input: VertexOutput) -> FragmentOutput {
 struct FragmentSceneFBOutput {
   @location(0) color: vec4<f32>,
   @location(1) gbuffer: vec4<f32>,
+  //>>ifdef LOG_DEPTH
+  @builtin(frag_depth) fragDepth: f32,
+  //>>endif
 };
 
 @fragment
@@ -327,11 +332,17 @@ fn fragmentSceneFB(input: VertexOutput) -> FragmentSceneFBOutput {
   // NEW-EDGE-MATERIALCOLOR-OVERRIDE-WEBGPU — per-edge color override
   // (same semantics as fragmentMain).
   var finalColor = edge.color;
-  if (input.edgeColor.a >= 0.0) {
+  if (edge.color.a < -0.5) {
+    finalColor = vec4<f32>(edge.color.rgb, clamp(-edge.color.a - 1.0, 0.0, 1.0));
+  } else if (input.edgeColor.a >= 0.0) {
     finalColor = input.edgeColor;
   }
   out.color = finalColor;
   out.gbuffer = vec4<f32>(0.0);
+  //>>ifdef LOG_DEPTH
+  out.fragDepth = log2(max((1.0 / input.position.w - edge.snapLogDepth.y) + 1.0, 1.0e-6))
+    * edge.snapLogDepth.x;
+  //>>endif
   return out;
 }
 
@@ -1138,6 +1149,7 @@ export interface EdgeEmitterCache {
   colorFormat: GPUTextureFormat;
   sampleCount: number;
   mrtMode: boolean;
+  sceneLogDepthActive?: boolean;
 }
 
 export function createEdgeEmitterCache(): EdgeEmitterCache {
@@ -1210,6 +1222,7 @@ export function ensureEdgeEmitterPipeline(
   device: GPUDevice,
   colorFormat: GPUTextureFormat,
   sampleCount: number,
+  logDepthActive = false,
 ): void {
   const mrtMode = isSceneFBMrtMode();
   const needsRebuild =
@@ -1218,13 +1231,15 @@ export function ensureEdgeEmitterPipeline(
     cache.device !== device ||
     cache.colorFormat !== colorFormat ||
     cache.sampleCount !== sampleCount ||
-    cache.mrtMode !== mrtMode;
+    cache.mrtMode !== mrtMode ||
+    (cache.sceneLogDepthActive ?? false) !== logDepthActive;
   if (!needsRebuild) return;
 
   cache.device = device;
   cache.colorFormat = colorFormat;
   cache.sampleCount = sampleCount;
   cache.mrtMode = mrtMode;
+  cache.sceneLogDepthActive = logDepthActive;
   cache.pipeline = null;
   cache.pipelineSingleTarget = null;
   // A device, format, or sample-count rebuild also invalidates the snap variant;
@@ -1319,12 +1334,23 @@ export function ensureEdgeEmitterPipeline(
   // framebuffer pass. The fragment shader's id + depth writes get
   // dropped silently — that matches the WebGL behavior where
   // edge-visibility-off scenes still draw the colored edge lines.
+  const sceneFBModule = logDepthActive
+    ? getEdgeModuleCache(device).getOrCreate(
+        ShaderSourceId.EDGE_EMITTER,
+        EDGE_EMITTER_WGSL,
+        ShaderDefine.LOG_DEPTH,
+        "EdgeEmitter-Shader [log]",
+      )
+    : shaderModule;
+  const sceneFBVertex = logDepthActive
+    ? makeEdgeVertexState(sceneFBModule)
+    : vertex;
   cache.pipelineSingleTarget = device.createRenderPipeline({
-    label: "EdgeEmitter-Pipeline-SingleTarget",
+    label: `EdgeEmitter-Pipeline-SingleTarget${logDepthActive ? " [ld]" : ""}`,
     layout: pipelineLayout,
-    vertex,
+    vertex: sceneFBVertex,
     fragment: {
-      module: shaderModule,
+      module: sceneFBModule,
       entryPoint: "fragmentSceneFB",
       targets: makeSceneFBTargets(colorFormat), // scene-FB MRT attachment count
     },

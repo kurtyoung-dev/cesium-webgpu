@@ -433,6 +433,14 @@ export function deriveCloudTier(realization = {}, bits = CLOUD_QF_BITS) {
     if (lightSteps === 4) {
       return { tier: 2, tierName: "T2-medium", confidence: "exact", evidence };
     }
+    if (lightSteps === 5) {
+      return {
+        tier: 4,
+        tierName: "T4-interactive",
+        confidence: "exact",
+        evidence,
+      };
+    }
     return {
       tier: null,
       tierName: "T1-or-T2",

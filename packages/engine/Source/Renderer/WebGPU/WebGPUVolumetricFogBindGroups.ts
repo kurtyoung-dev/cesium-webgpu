@@ -44,6 +44,7 @@ export interface GroundFogDiagnostics {
 
 export const QUALITY_RESOLUTIONS = {
   low: { width: 80, height: 45, depth: 64 },
+  balanced: { width: 128, height: 72, depth: 96 },
   medium: { width: 160, height: 90, depth: 128 },
   high: { width: 240, height: 135, depth: 192 },
 } as const;

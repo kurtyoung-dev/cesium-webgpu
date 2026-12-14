@@ -1071,10 +1071,55 @@ function ensureFloat32(data, attr, componentsPerAttribute) {
     const offset = _flattenVector(quant.quantizedVolumeOffset, nc);
     const step = _flattenVector(quant.quantizedVolumeStepSize, nc);
     if (offset && step) {
-      const out = new Float32Array(data.length);
-      for (let i = 0; i < data.length; i++) {
-        const comp = i % nc;
-        out[i] = offset[comp] + data[i] * step[comp];
+      const len = data.length;
+      const out = new Float32Array(len);
+      if (nc === 3 && len % 3 === 0) {
+        const o0 = offset[0];
+        const o1 = offset[1];
+        const o2 = offset[2];
+        const s0 = step[0];
+        const s1 = step[1];
+        const s2 = step[2];
+        for (let i = 0; i + 2 < len; i += 3) {
+          out[i] = o0 + data[i] * s0;
+          out[i + 1] = o1 + data[i + 1] * s1;
+          out[i + 2] = o2 + data[i + 2] * s2;
+        }
+      } else if (nc === 2 && len % 2 === 0) {
+        const o0 = offset[0];
+        const o1 = offset[1];
+        const s0 = step[0];
+        const s1 = step[1];
+        for (let i = 0; i + 1 < len; i += 2) {
+          out[i] = o0 + data[i] * s0;
+          out[i + 1] = o1 + data[i + 1] * s1;
+        }
+      } else if (nc === 4 && len % 4 === 0) {
+        const o0 = offset[0];
+        const o1 = offset[1];
+        const o2 = offset[2];
+        const o3 = offset[3];
+        const s0 = step[0];
+        const s1 = step[1];
+        const s2 = step[2];
+        const s3 = step[3];
+        for (let i = 0; i + 3 < len; i += 4) {
+          out[i] = o0 + data[i] * s0;
+          out[i + 1] = o1 + data[i + 1] * s1;
+          out[i + 2] = o2 + data[i + 2] * s2;
+          out[i + 3] = o3 + data[i + 3] * s3;
+        }
+      } else if (nc === 1) {
+        const o0 = offset[0];
+        const s0 = step[0];
+        for (let i = 0; i < len; i++) {
+          out[i] = o0 + data[i] * s0;
+        }
+      } else {
+        for (let i = 0; i < len; i++) {
+          const comp = i % nc;
+          out[i] = offset[comp] + data[i] * step[comp];
+        }
       }
       return out;
     }

@@ -58,6 +58,7 @@ import {
   cloudEffectiveCoverage as shippedCloudEffectiveCoverage,
 } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudDensityDomain.ts";
 import { fibreElongation } from "./lib/cloud-genus-morphology-model.mjs";
+import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
 import { fixtureById } from "./lib/cloud-tour-fixtures.mjs";
 import {
   ABSORPTION_COEFF,
@@ -853,12 +854,12 @@ describe("C13-16 R7 budget — the candidate reads its inputs from shipped artif
     // The old NEGATIVE identity pin fulfilled its purpose: U2 is implemented
     // locally, so this is now a positive identity pin. The focused composition spec carries
     // the full ordering/mutation proof; this group keeps the transfer model's
-    // four candidate values attached to the artifact it predicts.
-    const shaderPath = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../../packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
+    // four candidate values attached to the artifact it predicts. The source is
+    // the march as the renderer compiles it, through the shared assembler.
+    const source = composeRendererTemplate(
+      "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+      "PROCEDURAL_CLOUDS_SOURCE",
     );
-    const source = fs.readFileSync(shaderPath, "utf8");
     assert.ok(
       source.includes(`const GENUS_BASE_FIELD_MEAN: f32 = ${BASE_FIELD_MEAN};`),
     );

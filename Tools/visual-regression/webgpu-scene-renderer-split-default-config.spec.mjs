@@ -539,6 +539,40 @@ const BODY_DIFFERENCES = {
       },
     ],
   },
+  "WebGPUSceneRenderer._captureRefractionScene": {
+    reason:
+      "the capture returns early, clearing `context._refractionSceneView`, when `context._oceanOnlyRefractionCapture` is true and the camera is more than 450 m above the water; only the FFT ocean's frustum block sets that flag, around its own capture, and the FFT ocean (`globe.water.ocean.enabled`) is off by default, so with it off the flag is never true and the body runs main's tokens",
+    replaced: [
+      {
+        from: ["return", "const", "device"],
+        to: [
+          "return const oceanOnly = ( context as unknown as",
+          "_oceanOnlyRefractionCapture ? : boolean ) .",
+          "_oceanOnlyRefractionCapture === true",
+          "if ( oceanOnly )",
+          "const camHeight = ( config . scene ?. camera as unknown as",
+          "positionCartographic ? : height ? : number )",
+          "?. positionCartographic ?. height",
+          "const waterSurfaceHeightM = ( config . scene as unknown as",
+          "frameState ? : _oceanSceneWaterPrimitive ? : _anchorHeightM ? : number",
+          "globe ? : _surface ? : _waterHeightM ? : number )",
+          "?. frameState ?. _oceanSceneWaterPrimitive ?. _anchorHeightM ??",
+          "( config . scene as unknown as",
+          "globe ? : _surface ? : _waterHeightM ? : number )",
+          "?. globe ?. _surface ?. _waterHeightM ?? 0.0",
+          'const heightAboveWater = typeof camHeight === "number" &&',
+          "Number . isFinite ( camHeight ) ? camHeight -",
+          "( Number . isFinite ( waterSurfaceHeightM ) ?",
+          "waterSurfaceHeightM : 0.0 ) : 0.0",
+          "if ( heightAboveWater > 450.0 )",
+          "context . _refractionSceneView = null return",
+          "const device",
+        ]
+          .join(" ")
+          .split(" "),
+      },
+    ],
+  },
   "WebGPUSceneRenderer._executeBoundingVolumeDebugPass": {
     reason:
       "CesiumJS 1.148 workspace extraction migrated Core type imports in the companion helper from ../../Core/Matrix4.js to @cesium/core.",

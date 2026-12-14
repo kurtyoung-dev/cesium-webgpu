@@ -7,6 +7,7 @@
  */
 
 /// <reference types="@webgpu/types" />
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 
 import { Matrix4 } from "@cesium/core";
 import { isDeviceReverseZ } from "./WebGPUDepthConfig.js";
@@ -30,11 +31,49 @@ import {
 const _scratchVP = new Matrix4();
 const _scratchInvVP = new Matrix4();
 
+export const VOLUMETRIC_FOG_SLEEP_HEIGHT_M = 85000.0;
+export const VOLUMETRIC_FOG_WAKE_HEIGHT_M = 65000.0;
+
 export interface VolumetricFogUpdateState {
   groundFogDiagnostics: GroundFogDiagnostics;
   temporalFrameIndex: number;
   temporalResolvedThisFrame: boolean;
+  sleeping: boolean;
   prevCameraWC?: { x: number; y: number; z: number } | null;
+  lastFroxelComputeFrame?: number;
+}
+
+/**
+ * Evaluates volumetric-fog orbital sleep hysteresis (`> 85 km` sleep, `< 65 km`
+ * wake) without disturbing the inscribed-sphere ground-fog altitude datum.
+ */
+export function resolveVolumetricFogSleepState(
+  camera: CesiumFrameState["camera"] | undefined,
+  scene: CesiumScene | undefined,
+  currentlySleeping: boolean,
+): boolean {
+  const cartoH = camera?.positionCartographic?.height;
+  let heightM: number | null = null;
+  if (typeof cartoH === "number" && Number.isFinite(cartoH)) {
+    heightM = cartoH;
+  } else if (camera?.positionWC) {
+    const pos = camera.positionWC;
+    const cMag = Math.hypot(pos.x, pos.y, pos.z);
+    if (cMag > 1.0) {
+      const radii = (
+        scene?.globe?._ellipsoid as { radii?: CesiumCartesian3 } | undefined
+      )?.radii;
+      const maxR = radii ? Math.max(radii.x, radii.y, radii.z) : 6378137.0;
+      heightM = cMag - maxR;
+    }
+  }
+  if (heightM === null) {
+    return currentlySleeping;
+  }
+  if (currentlySleeping) {
+    return heightM >= VOLUMETRIC_FOG_WAKE_HEIGHT_M;
+  }
+  return heightM > VOLUMETRIC_FOG_SLEEP_HEIGHT_M;
 }
 
 /**
@@ -275,13 +314,35 @@ export function packAndDispatchVolumetricFogUpdate(
         }
       | undefined
   )?.getValue?.();
-  r.paramsData[79] =
-    (julianTime?.dayNumber ?? 0) * 86400 + (julianTime?.secondsOfDay ?? 0);
+  // Rebase Julian time in f64 modulo one day so f32 wind offsets retain sub-ms
+  // precision instead of blowing up at ~2.13e11 seconds.
+  const julianDayMod = (((julianTime?.dayNumber ?? 0) % 10) + 10) % 10;
+  const elapsedSecondsF64 =
+    (julianDayMod * 86400.0 + (julianTime?.secondsOfDay ?? 0)) % 86400.0;
+  r.paramsData[79] = elapsedSecondsF64;
 
   r.paramsData[80] = vol?.cloudDensity ?? 0.3;
   r.paramsData[81] = 0.04;
   r.paramsData[82] = 0.0003;
-  r.paramsData[83] = 0.0;
+  // Opt-in in-cloud / storm camera immersion vapor strength (0.0 when cloudGodRays is off).
+  const cloudGodRaysRequested = vf?.cloudGodRays === true;
+  let cameraCloudVapor = 0.0;
+  if (cloudGodRaysRequested && cloudsEnabled) {
+    const camHeight = camera?.positionCartographic?.height ?? cameraAltitude;
+    const cBot = vol?.cloudLayerBottom ?? 1500;
+    const cTop = vol?.cloudLayerTop ?? 4000;
+    if (camHeight >= cBot - 150 && camHeight <= cTop + 150) {
+      const inBand = Math.min(
+        (camHeight - (cBot - 150)) / 350.0,
+        (cTop + 150 - camHeight) / 350.0,
+      );
+      cameraCloudVapor = Math.max(
+        0.0,
+        Math.min(1.0, inBand * (vol?.cloudCoverage ?? 0.5) * 1.15),
+      );
+    }
+  }
+  r.paramsData[83] = cameraCloudVapor;
 
   const groundFogIntensity =
     typeof groundFog?.intensity === "number" ? groundFog.intensity : 0.0;
@@ -344,7 +405,13 @@ export function packAndDispatchVolumetricFogUpdate(
   const temporalEnabled = vf?.temporal === true;
   r.paramsData[92] = temporalEnabled ? 1.0 : 0.0;
   r.paramsData[93] = state.temporalFrameIndex % 64;
-  r.paramsData[94] = 0.0;
+  // Opt-in lean resolve: the integrate pass skips slices of negligible optical
+  // depth and the temporal resolve clamps against six neighbours instead of
+  // twenty-six. Off, both lanes are zero and every slice and neighbour is read.
+  const leanTemporalResolve =
+    (vf as { leanTemporalResolve?: boolean } | undefined)
+      ?.leanTemporalResolve === true;
+  r.paramsData[94] = leanTemporalResolve ? 1.0 : 0.0;
   r.paramsData[95] = 0.0;
 
   const cloudCacheForFog = (
@@ -355,9 +422,47 @@ export function packAndDispatchVolumetricFogUpdate(
         shadowAbsorption?: number;
         shadowStrength?: number;
         shadowFrame?: CloudShadowFrame;
+        weatherDispatchedFrame?: number;
+        shadowRenderedFrame?: number;
       };
     }
   )?._cloudCache;
+  // When opt-in temporal crepuscular god rays are already warmed and camera
+  // motion is smooth, pace 3D froxel compute to 15 Hz (every 4th frame) and
+  // avoid colliding with synoptic weather or cloud-shadow GPU passes (with a
+  // 6-frame ceiling); composite() still blends the filtered volume at 60 Hz.
+  const prevCamFog = state.prevCameraWC;
+  const fogCamMoveSq = prevCamFog
+    ? (cx - prevCamFog.x) * (cx - prevCamFog.x) +
+      (cy - prevCamFog.y) * (cy - prevCamFog.y) +
+      (cz - prevCamFog.z) * (cz - prevCamFog.z)
+    : Infinity;
+  const fnNum = frameState.frameNumber;
+  const hasFrameNum = typeof fnNum === "number";
+  const fogWeatherBusy =
+    hasFrameNum && cloudCacheForFog?.weatherDispatchedFrame === fnNum;
+  const fogShadowBusy =
+    hasFrameNum && cloudCacheForFog?.shadowRenderedFrame === fnNum;
+  const framesSinceFog =
+    hasFrameNum && typeof state.lastFroxelComputeFrame === "number"
+      ? fnNum - state.lastFroxelComputeFrame
+      : 999;
+  if (
+    temporalEnabled &&
+    cloudGodRaysRequested &&
+    r.temporalHistoryAllocated &&
+    !r.temporalFirstFrame &&
+    fogCamMoveSq < 2500.0 &&
+    hasFrameNum &&
+    (framesSinceFog < 4 ||
+      ((fogWeatherBusy || fogShadowBusy) && framesSinceFog < 6))
+  ) {
+    state.temporalResolvedThisFrame = true;
+    return;
+  }
+  if (hasFrameNum) {
+    state.lastFroxelComputeFrame = fnNum;
+  }
   const cloudShadowHiFiOn =
     vf?.cloudShadowHiFi === true &&
     cloudCacheForFog?.shadowActive === true &&
@@ -366,7 +471,7 @@ export function packAndDispatchVolumetricFogUpdate(
   r.paramsData[96] = cloudShadowHiFiOn ? 1.0 : 0.0;
   r.paramsData[97] = cloudCacheForFog?.shadowAbsorption ?? 0.04;
   r.paramsData[98] = cloudCacheForFog?.shadowStrength ?? 1.0;
-  r.paramsData[99] = 0.0;
+  r.paramsData[99] = cloudShadowHiFiOn && cloudGodRaysRequested ? 1.0 : 0.0;
   if (cloudShadowHiFiOn && cloudCacheForFog?.shadowFrame) {
     writeCloudShadowViewProjectionRelativeToEye(
       r.paramsData,
@@ -438,18 +543,28 @@ export function packAndDispatchVolumetricFogUpdate(
     r.scatteringBoundBeerShadowView = desiredBeerShadowView;
   }
 
-  device.queue.writeBuffer(
-    r.paramsBuffer,
-    0,
-    r.paramsData.buffer,
-    r.paramsData.byteOffset,
-    r.paramsData.byteLength,
-  );
-
   const mainComputeEncoder = (
     context as unknown as { _currentCommandEncoder?: GPUCommandEncoder }
   )._currentCommandEncoder;
   const useMainCompute = !!mainComputeEncoder;
+  if (useMainCompute) {
+    stageFrameBufferWrite(
+      device,
+      r.paramsBuffer,
+      0,
+      r.paramsData.buffer,
+      r.paramsData.byteOffset,
+      r.paramsData.byteLength,
+    );
+  } else {
+    device.queue.writeBuffer(
+      r.paramsBuffer,
+      0,
+      r.paramsData.buffer,
+      r.paramsData.byteOffset,
+      r.paramsData.byteLength,
+    );
+  }
   const encoder =
     mainComputeEncoder ??
     device.createCommandEncoder({
@@ -548,14 +663,25 @@ export function packAndDispatchVolumetricFogUpdate(
       td[44] = cx - prevCx;
       td[45] = cy - prevCy;
       td[46] = cz - prevCz;
-      td[47] = 0.0;
-      device.queue.writeBuffer(
-        r.temporalUniformBuffer,
-        0,
-        td.buffer,
-        td.byteOffset,
-        td.byteLength,
-      );
+      td[47] = leanTemporalResolve ? 1.0 : 0.0;
+      if (useMainCompute) {
+        stageFrameBufferWrite(
+          device,
+          r.temporalUniformBuffer,
+          0,
+          td.buffer,
+          td.byteOffset,
+          td.byteLength,
+        );
+      } else {
+        device.queue.writeBuffer(
+          r.temporalUniformBuffer,
+          0,
+          td.buffer,
+          td.byteOffset,
+          td.byteLength,
+        );
+      }
 
       const temporalResolveBindGroup = getOrCreateFogTemporalResolveBindGroup(
         device,

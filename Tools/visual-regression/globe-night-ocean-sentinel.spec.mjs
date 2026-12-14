@@ -576,14 +576,13 @@ test("D1b: dropping the classic arm's computeFoam call is DETECTED", () => {
 });
 
 test("D2: the other four ocean getters have no live consumer at HEAD", () => {
-  // Recorded, not enforced as a permanent invariant: `getOceanReflectivity`
-  // has zero call sites, and `getFresnelPower` is reached only through
-  // `fresnelSchlick`, which itself has none. `getOceanDeepColor` and
-  // `getOceanDarkening` now have exactly one live caller in the enhanced
-  // ocean arm.
+  // Recorded, not enforced as a permanent invariant: `getFresnelPower` is
+  // reached only through `fresnelSchlick`, which itself has none.
+  // `getOceanDeepColor`, `getOceanReflectivity`, and `getOceanDarkening` now
+  // each have exactly one live caller in the enhanced ocean arm.
   for (const [name, expectedCalls] of [
     ["getOceanDeepColor", 2],
-    ["getOceanReflectivity", 1],
+    ["getOceanReflectivity", 2],
     ["getOceanDarkening", 2],
   ]) {
     const calls = wgslCode.match(new RegExp(`${name}\\(\\)`, "g")) ?? [];

@@ -24,10 +24,7 @@ import {
   warmDefaultPipelines as warmDefaultPipelinesHelper,
 } from "./WebGPUGlobeSurfacePipelines.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
-import {
-  isWebGPULogDepthActive,
-  isWebGPUPickLogDepthActive,
-} from "./WebGPULogDepth.js";
+import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import {
   findGlobePipelineVariant,
   type GlobePipelineVariantInfo,
@@ -37,12 +34,19 @@ import {
   evictStaleResources as evictStaleResourcesHelper,
   removeImageryTexture as removeImageryTextureHelper,
 } from "./WebGPUGlobeSurfaceTileBuffers.js";
+import {
+  createGlobeTileFrameReuse,
+  recordGlobeTileFastCommands,
+  type GlobeTileFrameReuse,
+} from "./WebGPUGlobeTileFastPath.js";
+import {
+  prepareGlobeTileFrame,
+  resolveGlobeTileMaterial,
+  tryGlobeTileFrameFastPath,
+} from "./WebGPUGlobeTileFramePrep.js";
 import { WebGPUGlobeEclipseUniforms } from "./WebGPUGlobeEclipseUniforms.js";
 import { WebGPUGlobeBindGroupCache } from "./WebGPUGlobeBindGroupCache.js";
-import {
-  warnGlobeMaterialFallback,
-  type MaterialPipelineCacheEntry,
-} from "./WebGPUGlobeMaterial.js";
+import type { MaterialPipelineCacheEntry } from "./WebGPUGlobeMaterial.js";
 import type { FallbackLogContext } from "./WebGPUFallbackWarning.js";
 import { WebGPUGlobeTileUniformSlotPool } from "./WebGPUGlobeTileUniformSlotPool.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
@@ -92,12 +96,11 @@ import {
   extractFirstTileCommandDescriptor,
   finalizeGlobeTileCommands,
   listAllGlobeRendererPipelineVariants,
-  prepareGlobeTileFrameContext,
   prepareGlobeTileMeshAndInputs,
   type GlobeTileHandle,
 } from "./WebGPUGlobeTilePassBatcher.js";
 import {
-  buildCaptureTileCommands,
+  getOrCreateGlobeCaptureTileCommands,
   ensureWireframeCentralCache,
   finishWireframeTileCommands,
   prepareGlobePassBundleFromInputs,
@@ -107,39 +110,7 @@ import {
 
 export type { TileDrawDescriptor } from "./WebGPUGlobeSurfaceTypes.js";
 export { DebugFragmentMode } from "./WebGPUGlobeSurfaceTypes.js";
-
-/**
- * The tile loop's material decision. When the tile's pass takes the material
- * (`applies`) and the globe has one, `build` is asked for the material
- * pipeline; a material it cannot build, including one with no WGSL source, is
- * reported through `warnGlobeMaterialFallback` and the tile draws without it.
- *
- * @param context The graphics context the globe draws on.
- * @param material `globe.material`, if any.
- * @param applies Whether this pass of the tile draws the material.
- * @param build Builds or fetches the material pipeline; null when it cannot.
- * @returns What `build` returned, or null when no material applies.
- * @private
- */
-export function resolveGlobeTileMaterial<
-  M extends { type: string; wgslShaderSource?: string },
-  R,
->(
-  context: FallbackLogContext | undefined,
-  material: M | undefined,
-  applies: boolean,
-  build: (material: M) => R | null,
-): R | null {
-  if (!applies || !material) {
-    return null;
-  }
-  const built = build(material);
-  if (!built) {
-    warnGlobeMaterialFallback(context, material);
-    return null;
-  }
-  return built;
-}
+export { resolveGlobeTileMaterial } from "./WebGPUGlobeTileFramePrep.js";
 
 /**
  * WebGPU Globe Surface Renderer
@@ -257,6 +228,7 @@ export class WebGPUGlobeSurfaceRenderer {
   public _pickLogDepthEnabled: boolean = false;
   public _enhancedOceanEnabled: boolean = false;
   public _allowGlobeDiscard: boolean = false;
+  public _allowNonOceanGlobeDiscard: boolean = false;
   public _underwaterOpticsEnabled: boolean = false;
   public _waterProviderParityEnabled: boolean = false;
   public _scenePipelineFormatGeneration: number = -1;
@@ -289,6 +261,8 @@ export class WebGPUGlobeSurfaceRenderer {
   public _isDestroyed: boolean = false;
   public _isInitialized: boolean = false;
   public _effectsMemoContext: GlobeEffectsMemoContext | null = null;
+  public _frameReuse: GlobeTileFrameReuse = createGlobeTileFrameReuse();
+  public _pipelineFastVersion: number = 1;
 
   constructor() {
     this._tileUniformU32View = new Uint32Array(this._tileUniformData.buffer);
@@ -469,6 +443,9 @@ export class WebGPUGlobeSurfaceRenderer {
       return;
     }
     this._enhancedOceanEnabled = enabled;
+    const isScene3D = (this._currentFrameState?.mode ?? 3) >= 2.5;
+    this._allowGlobeDiscard =
+      this._allowNonOceanGlobeDiscard || (enabled && isScene3D);
     if (!enabled) {
       this._underwaterOpticsEnabled = false;
       this._underwaterWarmPlan.reset();
@@ -483,6 +460,7 @@ export class WebGPUGlobeSurfaceRenderer {
     );
     this._pipelineCache.clear();
     clearGlobeSecondaryPipelineCaches(this);
+    this._pipelineFastVersion++;
   }
 
   private _invalidatePipelines(stashFallback = true): void {
@@ -497,6 +475,7 @@ export class WebGPUGlobeSurfaceRenderer {
     this._pipelineCache.clear();
     this._oceanTier.invalidate();
     clearGlobeSecondaryPipelineCaches(this);
+    this._pipelineFastVersion++;
   }
 
   private _applyWaterProviderParityState(enabled: boolean): void {
@@ -577,6 +556,7 @@ export class WebGPUGlobeSurfaceRenderer {
   public _noteEnhancedOceanPipelineResolved(entry: GlobePipelineEntry): void {
     markGlobePipelineLidsSea(entry);
     this._oceanTier.noteResolved(entry);
+    this._pipelineFastVersion++;
   }
 
   public _noteEnhancedOceanPipelineFailed(entry: GlobePipelineEntry): void {
@@ -587,7 +567,7 @@ export class WebGPUGlobeSurfaceRenderer {
     return this._oceanTier.deficit;
   }
 
-  private _getOrCreateFrameEffectsBindGroup(
+  public _getOrCreateFrameEffectsBindGroup(
     device: GPUDevice,
     frameState: CesiumFrameState,
     tileProvider: CesiumGlobeTileProvider,
@@ -619,16 +599,30 @@ export class WebGPUGlobeSurfaceRenderer {
     }
 
     syncGlobeTileUniformSlotPool(this, device, frameState);
-    prepareGlobeTileFrameContext.call(this, device, frameState);
-    this._logDepthEnabled = isWebGPULogDepthActive(
-      frameState.context,
+    const reuse = this._tileUniformSlotPoolActive ? this._frameReuse : null;
+    const frameEffectsBindGroup = prepareGlobeTileFrame.call(
+      this,
+      device,
       frameState,
+      tileProvider,
+      uniformState,
+      logicalCounters,
+      reuse,
     );
-    this._pickLogDepthEnabled = isWebGPUPickLogDepthActive(
-      frameState.context,
+    const cachedCommands = tryGlobeTileFrameFastPath.call(
+      this,
+      reuse,
+      frameEffectsBindGroup,
+      device,
+      tile,
+      surfaceTile,
+      tileProvider,
       frameState,
+      uniformState,
     );
-    this._tickOceanTier(tileProvider, frameState, uniformState);
+    if (cachedCommands !== null) {
+      return cachedCommands;
+    }
 
     const inputs = prepareGlobeTileMeshAndInputs(
       this,
@@ -647,6 +641,7 @@ export class WebGPUGlobeSurfaceRenderer {
     let deferredPasses = 0;
 
     let debugViewDrawn = false;
+    let usedProductionPipeline = false;
     for (let pass = 0; pass < passCount; pass++) {
       const isSubsequentPass = pass > 0;
       const { passLayers, useClipDistances, selected } =
@@ -663,6 +658,14 @@ export class WebGPUGlobeSurfaceRenderer {
       if (!pipeline) {
         deferredPasses++;
         continue;
+      }
+      if (
+        pass === 0 &&
+        productionPipeline !== null &&
+        pipeline === productionPipeline &&
+        debugPipeline === null
+      ) {
+        usedProductionPipeline = true;
       }
       // Record every primary depth-writing pipeline so sea-lid tracking knows whether fallback/debug drew.
       if (!isSubsequentPass && this._enhancedOceanEnabled) {
@@ -703,12 +706,14 @@ export class WebGPUGlobeSurfaceRenderer {
         materialEntry = matResult.entry;
       }
 
-      const bindGroup3 = this._getOrCreateFrameEffectsBindGroup(
-        device,
-        frameState,
-        tileProvider,
-        uniformState,
-      );
+      const bindGroup3 =
+        frameEffectsBindGroup ??
+        this._getOrCreateFrameEffectsBindGroup(
+          device,
+          frameState,
+          tileProvider,
+          uniformState,
+        );
       const bundle = prepareGlobePassBundleFromInputs(
         this,
         inputs,
@@ -742,12 +747,24 @@ export class WebGPUGlobeSurfaceRenderer {
       );
     }
 
-    return finalizeGlobeTileCommands(
+    const result = finalizeGlobeTileCommands(
       commands,
       deferredPasses,
       frameState,
       logicalCounters,
     );
+    if (reuse !== null && frameEffectsBindGroup !== null && result !== null) {
+      recordGlobeTileFastCommands(
+        reuse,
+        this,
+        inputs,
+        surfaceTile,
+        frameEffectsBindGroup,
+        result,
+        deferredPasses === 0 && !debugViewDrawn && usedProductionPipeline,
+      );
+    }
+    return result;
   }
 
   createTileCommand(
@@ -872,14 +889,7 @@ export class WebGPUGlobeSurfaceRenderer {
     uniformState: CesiumUniformState,
     faceFormat: GPUTextureFormat,
   ): TileDrawDescriptor[] | null {
-    if (!this._isInitialized || !this._device) {
-      return null;
-    }
-    this._logDepthEnabled = isWebGPULogDepthActive(
-      frameState.context,
-      frameState,
-    );
-    return buildCaptureTileCommands(
+    return getOrCreateGlobeCaptureTileCommands.call(
       this,
       tile,
       surfaceTile,
@@ -974,6 +984,9 @@ export class WebGPUGlobeSurfaceRenderer {
   }
 
   destroy(): void {
+    this._pipelineFastVersion++;
+    this._frameReuse.preparedFrameNumber = -1;
+    this._frameReuse.effectsBindGroup = null;
     destroyGlobeSurfaceResources(this);
   }
 

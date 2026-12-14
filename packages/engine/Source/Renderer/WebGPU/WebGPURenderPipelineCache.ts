@@ -157,6 +157,7 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
   private fragmentStageWaits = 0;
   private clock: () => number;
   private generation = 0;
+  private _cacheRevision = 0;
   private destroyed = false;
   private readonly latencyTracker = new PipelineCompileLatencyTracker();
   private readonly latentQueue = new WebGPUPipelineLatentWarmupQueue();
@@ -345,6 +346,7 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
       this.evictIfNeeded();
 
       this.stats.created++;
+      this._cacheRevision++;
       if (monitorToken) {
         this.monitor!.resolve(monitorToken);
       }
@@ -354,6 +356,7 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
     } finally {
       this.pendingPipelines.delete(key);
       this.stats.pending--;
+      this._cacheRevision++;
     }
     // A rejection subscriber can immediately retry this key. The old request
     // has already relinquished its reservation and pending count.
@@ -482,6 +485,15 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
       this,
       computeProvider,
     );
+  }
+
+  /**
+   * Monotonic revision, bumped when a pipeline enters the cache, when a pending
+   * request settles, and on `clear` and `destroy`. `remove` does not bump it: a
+   * removal never makes a pending key resolvable.
+   */
+  get cacheRevision(): number {
+    return this._cacheRevision;
   }
 
   /**
@@ -897,6 +909,7 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
    */
   clear(): void {
     this.generation++;
+    this._cacheRevision++;
     this.latentQueue.cancelPending();
     this.cache.clear();
     this.pendingPipelines.clear();
@@ -924,6 +937,7 @@ export class WebGPURenderPipelineCache implements WarmupStatsProvider {
   destroy(): void {
     this.destroyed = true;
     this.generation++;
+    this._cacheRevision++;
     this.latentQueue.destroy();
     this.cache.clear();
     this.pendingPipelines.clear();

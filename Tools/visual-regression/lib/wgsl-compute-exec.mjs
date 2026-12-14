@@ -36,7 +36,7 @@
 // assignment and `++` / `--` are desugared by the parser. Storage buffers may
 // hold f32/u32/i32 scalars, vec4<f32>, arrays and structs of those, and
 // atomic<u32> (atomicStore, atomicAdd, atomicLoad). The scalar f32 builtins
-// `fract` and `mix` run through the helpers below, with WGSL's definitions
+// `fract`, `mix` and `smoothstep` run through the helpers below, with WGSL's definitions
 // rounded to f32. Supported texture formats are rgba32float, rg32float,
 // rgba16float, rgba8unorm and r32float; an rgba16float store keeps the f32
 // value (no half-precision rounding), an rgba8unorm store clamps to [0, 1]
@@ -101,6 +101,12 @@ const HELPERS = {
   fract: (x) => F(x - Math.floor(x)),
   // WGSL mix: e1 * (1 - e3) + e2 * e3, each operation rounded to f32.
   mix: (a, b, t) => F(F(a * F(1 - t)) + F(b * t)),
+  // WGSL smoothstep: t = clamp((x - low) / (high - low), 0, 1), then
+  // t * t * (3 - 2 * t), each operation rounded to f32.
+  smoothstep(low, high, x) {
+    const t = Math.min(Math.max(F(F(x - low) / F(high - low)), 0), 1);
+    return F(F(t * t) * F(3 - F(2 * t)));
+  },
   // Multiply-adds in lane order, each rounded to f32.
   dot(a, b) {
     let sum = 0;

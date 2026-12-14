@@ -6,6 +6,7 @@ import {
   readEngineShader,
 } from "../lib/wgsl-variant.mjs";
 import * as mini from "../lib/wgsl-mini-eval.mjs";
+import { composeRendererTemplate } from "../lib/engine-shader-source.mjs";
 export { assert };
 export const f = Math.fround;
 export const shaderPaths = Object.freeze({
@@ -16,9 +17,18 @@ export const shaderPaths = Object.freeze({
   fog: "Shaders/WebGPU/Compute/VolumetricFog.wgsl",
 });
 export function subjects() {
-  return Object.fromEntries(
+  const read = Object.fromEntries(
     Object.entries(shaderPaths).map(([k, p]) => [k, readEngineShader(p)]),
   );
+  // The march as the renderer compiles it, through the shared assembler: the
+  // weather-channel and shell helpers now live in chunks beside
+  // ProceduralClouds.wgsl. A function that also sits in an earlier subject
+  // (the domain and formation chunks) resolves to that subject's identical copy.
+  read.clouds = composeRendererTemplate(
+    "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+    "PROCEDURAL_CLOUDS_SOURCE",
+  );
+  return read;
 }
 export function functionText(source, name) {
   const start = source.search(new RegExp("\\bfn\\s+" + name + "\\s*\\("));
@@ -199,6 +209,8 @@ export function fixture({
     erosionStrength: 0,
     puffSize: 1,
     anvilBias: 0,
+    // A camera on the ground: the orbital macro blend is identity there.
+    cameraGeodeticHeight: 0,
   };
   const control = () => ({ r: f(coverage), gba: v(0.5, 0, 0.5) }),
     readNoise = () => {
@@ -267,6 +279,15 @@ export function fixture({
         return { r: 1 };
       },
       worldToWeatherUV: () => v2(0.5, 0.5),
+      // The orbital macro blend is identity below 30 km (its own early return);
+      // this ground-level harness refuses any other blend.
+      cloudOrbitalMacroBase: (_worldPos, rawBase, orbitalBlend) => {
+        assert(
+          orbitalBlend <= 0.001,
+          "ground-level harness: orbital blend " + orbitalBlend,
+        );
+        return rawBase;
+      },
       cloudPopulationWeather: (_position, p) => {
         boundary.populations.push(p);
         return { control: control() };

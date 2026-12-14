@@ -332,6 +332,64 @@ class GlobeWater {
   }
 
   /**
+   * Enables unified global ocean current, barotropic tidal current, and river
+   * flow advection via {@link HydroFlowClipmap}. Delegates to
+   * `globe.flowAdvectionEnabled`.
+   * @type {boolean}
+   * @default false
+   */
+  get flowAdvectionEnabled() {
+    return this._globe.flowAdvectionEnabled;
+  }
+
+  set flowAdvectionEnabled(v) {
+    this._globe.flowAdvectionEnabled = v;
+  }
+
+  /**
+   * Optional PMTiles v3 archive URL supplying ocean currents or tidal harmonic
+   * grids. Delegates to `globe.hydroFlowUrl`.
+   * @type {string|undefined}
+   */
+  get hydroFlowUrl() {
+    return this._globe.hydroFlowUrl;
+  }
+
+  set hydroFlowUrl(v) {
+    this._globe.hydroFlowUrl = v;
+  }
+
+  /**
+   * Active two-ring ocean/tidal flow clipmap. Delegates to
+   * `globe.hydroFlowClipmap`.
+   * @type {HydroFlowClipmap|undefined}
+   */
+  get hydroFlowClipmap() {
+    return this._globe.hydroFlowClipmap;
+  }
+
+  set hydroFlowClipmap(v) {
+    this._globe.hydroFlowClipmap = v;
+  }
+
+  /**
+   * Quality preset for the toroidal hydrography clipmap (`"low"`, `"medium"`,
+   * `"high"`, `"ultra"`). When undefined, a clipmap built from
+   * `hydroClipmapUrl` keeps 1024² rings on the geometric texel ladder, and the
+   * automatic ocean-only clipmap uses `"medium"`. Delegates to
+   * `globe.hydroClipmapQuality`.
+   * @type {string|undefined}
+   * @default undefined
+   */
+  get hydroClipmapQuality() {
+    return this._globe.hydroClipmapQuality;
+  }
+
+  set hydroClipmapQuality(v) {
+    this._globe.hydroClipmapQuality = v;
+  }
+
+  /**
    * Ocean normal map URL (upstream Cesium-owned). Delegates to
    * `globe.oceanNormalMapUrl`.
    * @type {string}

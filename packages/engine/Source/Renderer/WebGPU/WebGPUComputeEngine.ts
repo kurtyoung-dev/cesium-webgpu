@@ -38,6 +38,8 @@ class WebGPUComputeEngine {
   private _isDestroyed: boolean;
   private _pipelineKeyObjectIds: WeakMap<object, number>;
   private _nextPipelineKeyObjectId: number;
+  private _shaderSourceIds: Map<string, number>;
+  private _nextShaderSourceId: number;
 
   /**
    * @param device - The GPUDevice to compile pipelines against.
@@ -63,6 +65,8 @@ class WebGPUComputeEngine {
     this._isDestroyed = false;
     this._pipelineKeyObjectIds = new WeakMap();
     this._nextPipelineKeyObjectId = 1;
+    this._shaderSourceIds = new Map();
+    this._nextShaderSourceId = 1;
   }
 
   /**
@@ -377,6 +381,15 @@ class WebGPUComputeEngine {
     return id;
   }
 
+  private _getShaderSourceId(source: string): number {
+    let id = this._shaderSourceIds.get(source);
+    if (id === undefined) {
+      id = this._nextShaderSourceId++;
+      this._shaderSourceIds.set(source, id);
+    }
+    return id;
+  }
+
   /**
    * Builds a collision-safe local cache key from every pipeline-semantic input.
    * Labels are deliberately excluded; the optional namespace only preserves
@@ -389,18 +402,28 @@ class WebGPUComputeEngine {
     entryPoint: string,
     bindGroupLayouts: GPUBindGroupLayout[] | undefined,
   ): string {
-    const shaderIdentity = shaderModule
-      ? ["module", this._getPipelineKeyObjectId(shaderModule)]
-      : ["source", shaderSource];
-    const layoutIdentity = bindGroupLayouts
-      ? bindGroupLayouts.map((layout) => this._getPipelineKeyObjectId(layout))
-      : "auto";
-    return JSON.stringify([
-      namespace,
-      shaderIdentity,
-      entryPoint,
-      layoutIdentity,
-    ]);
+    const shaderKey = shaderModule
+      ? `m${this._getPipelineKeyObjectId(shaderModule)}`
+      : shaderSource !== undefined
+        ? `s${this._getShaderSourceId(shaderSource)}`
+        : "u";
+    let layoutKey = "auto";
+    if (bindGroupLayouts) {
+      const len = bindGroupLayouts.length;
+      if (len === 0) {
+        layoutKey = "[]";
+      } else if (len === 1) {
+        layoutKey = `${this._getPipelineKeyObjectId(bindGroupLayouts[0])}`;
+      } else {
+        layoutKey = `${this._getPipelineKeyObjectId(bindGroupLayouts[0])}`;
+        for (let i = 1; i < len; i++) {
+          layoutKey += `,${this._getPipelineKeyObjectId(bindGroupLayouts[i])}`;
+        }
+      }
+    }
+    // Length-prefix namespace and entryPoint so arbitrary characters cannot
+    // collide across fields, without JSON.stringify'ing full WGSL source text.
+    return `${namespace.length}:${namespace}|${shaderKey}|${entryPoint.length}:${entryPoint}|${layoutKey}`;
   }
 
   private _createCommandPipelineCacheKey(
@@ -820,6 +843,7 @@ class WebGPUComputeEngine {
     this._pipelineCache.clear();
     this._pendingPipelines.clear();
     this._shaderModuleCache.clear();
+    this._shaderSourceIds.clear();
   }
 
   /**
@@ -837,6 +861,7 @@ class WebGPUComputeEngine {
     this._pipelineCache.clear();
     this._pendingPipelines.clear();
     this._shaderModuleCache.clear();
+    this._shaderSourceIds.clear();
     this._isDestroyed = true;
   }
 }

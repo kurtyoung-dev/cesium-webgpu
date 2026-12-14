@@ -37,6 +37,7 @@ import type {
   LogUsageFn,
 } from "./WebGLStubTypes.js";
 import { intrinsicVideoSize } from "../WebGPUImageUpload.js";
+import { isComputeMipGenerationEnabled } from "../WebGPUMipmapGenerator.js";
 import { copyFramebufferToBoundTexture } from "./WebGLStubFramebufferCopy.js";
 import { recordStubTextureTrace } from "./WebGLStubTextureTrace.js";
 import {
@@ -104,6 +105,15 @@ function createNativeTexture(
 ): StubGPUTexture {
   const { width, height, format, mipLevelCount, depthOrArrayLayers } =
     allocation;
+  const isPow2 = (v: number): boolean => v > 0 && (v & (v - 1)) === 0;
+  const canUseSpdStorage =
+    isComputeMipGenerationEnabled(device) &&
+    !wrapper._isCubeMap &&
+    depthOrArrayLayers === 1 &&
+    mipLevelCount > 1 &&
+    format === "rgba8unorm" &&
+    isPow2(width) &&
+    isPow2(height);
   const texture = device.createTexture({
     label: wrapper._isCubeMap ? "GLStub_CubeMap" : "GLStub_Texture",
     size: { width, height, depthOrArrayLayers },
@@ -115,7 +125,8 @@ function createNativeTexture(
       GPUTextureUsage.COPY_DST |
       (isCompressedTextureFormat(format)
         ? 0
-        : GPUTextureUsage.RENDER_ATTACHMENT),
+        : GPUTextureUsage.RENDER_ATTACHMENT) |
+      (canUseSpdStorage ? GPUTextureUsage.STORAGE_BINDING : 0),
     textureBindingViewDimension: wrapper._isCubeMap ? "cube" : "2d",
   } as GPUTextureDescriptor);
 

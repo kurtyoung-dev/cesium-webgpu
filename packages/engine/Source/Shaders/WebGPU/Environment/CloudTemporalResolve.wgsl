@@ -78,6 +78,9 @@ struct TemporalUniforms {
 @group(0) @binding(5) var reconstructionVelocityTex: texture_2d<f32>;
 @group(0) @binding(6) var reconstructionMomentsTex: texture_2d<f32>;
 //>>endif
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+@group(0) @binding(4) var cbSceneDepthTex: texture_2d<f32>;
+//>>endif
 
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
@@ -246,10 +249,76 @@ fn representativeShellDistance(rd: vec3<f32>) -> f32 {
   return bestDistance;
 }
 
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+fn cbLoadDepth(uv: vec2<f32>) -> f32 {
+  let dSize = vec2<i32>(textureDimensions(cbSceneDepthTex));
+  let px = clamp(vec2<i32>(uv * vec2<f32>(dSize)), vec2<i32>(0), dSize - vec2<i32>(1));
+  return textureLoad(cbSceneDepthTex, px, 0).r;
+}
+
+fn cbSpatialReconstruct(
+  halfPix: vec2<i32>,
+  halfResF: vec2<f32>,
+  qSize: vec2<i32>,
+  bayerOff: vec2<i32>,
+) -> vec4<f32> {
+  let centerUv = (vec2<f32>(halfPix) + vec2<f32>(0.5)) / halfResF;
+  let centerDepth = cbLoadDepth(centerUv);
+  let baseQ = vec2<f32>(halfPix - bayerOff) * 0.5;
+  let q0 = vec2<i32>(floor(baseQ));
+  let f = clamp(baseQ - vec2<f32>(q0), vec2<f32>(0.0), vec2<f32>(1.0));
+  var accum = vec4<f32>(0.0);
+  var wSum = 0.0;
+  for (var dy: i32 = 0; dy <= 1; dy = dy + 1) {
+    let wy = select(1.0 - f.y, f.y, dy == 1);
+    for (var dx: i32 = 0; dx <= 1; dx = dx + 1) {
+      let wx = select(1.0 - f.x, f.x, dx == 1);
+      let qCoord = clamp(q0 + vec2<i32>(dx, dy), vec2<i32>(0), qSize - vec2<i32>(1));
+      let tapHalf = vec2<f32>(qCoord * 2 + bayerOff) + vec2<f32>(0.5);
+      let tapUv = clamp(tapHalf / halfResF, vec2<f32>(0.0), vec2<f32>(1.0));
+      let tapDepth = cbLoadDepth(tapUv);
+      let dDiff = centerDepth - tapDepth;
+      let dw = exp(-(dDiff * dDiff) / 2.5e-5);
+      let w = max(wx * wy, 0.05) * max(dw, 1e-3);
+      accum = accum + textureLoad(currentHalfTex, qCoord, 0) * w;
+      wSum = wSum + w;
+    }
+  }
+  return accum / max(wSum, 1e-4);
+}
+//>>endif
+
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let uv = input.uv;
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  let halfResF = max(
+    vec2<f32>(u.cameraDeltaAndWidth.w, u.primaryDeckAndResolutionY.z),
+    vec2<f32>(1.0),
+  );
+  let qSize = max(vec2<i32>(textureDimensions(currentHalfTex)), vec2<i32>(1));
+  let halfPix = clamp(
+    vec2<i32>(input.position.xy),
+    vec2<i32>(0),
+    vec2<i32>(halfResF) - vec2<i32>(1),
+  );
+  let rawSlot = u32(max(round(u.primaryDeckAndResolutionY.w) - 1.0, 0.0)) & 3u;
+  var bayerOff = vec2<i32>(0, 0);
+  if (rawSlot == 1u) {
+    bayerOff = vec2<i32>(1, 1);
+  } else if (rawSlot == 2u) {
+    bayerOff = vec2<i32>(1, 0);
+  } else if (rawSlot == 3u) {
+    bayerOff = vec2<i32>(0, 1);
+  }
+  let isFreshPixel = ((halfPix.x & 1) == bayerOff.x) && ((halfPix.y & 1) == bayerOff.y);
+  let qCenter = clamp(halfPix >> vec2<u32>(1u), vec2<i32>(0), qSize - vec2<i32>(1));
+  let freshTexel = textureLoad(currentHalfTex, qCenter, 0);
+  let reconTexel = cbSpatialReconstruct(halfPix, halfResF, qSize, bayerOff);
+  let current = select(reconTexel, freshTexel, isFreshPixel);
+//>>else
   let current = textureSampleLevel(currentHalfTex, linearSampler, uv, 0.0);
+//>>endif
 
   // First use or any coarse discontinuity seeds identity history.
   if (u.deckBoundsHighAndFlags.w > 0.5) {
@@ -408,23 +477,62 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let texel = vec2<f32>(1.0) / resolution;
   var neighborhoodMin = current;
   var neighborhoodMax = current;
+  var m1 = current;
+  var m2 = current * current;
   for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
     for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
       if (dx == 0 && dy == 0) {
         continue;
       }
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+      let qTap = clamp(qCenter + vec2<i32>(dx, dy), vec2<i32>(0), qSize - vec2<i32>(1));
+      let sample = textureLoad(currentHalfTex, qTap, 0);
+//>>else
       let offset = vec2<f32>(f32(dx), f32(dy)) * texel;
       let sample =
         textureSampleLevel(currentHalfTex, linearSampler, uv + offset, 0.0);
+//>>endif
       neighborhoodMin = min(neighborhoodMin, sample);
       neighborhoodMax = max(neighborhoodMax, sample);
+      m1 = m1 + sample;
+      m2 = m2 + sample * sample;
     }
   }
 
+  // Variance-guided neighborhood clipping (mean ± 1.25·σ intersected with the
+  // 3×3 min/max AABB) tightens rejection on moving cloud edges and terrain
+  // silhouettes without extra texture taps or ghosting tails.
+  let mean = m1 * (1.0 / 9.0);
+  let sigma = sqrt(max(m2 * (1.0 / 9.0) - mean * mean, vec4<f32>(0.0)));
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  // Symmetric variance clip across fresh and reconstructed pixels prevents
+  // 2x2 dot-matrix stippling on jittered semi-transparent cloud fringes.
+  let clipScale = select(1.45, 1.35, isFreshPixel);
+  let clipMin = max(neighborhoodMin, mean - sigma * clipScale);
+  let clipMax = min(neighborhoodMax, mean + sigma * clipScale);
+//>>else
+  let clipMin = max(neighborhoodMin, mean - sigma * 1.25);
+  let clipMax = min(neighborhoodMax, mean + sigma * 1.25);
+//>>endif
+
   let rawHistory =
     textureSampleLevel(historyTex, linearSampler, previousUv, 0.0);
-  let history =
-    clamp(rawHistory, neighborhoodMin, neighborhoodMax);
-  let blend = clamp(u.encodedCameraHighAndBlend.w, 0.0, 1.0);
+  let history = clamp(rawHistory, clipMin, clipMax);
+  // Reactive alpha divergence: raise current weight on sharp coverage transitions
+  // (fast-moving cloud edges or disoccluded foreground silhouettes).
+  let alphaDelta = abs(rawHistory.a - current.a);
+  let baseBlend = clamp(u.encodedCameraHighAndBlend.w, 0.0, 1.0);
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  // Keep fresh and non-fresh pixels phase-locked across 2x2 quads so ray-step
+  // jitter converges smoothly instead of leaving stippled checkerboard dots.
+  let freshTarget = mix(freshTexel, reconTexel, smoothstep(0.05, 0.45, 1.0 - freshTexel.a) * 0.28);
+  let freshBlend = clamp(baseBlend + smoothstep(0.18, 0.56, alphaDelta) * 0.32, baseBlend, 0.62);
+  let fillBlend = clamp(max(baseBlend * 0.42, smoothstep(0.16, 0.48, alphaDelta) * 0.42), 0.04, 0.50);
+  let blend = select(fillBlend, freshBlend, isFreshPixel);
+  let resolvedCurrent = select(current, freshTarget, isFreshPixel);
+  return mix(history, resolvedCurrent, blend);
+//>>else
+  let blend = clamp(baseBlend + smoothstep(0.12, 0.45, alphaDelta) * 0.45, baseBlend, 1.0);
   return mix(history, current, blend);
+//>>endif
 }

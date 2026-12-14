@@ -657,10 +657,33 @@ function calibrateNaturalEarthHalfWidthMeters(props, sr) {
   };
 }
 
+/**
+ * Ensures a `[lonDeg, latDeg]` river polyline runs downhill (high elevation at
+ * index 0 toward low elevation at the last vertex) when an elevation sampler is
+ * provided. Returns the original array if already downhill or indeterminate.
+ */
+function orientPolylineDownhill(coordsDeg, sampleElevationMeters) {
+  if (
+    typeof sampleElevationMeters !== "function" ||
+    !Array.isArray(coordsDeg) ||
+    coordsDeg.length < 2
+  ) {
+    return coordsDeg;
+  }
+  const n = coordsDeg.length;
+  const zStart = sampleElevationMeters(coordsDeg[0][0], coordsDeg[0][1]);
+  const zEnd = sampleElevationMeters(coordsDeg[n - 1][0], coordsDeg[n - 1][1]);
+  if (Number.isFinite(zStart) && Number.isFinite(zEnd) && zStart + 0.5 < zEnd) {
+    return coordsDeg.slice().reverse();
+  }
+  return coordsDeg;
+}
+
 // Converts a parsed ne_10m_rivers_lake_centerlines GeoJSON into river records.
-function naturalEarthRiversFromGeojson(data) {
+function naturalEarthRiversFromGeojson(data, opts = {}) {
   const extra = [];
   const sqTol = 0.002 * 0.002;
+  const sampleElevation = opts.sampleElevationMeters;
   for (const f of data.features || []) {
     const p = f.properties || {};
     if (typeof p.featurecla === "string" && p.featurecla.includes("Lake")) {
@@ -685,7 +708,7 @@ function naturalEarthRiversFromGeojson(data) {
           mouthHalfWidthMeters,
           strahlerOrder,
           taper: false,
-          coords: simp,
+          coords: orientPolylineDownhill(simp, sampleElevation),
         });
       }
     }
@@ -755,4 +778,5 @@ export {
   CANONICAL_WORLD_RIVERS,
   MAGIC_NE1R,
   naturalEarthRiversFromGeojson,
+  orientPolylineDownhill,
 };

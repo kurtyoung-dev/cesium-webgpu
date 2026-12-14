@@ -74,6 +74,10 @@ const REAL = [
   // The collection's moved helpers, real with it.
   "CloudCollectionHelpers",
   "CloudVolumetrics",
+  // The volumetric groups (layer / weather / lighting / quality) and the storm
+  // registry they construct, real with CloudVolumetrics.
+  "CloudVolumetricsGroups",
+  "CloudStormRegistry",
   "CloudVolumetricCacheControls",
   "CloudSpatialProxyControls",
   "CloudRegionalControls",
@@ -146,6 +150,10 @@ const STUBBED = new Map(
       "optional hydrography archive loader on Globe, unrelated to the cloud tick",
     ToroidalHydroClipmap:
       "optional toroidal hydrography clipmap on Globe, unrelated to the cloud tick",
+    HydroFlowClipmap:
+      "optional flow-advection clipmap on Globe, constructed only when flowAdvectionEnabled or hydroFlowUrl is set; no weather or cloud tick reads it",
+    WorldTerrainWaterMaskProvider:
+      "optional ocean-only water mask for the auto hydro clipmap, off by default; no weather or cloud tick reads it",
     AtmosphericEffects:
       "optional regional weather column coupling, off by default and unrelated to the cloud tick count",
     WasmQuantizedMeshBridge:
@@ -325,6 +333,10 @@ const FRAME_STUB_REASONS = {
     "Optional hydrography archive streaming is unrelated to cloud weather ticks.",
   "Scene/ToroidalHydroClipmap.js":
     "Optional toroidal hydrography clipmap is unrelated to cloud weather ticks.",
+  "Scene/HydroFlowClipmap.js":
+    "Optional flow-advection clipmap; constructed only when flowAdvectionEnabled or hydroFlowUrl is set, never by a weather tick.",
+  "Scene/WorldTerrainWaterMaskProvider.js":
+    "Optional ocean-only water mask for the auto hydro clipmap, off by default; no weather tick reads it.",
   "Scene/AtmosphericEffects.js":
     "Optional regional weather column coupling is off by default and does not tick WeatherProvider.",
   "Scene/WasmQuantizedMeshBridge.js":

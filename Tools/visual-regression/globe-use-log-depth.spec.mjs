@@ -77,6 +77,14 @@ const RENDERER = "WebGPUGlobeSurfaceRenderer.ts";
 const PIPELINES = "WebGPUGlobeSurfacePipelines.ts";
 
 const readWebGPU = (file) => readFileSync(join(WEBGPU_DIR, file), "utf8");
+// The renderer and the companions it calls for its frame preparation and
+// its capture commands: a writer in any of them is a globe writer.
+const RENDERER_FAMILY = [
+  RENDERER,
+  "WebGPUGlobeTileFramePrep.ts",
+  "WebGPUGlobeCaptureAndWireframeCommands.ts",
+];
+const readRendererFamily = () => RENDERER_FAMILY.map(readWebGPU).join("\n");
 
 enableEngineTsResolution();
 
@@ -220,7 +228,7 @@ test("GATE — a missing frameState or context reads as OFF, never as ON", () =>
 // ═══════════════════════════════════════════════════════════════════════════
 
 test("WRITERS — the globe has exactly two _logDepthEnabled writers and they resolve IDENTICALLY", () => {
-  const src = stripComments(readWebGPU(RENDERER));
+  const src = stripComments(readRendererFamily());
   const writers = assignmentsTo(src, "_logDepthEnabled");
   assert.equal(
     writers.length,
@@ -252,7 +260,7 @@ test("WRITERS — the globe has exactly two _logDepthEnabled writers and they re
 });
 
 test("WRITERS — the globe PICK state resolves the pick-fleet gate", () => {
-  const src = stripComments(readWebGPU(RENDERER));
+  const src = stripComments(readRendererFamily());
   const writers = assignmentsTo(src, "_pickLogDepthEnabled");
   assert.equal(writers.length, 1, "expected exactly one pick-state writer");
   assert.match(
@@ -265,7 +273,7 @@ test("WRITERS — the globe PICK state resolves the pick-fleet gate", () => {
 });
 
 test("WRITERS — the globe reads NEITHER master switch raw", () => {
-  const src = stripComments(readWebGPU(RENDERER));
+  const src = stripComments(readRendererFamily());
   assert.ok(
     !RAW_SCENE_READ.test(src),
     `${RENDERER} reads \`._logDepthWriteEnabled\` directly again. That is the ` +
@@ -282,7 +290,7 @@ test("WRITERS — the globe reads NEITHER master switch raw", () => {
 test("MUTATION — restoring the raw master-switch read makes the WRITERS checks FAIL", () => {
   // Without this, "no raw read" and "both writers identical" could both be
   // passing because the analysis matches nothing.
-  const clean = stripComments(readWebGPU(RENDERER));
+  const clean = stripComments(readRendererFamily());
   assert.ok(
     !RAW_SCENE_READ.test(clean),
     "precondition: the file must be clean",

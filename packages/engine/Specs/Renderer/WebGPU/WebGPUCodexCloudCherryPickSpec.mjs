@@ -15,6 +15,7 @@ import {
   importEngine,
   loadNagaAndPreprocess,
 } from "./wave11SpecHarness.mjs";
+import { composeRendererTemplate } from "../../../../../Tools/visual-regression/lib/engine-shader-source.mjs";
 
 ensureWave11HooksRegistered();
 const { naga, defaultVariant } = await loadNagaAndPreprocess();
@@ -45,46 +46,13 @@ function flushAsyncWork(ms = 25) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// The march exactly as the renderer composes it: the chunk list is the
+// renderer's own PROCEDURAL_CLOUDS_SOURCE template.
 function loadProceduralCloudsSource() {
-  const parts = [
-    "CloudDensityDomain.wgsl",
-    "CloudMarchSampling.wgsl",
-    "CloudSolarLighting.wgsl",
-    "CloudAerialTransport.wgsl",
-    "CloudAirLight.wgsl",
-    "CloudDensityFormation.wgsl",
-    "CloudDensityMoments.wgsl",
-    "CloudMaterialFlow.wgsl",
-    "CloudWeatherTransition.wgsl",
-    "CloudWeatherMaterial.wgsl",
-    "CloudWeatherVertical.wgsl",
-    "CloudPopulationWeather.wgsl",
-    "CloudPopulationLighting.wgsl",
-    "CloudPopulationMarch.wgsl",
-    "CloudSpatialOccupancy.wgsl",
-    "CloudWeatherVolumeBounds.wgsl",
-    "CloudDensityCache.wgsl",
-    "CloudPrimaryDensity.wgsl",
-    "CloudLightingBudget.wgsl",
-    "CloudDeepShadow.wgsl",
-    "CloudDirectionalLighting.wgsl",
-    "CloudRayEllipsoid.wgsl",
-    "CloudRealizedPreviewDensity.wgsl",
-    "CloudRealizedPreviewView.wgsl",
-    "CloudRealizedPreviewShadow.wgsl",
-    "ProceduralClouds.wgsl",
-    "CloudLightMarch.wgsl",
-    "CloudDeckResolve.wgsl",
-    "CloudViewIntegration.wgsl",
-  ];
-  return parts
-    .map((name) =>
-      readFileSync(
-        path.join(engineSourceDir, "Shaders/WebGPU/Environment", name),
-        "utf8",
-      ),
-    )
-    .join("\n");
+  return composeRendererTemplate(
+    "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+    "PROCEDURAL_CLOUDS_SOURCE",
+  );
 }
 
 function createExtendedFakeGpuDevice(options = {}) {

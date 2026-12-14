@@ -351,13 +351,36 @@ export function evaluateKelvinWakeAndBuoyancyQuery(
     wavelengthMeters?: number;
     directionRad?: number;
     timeSeconds?: number;
+    coastalShelterFactor?: number;
+    cascadeLengths?: readonly number[];
   } = {},
 ): BuoyancyAndKelvinWakeSlot[] {
   const maxSlots = Math.min(queries.length, 64);
-  const amp = waveParams.amplitudeMeters ?? 1.2;
-  const wavelength = Math.max(4.0, waveParams.wavelengthMeters ?? 48.0);
+  const shelter = Math.max(
+    0.04,
+    Math.min(1.0, waveParams.coastalShelterFactor ?? 1.0),
+  );
+  const amp = (waveParams.amplitudeMeters ?? 1.2) * shelter;
+  const hasMultiBand =
+    Array.isArray(waveParams.cascadeLengths) &&
+    waveParams.cascadeLengths.length >= 2;
+  const wavelength = Math.max(
+    4.0,
+    waveParams.wavelengthMeters ??
+      (hasMultiBand ? Number(waveParams.cascadeLengths![1]) || 67.0 : 48.0),
+  );
   const k = (2.0 * Math.PI) / wavelength;
   const omega = Math.sqrt(9.80665 * k);
+  const l0 = hasMultiBand
+    ? Math.max(20.0, Number(waveParams.cascadeLengths![0]) || 379.0)
+    : 379.0;
+  const l2 = hasMultiBand
+    ? Math.max(3.0, Number(waveParams.cascadeLengths![2]) || 11.0)
+    : 11.0;
+  const k0 = (2.0 * Math.PI) / l0;
+  const omega0 = Math.sqrt(9.80665 * k0);
+  const k2 = (2.0 * Math.PI) / l2;
+  const omega2 = Math.sqrt(9.80665 * k2);
   const dirRad = waveParams.directionRad ?? 0.0;
   const dx = Math.cos(dirRad);
   const dy = Math.sin(dirRad);
@@ -392,10 +415,29 @@ export function evaluateKelvinWakeAndBuoyancyQuery(
     const sinP = Math.sin(phase);
     const cosP = Math.cos(phase);
     let elev = amp * sinP;
-    const nx = -dx * k * amp * cosP;
-    const ny = -dy * k * amp * cosP;
-    const vz = -amp * omega * cosP;
+    let nx = -dx * k * amp * cosP;
+    let ny = -dy * k * amp * cosP;
+    let vz = -amp * omega * cosP;
     const vHoriz = steepness * amp * omega * sinP;
+    if (hasMultiBand) {
+      // Secondary co-prime long swell & short chop harmonics (zero GPU stall).
+      const d0x = dx * 0.9659 - dy * 0.2588;
+      const d0y = dx * 0.2588 + dy * 0.9659;
+      const p0 = k0 * (d0x * sx + d0y * sy) - omega0 * t;
+      const a0 = amp * 0.34;
+      elev += a0 * Math.sin(p0);
+      nx += -d0x * k0 * a0 * Math.cos(p0);
+      ny += -d0y * k0 * a0 * Math.cos(p0);
+      vz += -a0 * omega0 * Math.cos(p0);
+      const d2x = dx * 0.9239 + dy * 0.3827;
+      const d2y = -dx * 0.3827 + dy * 0.9239;
+      const p2 = k2 * (d2x * sx + d2y * sy) - omega2 * t;
+      const a2 = amp * 0.14;
+      elev += a2 * Math.sin(p2);
+      nx += -d2x * k2 * a2 * Math.cos(p2);
+      ny += -d2y * k2 * a2 * Math.cos(p2);
+      vz += -a2 * omega2 * Math.cos(p2);
+    }
 
     let kelvinDisp = 0.0;
     let kelvinFoam = 0.0;

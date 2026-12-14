@@ -32,7 +32,7 @@ import VerticalDatum from "../Core/VerticalDatum.js";
  * @type {ReadonlyArray<number>}
  * @private
  */
-export const DEFAULT_OCEAN_CASCADE_LENGTHS = Object.freeze([250.0, 42.0, 7.0]);
+export const DEFAULT_OCEAN_CASCADE_LENGTHS = Object.freeze([379.0, 67.0, 11.0]);
 
 /**
  * Required CC-BY 4.0 attribution text for an active EOT20 harmonic tide atlas.
@@ -56,11 +56,105 @@ const scratchHarmonicResult = {
 const cachedAtlasPhasors = new WeakMap();
 let sharedEot20Credit;
 
-function getEot20Credit() {
-  if (!defined(sharedEot20Credit)) {
-    sharedEot20Credit = new Credit(EOT20_TIDE_CREDIT_HTML, false);
+const EOT2_MAGIC = 0x32544f45; // "EOT2" little-endian
+const EOT2_VERSION = 1;
+const EOT2_HEADER_BYTES = 24;
+const cachedCustomCredits = new Map();
+
+function getEot20Credit(creditHtml) {
+  const html =
+    typeof creditHtml === "string" && creditHtml.trim().length > 0
+      ? creditHtml.trim()
+      : EOT20_TIDE_CREDIT_HTML;
+  if (html === EOT20_TIDE_CREDIT_HTML) {
+    if (!defined(sharedEot20Credit)) {
+      sharedEot20Credit = new Credit(EOT20_TIDE_CREDIT_HTML, false);
+    }
+    return sharedEot20Credit;
   }
-  return sharedEot20Credit;
+  let credit = cachedCustomCredits.get(html);
+  if (!defined(credit)) {
+    credit = new Credit(html, false);
+    cachedCustomCredits.set(html, credit);
+  }
+  return credit;
+}
+
+/**
+ * Unwraps an EOT2 harmonic archive envelope (24-byte header + UTF-8 JSON
+ * metadata + 8-byte-aligned TCG1 payload) or passes through a raw TCG1 buffer.
+ *
+ * @param {ArrayBuffer|ArrayBufferView} buffer Raw EOT2 or TCG1 bytes.
+ * @returns {{tcg1Buffer: ArrayBuffer, creditHtml: string|undefined, metadata: object|undefined}}
+ * @private
+ */
+export function unwrapEot2ArchiveBuffer(buffer) {
+  const u8 =
+    buffer instanceof Uint8Array
+      ? buffer
+      : ArrayBuffer.isView(buffer)
+        ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+        : new Uint8Array(buffer);
+  if (u8.byteLength >= EOT2_HEADER_BYTES) {
+    const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    if (view.getUint32(0, true) === EOT2_MAGIC) {
+      const version = view.getUint32(4, true);
+      if (version !== EOT2_VERSION) {
+        throw new DeveloperError(
+          `Unsupported EOT2 archive version ${version}.`,
+        );
+      }
+      const jsonBytes = view.getUint32(8, true);
+      const tcg1Offset = view.getUint32(12, true);
+      const tcg1Bytes = view.getUint32(16, true);
+      if (
+        tcg1Offset < EOT2_HEADER_BYTES + jsonBytes ||
+        tcg1Offset % 8 !== 0 ||
+        tcg1Offset + tcg1Bytes > u8.byteLength
+      ) {
+        throw new DeveloperError(
+          "EOT2 archive envelope offsets or alignment are invalid.",
+        );
+      }
+      const jsonSlice = u8.subarray(
+        EOT2_HEADER_BYTES,
+        EOT2_HEADER_BYTES + jsonBytes,
+      );
+      const metadata = JSON.parse(new TextDecoder().decode(jsonSlice));
+      const creditHtml =
+        typeof metadata?.creditHtml === "string" &&
+        metadata.creditHtml.trim().length > 0
+          ? metadata.creditHtml.trim()
+          : undefined;
+      if (!defined(creditHtml)) {
+        throw new DeveloperError(
+          "EOT2 archive metadata is missing required creditHtml.",
+        );
+      }
+      const tcg1Buffer = u8.buffer.slice(
+        u8.byteOffset + tcg1Offset,
+        u8.byteOffset + tcg1Offset + tcg1Bytes,
+      );
+      return { tcg1Buffer, creditHtml, metadata };
+    }
+  }
+  const tcg1Buffer =
+    buffer instanceof ArrayBuffer
+      ? buffer
+      : u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  return { tcg1Buffer, creditHtml: undefined, metadata: undefined };
+}
+
+function buildGridFromAtlasBuffer(buffer) {
+  const { tcg1Buffer, creditHtml, metadata } = unwrapEot2ArchiveBuffer(buffer);
+  const grid = new TideConstituentGrid(tcg1Buffer);
+  if (defined(creditHtml)) {
+    grid._creditHtml = creditHtml;
+  }
+  if (defined(metadata)) {
+    grid._archiveMetadata = metadata;
+  }
+  return grid;
 }
 
 export function normalizeOceanSpectrumModel(value) {
@@ -100,14 +194,10 @@ export function coerceOceanTideAtlas(atlasOrBuffer) {
     return atlasOrBuffer;
   }
   if (atlasOrBuffer instanceof ArrayBuffer) {
-    return new TideConstituentGrid(atlasOrBuffer);
+    return buildGridFromAtlasBuffer(atlasOrBuffer);
   }
   if (ArrayBuffer.isView(atlasOrBuffer)) {
-    const slice = atlasOrBuffer.buffer.slice(
-      atlasOrBuffer.byteOffset,
-      atlasOrBuffer.byteOffset + atlasOrBuffer.byteLength,
-    );
-    return new TideConstituentGrid(slice);
+    return buildGridFromAtlasBuffer(atlasOrBuffer);
   }
   if (
     typeof atlasOrBuffer.sampleInto === "function" &&
@@ -116,7 +206,7 @@ export function coerceOceanTideAtlas(atlasOrBuffer) {
     return atlasOrBuffer;
   }
   throw new DeveloperError(
-    "tideAtlas must be a TideConstituentGrid or a TCG1 ArrayBuffer.",
+    "tideAtlas must be a TideConstituentGrid or a TCG1/EOT2 ArrayBuffer.",
   );
 }
 
@@ -167,7 +257,7 @@ export function loadOceanTideAtlas(urlOrResource, options) {
       return buffer;
     })
     .then(function (verifiedBuffer) {
-      return new TideConstituentGrid(verifiedBuffer);
+      return buildGridFromAtlasBuffer(verifiedBuffer);
     });
 }
 
@@ -256,7 +346,7 @@ export function sampleTideAtlasWithCachedPhasors(
           defined(creditDisplay) &&
           typeof creditDisplay.addCreditToNextFrame === "function"
         ) {
-          creditDisplay.addCreditToNextFrame(getEot20Credit());
+          creditDisplay.addCreditToNextFrame(getEot20Credit(atlas._creditHtml));
         }
         return sampled.heightM;
       }
@@ -295,7 +385,9 @@ export function sampleTideAtlasWithCachedPhasors(
             defined(creditDisplay) &&
             typeof creditDisplay.addCreditToNextFrame === "function"
           ) {
-            creditDisplay.addCreditToNextFrame(getEot20Credit());
+            creditDisplay.addCreditToNextFrame(
+              getEot20Credit(atlas._creditHtml),
+            );
           }
           return predicted.heightM;
         }

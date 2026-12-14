@@ -63,7 +63,13 @@ export function body(source, name) {
   if (depth) throw Error("unclosed " + name);
   return source.slice(begin, end);
 }
-export const densitySource = read(shaderDir + "ProceduralClouds.wgsl");
+// The march as the renderer compiles it (the density functions read the shell
+// geometry from CloudGeometryENU.wgsl), through the shared assembler.
+export const densitySource = composeRendererTemplate(
+  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+  "PROCEDURAL_CLOUDS_SOURCE",
+  (relative) => read("packages/engine/Source/" + relative),
+);
 export const hi =
   H.CLOUD_WEATHER_POPULATIONS |
   H.CLOUD_WEATHER_VERTICAL |
@@ -121,7 +127,13 @@ export function densityRuntime(text, typed, { curl = 0 } = {}) {
   const trace = [];
   const g = {
     __round: Math.fround,
-    cloud: { curlAmplitude: curl, curlFrequency: 0.3, erosionStrength: 0.2 },
+    // A camera on the ground: the orbital erosion fade is 1 there.
+    cloud: {
+      curlAmplitude: curl,
+      curlFrequency: 0.3,
+      erosionStrength: 0.2,
+      cameraGeodeticHeight: 0,
+    },
     cloudDetailTex: {},
     cloudNoiseSampler: {},
     __functions: {

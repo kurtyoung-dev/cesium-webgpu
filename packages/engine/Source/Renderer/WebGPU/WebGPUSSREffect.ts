@@ -394,18 +394,25 @@ export function executeSSR(
   data[offset++] = scene.ssrMaxSteps ?? 96.0;
   data[offset++] = scene.ssrStride ?? 2.0;
 
-  // params2 (vec4): fadeScreenEdge, fadeDistance, reflectionStrength, fresnelPower
+  // params2 (vec4): fadeScreenEdge, fadeDistance (or -(1+phase) for reflection-only half-res),
+  // reflectionStrength, fresnelPower
+  const ssrFrameNum =
+    (frameState as unknown as { frameNumber?: number }).frameNumber ?? 0;
   data[offset++] = 0.1;
-  data[offset++] = 1.0;
+  data[offset++] = halfRes ? -(1.0 + (ssrFrameNum & 7)) : 1.0;
   data[offset++] = scaledSsr.reflectionStrength;
-  data[offset++] = 5.0;
+  data[offset++] = scene.ssrFresnelPower ?? 5.0;
 
-  // AUDIT_2026_05_02 B.15 — flags.x = hasNormalGBuffer flag. When the
-  // caller passed a real normal G-buffer (`normalTextureView !== null`)
-  // the FS samples the texture; otherwise it falls back to depth-derived
-  // normals via `cross(dFdy, dFdx)`. Far better than the all-noise
-  // placeholder produced by sampling an uninitialized texture.
-  data[offset++] = normalTextureView ? 1.0 : 0.0;
+  // AUDIT_2026_05_02 B.15 — flags.x = hasNormalGBuffer flag (0.0 = depth-derived,
+  // 1.0 = G-buffer normal with default F0 = 0.18, >= 2.0 = G-buffer normal with
+  // explicit `scene.ssrFresnelF0` packed as `2.0 + clamp(f0, 0, 0.99)`).
+  const customF0 = (scene as unknown as { ssrFresnelF0?: number }).ssrFresnelF0;
+  const normalFlag = !normalTextureView
+    ? 0.0
+    : typeof customF0 === "number" && Number.isFinite(customF0)
+      ? 2.0 + Math.max(0.0, Math.min(0.99, customF0))
+      : 1.0;
+  data[offset++] = normalFlag;
   // `flags.y` is `logActive`, `.z` the encode near and `.w` the encode far.
   // The shared depth texture is log-encoded by default, under renderer-wide
   // log depth, so the fragment stage must reverse it before the
@@ -502,7 +509,8 @@ export function executeSSR(
     colorAttachments: [
       {
         view: passOutputView,
-        loadOp: "load",
+        loadOp: halfRes ? "clear" : "load",
+        clearValue: halfRes ? { r: 0, g: 0, b: 0, a: 0 } : undefined,
         storeOp: "store",
       },
     ],
@@ -515,6 +523,7 @@ export function executeSSR(
     const usTyped = us as unknown as {
       inverseView?: ArrayLike<number>;
       previousViewProjection?: ArrayLike<number>;
+      hasPreviousView?: boolean;
     };
     executeSSRTemporalResolve(
       device,
@@ -528,6 +537,8 @@ export function executeSSR(
       armLog ? 1.0 : revZ ? 2.0 : 0.0,
       armLog ? encNF![0] : 0.0,
       armLog ? encNF![1] : 0.0,
+      halfRes ? colorTextureView : null,
+      usTyped?.hasPreviousView === false,
     );
   }
   if (!useMain) {

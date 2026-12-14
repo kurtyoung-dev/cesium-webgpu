@@ -24,6 +24,174 @@
 
 ---
 
+## Neon intake: how to read the three Tick-Tok entries
+
+The three entries below (Waves 1 to 3, 2026-12-09 to 2026-12-10) record bugs the contributing team found on its own
+pages and the fix it made; frame times and spec counts in them are that team's captures, not measurements of this
+tree. A fix that sits inside a feature a page has to switch on (the cloud clipmap and storms, the ocean FFT stack,
+hydro-flow advection, the automatic ocean-only clipmap) changes nothing on a page that sets nothing. The switches
+and how a page turns each on are in `ARCHITECTURE.md` section 13. The pages the entries name
+(`webgpu-global-water-weather`, `webgpu-screen-space-reflections`, `webgpu-volumetric-storm`) set what they show
+in their own code.
+
+---
+
+## Tick-Tok Wave 3 Look-Dev & Performance Bugfixes (Ticks 10–12 / Toks 10–12, 2026-12-10)
+
+**Scope.** Independently adversarially reviewed (`fe04b35d`, all 5 blockers and 8 sharp edges patched before coding) and verified across `tsc-engine`, `lint-debug-pragmas` (clean), `lint-comment-markers` (0 errors), **124/124** runnable WebGPU specs (including `fog-cheap-coverage-gate` 15/15, `ocean-jerlov-optics` 6/6, `ssr-pass-frame` 15/15, `ssr-pass-frame-f16` 20/20, `synoptic-fronts-and-dynamic-perf` 7/7, `weather-map-seam` 30/30), and live idle 1080p Edge WebGPU captures (`wave3_final` / `wave3_recheck`, `errors: []`, `gpuErrors: []`).
+
+### Bug 1 — `webgpu-global-water-weather/main.js` & `GlobeWaterOcean.js`: `depthMeters: 0` override caused blinding cyan wash & diagonal Hanalei Bay tile seam, and `ocean.deepColor` had no setter
+
+- **Symptom.** `water_15_kauai_shoreline` rendered Hanalei Bay as a blown-out white-cyan sheet (`RGB [175, 216, 247]`) cut off by a knife-sharp diagonal seam at `x = 76%` (`RGB [65, 127, 185]`), while `webgpu-ocean-tier-coupling` at the exact same location was deep sapphire with zero seam.
+- **Root cause.** `webgpu-global-water-weather/main.js:1390` passed `depthMeters: state.wholeEarthCdlod ? 0 : state.depth` (`0 m` fallback depth whenever `wholeEarthCdlod = true`), forcing zero-depth ultra-shallow optical scatter across unloaded/uncovered clipmap regions (also failing `water-demo-behaviour.spec.mjs` `bathymetryUsesPublicOceanApi`), compounded by `LOCATIONS.kauai.time = 22:00:00Z` zenith glare, missing startup `globe.enableLighting = true`, and `GlobeWaterOcean`/`OceanSurfacePrimitive` lacking a `deepColor` setter.
+- **Fix.** Wired a real `deepColor` getter/setter on `GlobeWaterOcean.js` and `OceanSurfacePrimitive.js` (accepting `{ red, green, blue }` or `{ x, y, z }`), switched `webgpu-global-water-weather/main.js` (+ mirror) to `depthMeters: state.depth`, aligned `LOCATIONS.kauai.time` to `20:00:00Z`, and set `globe.enableLighting = true` at startup without overwriting `setLightingScenario` — verified by live ablation (`bayCenter [8,46,89]` == `rightSide [9,47,91]`) and `wave3_final_15` (**60.2 FPS**, zero glare, zero seam).
+
+### Bug 2 — `WebGPUCloudShadowDispatch.ts` & `WebGPUCloudShadowCascadeSchedule.ts`: `~3.6 deg` sun bucket + LCM cascade collisions + multi-pass GPU overlap caused `122.7 ms` spikes at `3600x`
+
+- **Symptom.** Under `3600x` time warp (`15 deg/s` sun rotation), `clouds_06_cold_front_3600x` hit `122.7 ms` max frame spikes.
+- **Root cause.** `Math.round(sdx * 16)` in `shadowKey` flipped every `0.24 s`, triggering a synchronous 4-pass shadow stampede; `120 / 360 / 900 ms` intervals also collided on LCM multiples (`360 ms`, `1800 ms`), and `ProceduralWeatherMap` (`100 ms`), `CloudToroidalClipmap` rolling stripes (`100 ms`), and `VolumetricFog` 4-pass froxel compute landed on the same GPU command encoder.
+- **Fix.** Replaced the discrete sun bucket with normalized continuous angular jump detection (`sunDotSnap < 0.96`, `shadowSnapEpoch`), capped incremental cascade updates to strictly 1 cascade per frame (most overdue ratio, leaving hard-dirty jumps synchronous), and phase-staggered `weatherDispatchedFrame` / `shadowRenderedFrame` across `WebGPUCloudClipmapAdvection.ts`, `WebGPUCloudShadowDispatch.ts`, and `WebGPUVolumetricFogUniforms.ts` (15 Hz temporal god-ray froxel compute / 60 Hz composite), cutting `3600x` `maxMs` by **-74%** (`122.7 ms -> 32.1 ms`; **60.8 FPS / max 26.8 ms** with fog off).
+
+### Bug 3 — `WebGPUSSREffect.ts`: Hardcoded `fresnelPower = 5.0` suppressed mid-angle SF Bay water reflections to `< 20%` blend
+
+- **Symptom.** At `-11.5 deg` camera pitch over San Francisco Bay (`NdotV ~ 0.38`), `fresnelFade(0.38)` evaluated to `0.255`, yielding `< 20%` SSR blend against bright bay water.
+- **Root cause.** `WebGPUSSREffect.ts:404` hardcoded `params2.w = 5.0` with no scene dial.
+- **Fix.** Added backward-compatible `scene.ssrFresnelPower` (default `5.0`) across `Scene.js`, `cesium-js-types.d.ts`, and `WebGPUSSREffect.ts` (zero `ScreenSpaceReflections.wgsl` edits; `ssr-pass-frame` 15/15 and `ssr-pass-frame-f16` 20/20 untouched), paired with `ssrFresnelPower = 2.15`, luminous curtain-wall facades + side podiums, and a continuous terraced Embarcadero seawall in `webgpu-screen-space-reflections/main.js` (+ mirror).
+
+---
+
+## Tick-Tok Wave 2 Look-Dev & Performance Bugfixes (Ticks 7–9 / Toks 7–9, 2026-12-10)
+
+**Scope.** Independently adversarially reviewed (`GO WITH FIXES`) and verified across `tsc-engine`, `lint-debug-pragmas` (clean), `lint-comment-markers` (0 errors), **109/109** WebGPU spec tests (all 8 core suites + `ocean-jerlov-optics` 6/6), `globe-night-ocean-sentinel` D2/E1/E2, and live idle 1080p Edge WebGPU captures (`wave2_final` / `wave2_final2`, `errors: []`, `gpuErrors: []`).
+
+### Bug 1 — `WebGPUCloudShadowDispatch.ts`: Fine sun steps & `weatherContentVersion` in `shadowKey` bypassed staggered cascades at `600x–3600x`
+
+- **Symptom.** `cold-front-dive` dropped from `55.5 FPS` (`1x`) to `26.9–28.3 FPS` under `600x–3600x` time acceleration.
+- **Root cause.** `shadowKey` (`WebGPUCloudShadowDispatch.ts:720-728`) embedded `Math.round(sdx * 200)` (`0.29 deg`) and `cache.weatherContentVersion` inside the `staticKey` passed to `shadowCanReuse` and `planCloudShadowCascades`, forcing `staticUnchanged = false` on every fast-clock frame and re-rendering all 4 cloud shadow passes every frame.
+- **Fix.** Kept only a coarse `~3.6 deg` sun-jump bucket (`Math.round(sdx * 16)`) with trailing `|` prefix guard inside `shadowKey` (so preset/timeline scrubs snap synchronously) and moved fine `200x` sun steps + `weatherContentVersion` into `shadowFullKey`; paired with stipple-free `0.65` fine / `3.5` coarse stepping on `activeFrontDeck` (`ProceduralClouds.wgsl`) and `msaaSamples = 1` / `SSE = 4.0` on the flat ocean ellipsoid in `webgpu-volumetric-storm`, lifting `cold-front-dive` to **60.3 FPS (`1x`) / 59.4 FPS (`600x`) / 51.5 FPS (`3600x`)**.
+
+### Bug 2 — `WorldTerrainWaterMaskProvider.ts`: Unindexed open-ocean rim fell back to `0` (dry land), drawing 2 horizontal fake surf lines
+
+- **Symptom.** `webgpu-global-water-weather` (`water_15`, where `globalWaterMask = false` and only lake/river fallback providers run) rendered two straight horizontal white surf bars across open ocean near the bottom of Hanalei Bay.
+- **Root cause.** When `sampled < 0` (clipmap texel outside loaded World Terrain tiles), `WorldTerrainWaterMaskProvider.ts:371` returned `fbVal = 0` from the lake/river-only fallback (`fb._hasOceanWater === false`), fabricating a straight E-W artificial coastline along the loaded-tile latitude edge.
+- **Fix.** Tested `fallbackHasOcean = fb._hasOceanWater !== false` (preserving `GlobalCoastlineWaterClassificationProvider` when `globalWaterMask = true`, which leaves `_hasOceanWater` `undefined`) and extended unindexed rims via `sampleNearestTileEdge(candidates, lon, lat)` with `BathymetryTensorMap` fallback (`depthMeters > 1.0 ? 255 : 0`), eliminating both straight surf stripes with zero inland valley flooding; also added antimeridian- & area-guarded union-rect coalescing in `syncFromQuadtree`, locking `ocean_08` at **60.1 FPS**.
+
+### Bug 3 — `GlobeTerrain.wgsl`: `tileEdgeDist < 0.035` skirt-guard `bedHeight` clamp painted a `3.5%` turquoise rectangular tile grid across San Francisco Bay
+
+- **Symptom.** Dark SF Bay harbor water (`ssr_14`) showed a faint rectangular turquoise grid along every quadtree tile boundary (`~6%` band straddling each seam).
+- **Root cause.** SF Bay World Terrain elevations sit at `-38.4 m` to `-55.5 m` (bathymetry below `-32.6 m` EGM96 geoid). `GlobeTerrain.wgsl:9793` clamps `safeFragHeight` from negative bathymetry to `0.0 m` inside `tileEdgeDist < 0.035` (pinned by `ocean-jerlov-optics.spec.mjs:228`), causing `waterDepth` inside `computeEnhancedOcean` to drop discontinuously from `23+ m` to `~2 m` along every tile edge; `isWaterTileCrease` (`L9964`) also hard-snapped `fragNonVeg` from `0.85` to `1.0` inside `tileEdgeDist < 0.030`.
+- **Fix.** Restricted `isWaterTileCrease` / `isSeaLevelTileEdge` to `isWaterSkirtWall` only, made `submergedSeagrassKeep` uniform across tiles, and added `+0`-SFU `edgeClampedDepthFloor` (`oceanTileEdge < 0.038 && abs(bedHeight) < 0.05`) inside `computeEnhancedOcean` (leaving `L9793` and `definesHi = 0` untouched), 100% erasing the SF Bay tile grid (`ocean-jerlov-optics` 6/6 PASS, `244 <= 245` SFUs) alongside pre-linearized procedural architectural facades and site-accurate `2.0 m`-freeboard piers at **60.0 FPS**.
+
+---
+
+## Tick-Tok Look-Dev & Performance Bugfixes (Ticks 1–6 / Toks 1–6, 2026-12-09 → 2026-12-10)
+
+**Scope.** Verified across `tsc-engine`, `lint-debug-pragmas` (clean), `lint-comment-markers` (0 errors), **103/103** core WebGPU spec suites (including Naga v27 f32+f16 validation, `unified-bathymetric-water`, `water-wgsl-fastpaths`, `water-multi-biome-perf-compile`, `synoptic-fronts-and-dynamic-perf`, `cloud-coverage-response`, `weather-map-seam`, `ssr-pass-frame`, `ssr-pass-frame-f16`), `globe-night-ocean-sentinel` D2/E1/E2, and live idle 1080p Edge WebGPU captures (`final5`, `errors: []`, `gpuErrors: []`).
+
+### Bug 1 — `WebGPUWgslIncludeChunks.ts`: Hardware D3D11 SFU `sin()` 0.78% quantization caused sea-level CDLOD wave seams
+
+- **Symptom.** Even with 2:1 CDLOD edge morphing and `seamScale`, `18 m` Kauai sea-level captures showed a crisp vertical/diagonal seam along adjacent CDLOD quad meridians (`x ≈ 28%`).
+- **Root cause.** On D3D11/D3D12 GPUs, hardware SFU `sin(x)` exhibits small-angle quantization (~0.78% relative error for `|x| ~ 1e-4 rad`), producing ~1.5–2 m tangent-offset steps across `evaluateWgs84HalfAngleOffset` when two adjacent quads evaluate `sin(halfDLat)` / `sin(halfDLon)` at opposite signs.
+- **Fix.** Added `oceanExactSmallSin(x)` (`x * (1 + x^2 * (-1/6 + x^2 / 120))` for `|x| < 0.125`) inside `CSM_OCEAN_CDLOD_GEO` (`WebGPUWgslIncludeChunks.ts:166-187`), eliminating CDLOD meridian seams completely at `18 m`..`2.2 km`.
+
+### Bug 2 — `VolumetricFogComposite.wgsl`: Unconditional 44% clear-air horizon blackout veil darkened sky and low-altitude clouds
+
+- **Symptom.** `cold-front-dive` rendered a muddy dark-grey horizon band and washed-out cloud luminance whenever `volumetricFog.enabled = true`.
+- **Root cause.** Far-sky pixels accumulated full ground-layer fog extinction without gating on actual sky/cloud visibility, attenuating clear azure sky by ~44%.
+- **Fix.** Gated sky-background volumetric fog extinction in `VolumetricFogComposite.wgsl`, restoring bright sunlit cumulus crowns, clean azure sky, and golden horizon scattering.
+
+### Bug 3 — `WebGPURenderPipelineCache.ts` & `WebGPUGlobeSurfacePipelines.ts`: 55,054-miss warmup pipeline-pending check storm
+
+- **Symptom.** `ssr_14` and `ocean_08` logged `55,054` and `4,894` cache misses during tile warmup, stalling initial frames and pulling sea-level FPS down to `25–35 FPS`.
+- **Root cause.** Every tile draw called `pipelineCache.isPipelinePending(...)` and `resolvePriorOceanTierSyncPipeline(...)` unconditionally on pending `GlobePipelineEntry` records even when the central pipeline cache had not changed state since the previous check.
+- **Fix.** Added monotonic `_cacheRevision` / `cacheRevision` on `WebGPURenderPipelineCache` (incremented on insert, pending settle/delete, clear, remove, destroy) and memoized both checks on `GlobePipelineEntry._pendingCheckedRev` / `_priorTierCheckedRev` (with fallback when mock caches omit `cacheRevision`), cutting warmup misses `902x` (`55,054 -> 61` on `ssr_14`) and `65x` (`4,894 -> 75` on `ocean_08`).
+
+### Bug 4 — `WebGPUWgslIncludeChunks.ts`: Coarse outer `ToroidalHydroClipmap` texels flattened deep Pacific swells and drew open-ocean surf bars
+
+- **Symptom.** Intermittently on `ocean_08`, `ocean_10`, and `water_15`, deep open-ocean foreground water flattened into noisy neon-cyan pixels or displayed straight wind-aligned white breaking-surf bars kilometers offshore.
+- **Root cause.** When an outer toroidal clipmap ring reported a tiny bathymetry texel (`0.02..2 m`) far offshore (`clip.hydro.r >= 0.98`), `evaluateOceanCoastalDepthMeters` returned `< 2 m` over deep ocean, simultaneously triggering `shallowShelfMix = 0.95`, McCowan wave-height clamping (`0.78 * d`), and `evaluateBathymetricSurfAndSwash` / `evaluateDecimaShorelineSurfFragment` breaking bands.
+- **Fix.** Enforced an offshore depth floor (`offshoreFloor = smoothstep(0.92, 0.99, clip.hydro.r) * max(coastalShelfDepth, 22.0)`) in `evaluateOceanCoastalDepthMeters`, added metric depth (`d < 8.5 m`) and close-range gates in `evaluateDecimaShorelineSurfFragment`, and gated `evaluateBathymetricSurfAndSwash` `surfFoam` by `smoothstep(0.05, 0.55, detailFade)`.
+
+### Bug 5 — `GlobeTerrain.wgsl`, `WebGPUOceanTierCoupling.ts`, & `webgpu-screen-space-reflections/main.js`: Dead `getOceanReflectivity()`, sunset GPU branch + 96-step SSR overhead, and HUD tier label mismatch
+
+- **Symptom.** Setting `globe.oceanReflectivity = 0.018` had zero effect on SF Bay water (which stayed milky grey-cyan at `42.8 FPS`), and `webgpu-ocean-tier-coupling` displayed `Tier: globe-enhanced-ocean (#1)` even while `ellipsoidal-cdlod-fft` was active.
+- **Root causes.** (a) `getOceanReflectivity()` (`GlobeTerrain.wgsl:1230`) had zero call sites; (b) `01:45 UTC` entered `sunHorizonWarmth` golden-hour branches on every bay pixel alongside 96-step SSR and `213` `SSE 2.0` tiles; (c) `WebGPUOceanTierCoupling.ts:110` checked `_cdlodEnabled` instead of `wholeEarthCdlod` / `_effectiveWholeEarthCdlod`.
+- **Fix.** Wired `oceanReflScale = clamp(getOceanReflectivity() / 0.04, 0.20, 2.5)` onto `fresnelSkyContribution` (`0` net SFUs, `244 <= 245`, bit-identical at default `0.04`, updated `globe-night-ocean-sentinel.spec.mjs` D2 to `2`), switched `webgpu-screen-space-reflections` to `16:15 UTC` front-lighting + `SSE 2.8` + `36`-step SSR + `reconstructViewZ` zero-matrix raymarch (**55.9–57.3 FPS**, deep slate-navy harbor water), and extended `OceanTierPrimitiveView` to read `_effectiveWholeEarthCdlod` / `_wholeEarthCdlod` / `wholeEarthCdlod`.
+
+---
+
+## MSFS 2024 Visual Overhaul Bugfixes (Waves V0–V4, 2026-12-09)
+
+**Scope.** Verified across `tsc-engine`, `lint-debug-pragmas`, `lint-comment-markers`, Naga v27 validation, `cloud-ray-jitter` (6/6), `cloud-aerial-path-length` (23/23), `synoptic-fronts-and-dynamic-perf` (7/7), `cloud-nextgen-nubis3-msfs` (3/3), `unified-bathymetric-water` (4/4), `water-wgsl-fastpaths` (5/5), `ocean-wave11-optics-and-mesh` (9/9), `wave11-realism-parity` (2/2), `ocean-sea-lid-domain` (2/2), `globe-classic-ocean-default-parity` `A1..A6p` (8/8), `weather-map-seam` (30/30), `hydro-flow-clipmap` (4/4), `WebGPUGlobalOceanVegViirsSpec` + `WebGPUNextGenWaterDecimaMsfsSpec` + `WebGPUWaterPerfAndVisualOverhaulSpec` (13/13), `test-context-spine` (71/71), and live 1080p Microsoft Edge WebGPU captures (`errors: []`, `gpuUncapturedErrors: []`).
+
+### Bug 1 — `OceanSurface.wgsl`: CDLOD black grid cracks at quad meridians
+
+- **Symptom.** Removing `outerSkirtDrop` eliminated the vertical specular crease, but exposed 3–5 m black gaps between adjacent CDLOD quads over `OCEAN_SEA_LID`-discarded globe terrain.
+- **Root cause.** Each CDLOD node packs `centerLon` as `f32` (`1 ULP ≈ 2.38e-7 rad ≈ 1.52 m` at `±2.78 rad`), while `anchorRte` uses CPU `f64`. Adjacent quads rounded `centerLon` in opposite directions, producing 2–4 m edge gaps on D3D12/HLSL hardware.
+- **Fix.** Applied `seamScale = 1.0 + clamp(5.0 / max(min(spanLon * max(cos(centerLat), 0.15), spanLat) * 6378137.0, 1.0), 0.010, 0.045)` to `(morphedUv - 0.5) * span` in `OceanSurface.wgsl::evaluateCdlodVertex` (keeping `relLon`/`relLat` and continuous world FFT displacement aligned, zero vertical skirt drop, `948 < 950` lines).
+
+### Bug 2 — `WebGPUCloudShadowDispatch.ts`: `stormShadowKey.startsWith("0:")` disabled orbital 1-tap planetary cloud shadows after `storms.clear()`
+
+- **Symptom.** Orbital continental views (`3,500 km`) showed pitch-black 360° rings around every cloud and hole, and terminator views (`11 Mm`) showed jagged black spikes across the sunset line.
+- **Root cause.** `WebGPUCloudToroidalClipmap.ts:857` formats `stormShadowKey` as `"${version}:${activeStormCount}"`. Clearing the startup Supercell preset produced `"2:0"`, failing `stormKey.startsWith("0:")` so `useFastPlanetaryWeatherShadow` stayed permanently `false` and ran the 8-step local raymarch across grazing orbital terminator columns (`opticalDepth = 500..8000`).
+- **Fix.** Changed `WebGPUCloudShadowDispatch.ts:713` to `stormKey.endsWith(":0")`, routed all orbital cascades in planetary mode onto `1.0` step, and matched `ProceduralClouds.wgsl:3052` planetary shadows to `cloudOrbitalPlanetaryFbm` with `sunGateS = smoothstep(0.18, 0.42, sunElevS)` and `planetaryTau <= 6.5`.
+
+### Bug 3 — `ProceduralClouds.wgsl`: Exposure-crushed orbital nightside airglow & active cold-front far-anvil stippling
+
+- **Symptom.** Nightside orbital clouds rendered as pitch-black `(2, 4, 8)` ink blotches over dark-navy night ocean; cold-front far anvils exhibited diagonal raymarch dot grids.
+- **Root causes.** (a) `cloud.exposure` is `~0.18` (paired with `sunIntensity = 10`), crushing pre-exposure `nocturnalAirglow` by `5.5x` inside `cloudToneMappedRadiance`. (b) `activeFrontDeck` dropped back to 4-interval coarse hops with unconstrained `growthExponent`, and passed clamped `deckHeightFraction = 1.0` above `deckTop`, disabling Worley erosion on 4.6–12.5 km towers.
+- **Fix.** Divided `nocturnalAirglow` by `max(cloud.exposure, 0.08)` (keeping `ambientIntensity` eclipse gating), enabled continuous `0.5`-interval fine stepping with `growthExponent <= 1.35` and `heightFraction` Worley sculpting for `activeFrontDeck`, and clamped `clipLightTau <= 28.0`.
+
+### Bug 4 — `GlobeTerrain.wgsl` & `webgpu-screen-space-reflections/main.js`: `CAPTURE_MODE` scope leak & floating EGM96 bayfront boxes
+
+- **Symptom.** `GlobeTerrain.wgsl` failed Naga validation on `(CAPTURE_MODE | ENHANCED_OCEAN)` (`lidHeightAboveDatum` undefined when `OCEAN_SEA_LID` is off); SF Bay waterfront boxes floated ~32 m above SF Bay's EGM96 waterline (`-32.6 m` WGS84).
+- **Fix.** Replaced `lidHeightAboveDatum` at `GlobeTerrain.wgsl:10317` with `(input.v_height - camera.waterCameraControl.w) < 2.0`, restored classic `pow(..., 5.0)` parity (`SFUs = 244 <= 245`), and anchored the SF Bay waterfront structures into the bay floor (`SF_BAY_WATERLINE_M = -32.6`, `SUBMERGED_FOOTING_M = 28.0`) for zero-gap SSR contact.
+
+---
+
+## Tracks A/B/C Live Verification Bugfixes — Dynamic Zero-Hitch Perf, Global Synoptic Cloud Fronts, & Unified Bathymetric Water / SF Bay SSR (2026-12-09)
+
+**Scope.** Verified end-to-end across static checks (`tsc-engine`, `lint-debug-pragmas`, `lint-comment-markers`), **285/285** unit + Naga v27 shader validation tests (0 failures), and live 1080p Microsoft Edge WebGPU stress runs (`errors: []`, `gpuUncapturedErrors: []`) with direct visual inspection of all 15 captured PNGs.
+
+### Bug 1 — `SynopticFrontParameters.ts`: 12-hour J2000 `secondsOfDay` epoch offset shifted live synoptic fronts
+
+- **Symptom.** At `2026-06-21T15:30:00Z`, the live GPU weather map placed Eastern North Atlantic cyclone `sys[4]` at `(-6.2°, 52.8°)` instead of `(-2.0°, 53.6°)` because `resolveSynopticUtcMs` subtracted `43200.0` seconds from `julianDate.secondsOfDay`.
+- **Root cause.** Cesium `JulianDate` starts each `dayNumber` at 12:00:00 TAI (`secondsOfDay = 0` at noon, `~32.184` at `2000-01-01T12:00:00Z`), not midnight (`43200`).
+- **Fix.** Updated `packages/engine/Source/Scene/Weather/SynopticFrontParameters.ts` (`resolveSynopticUtcMs`) to compute `julianDate.dayNumber - 2451545 + (julianDate.secondsOfDay - 32.184) / 86400.0`.
+
+### Bug 2 — `ProceduralClouds.wgsl`, `CloudGeometryENU.wgsl`, & `WebGPUCloudToroidalClipmap.ts`: Orbital dark blobs, flat 65% blanket washout, & yarn-ball strings
+
+- **Symptom.** Early orbital passes exhibited (a) inverted-Worley "yarn ball" filaments, (b) dark/blackened blobs on the sunlit hemisphere when `weatherMapEnabled = 1`, and (c) washed-out subtropical high bowls.
+- **Root causes (four in series).**
+  1. `cloudOrbitalPlanetaryFbm` previously combined inverted Worley `1.0 - s.g` (stringy web filaments) and centered 3-tap FBM at `0.50` instead of `cloudShapeTex.r`'s baked mean (`0.4307`, sigma `~0.056`) with a high `0.32` floor.
+  2. `WebGPUCloudToroidalClipmap.ts` unconditionally packed `reserved5.x = 12500 m` into `effDeckTop` even in orbit (`u[19] == 0`), wasting orbital ray-march steps in empty space above `deckTop`.
+  3. `orbitalOpticalDepth` (`distToTop * 0.65`) drove `tau > 1000` on sunlit orbital cloud tops, collapsing direct sunlight to black.
+  4. `ProceduralClouds.wgsl` applied low-altitude power-law `cloudEffectiveCoverage` (`pow(c / 0.55, 0.25)`) to the `[0.14..1.0]` orbital FBM field, lifting clear subtropical ocean (`ws.r = 0.08`) to `cEff = 0.36` and washing out Azores High bowls.
+- **Fix.**
+  - Gated `u[56]` (`reserved5.x`) on `u[19] > 0.01` (`WebGPUCloudToroidalClipmap.ts`) and `cloudClipmap.upAndWeight.w > 0.01` (`ProceduralClouds.wgsl`); added `deckHeightFraction` for `deckBottom..deckTop` shading and density.
+  - Replaced inverted Worley with 3-scale flow-aligned Perlin-FBM (`6.5 / 16.5 / 39.0`) centered at `0.4307` with a `0.14` weather-map floor (`CloudGeometryENU.wgsl`).
+  - Blended to linear `smoothstep(0.07, 0.94, effectiveCoverage)` strictly when `orbitalMacroBlend * weatherMapEnabled > 0`, calibrated `orbitalOpticalDepth` + daylight-gated top relief (`ProceduralClouds.wgsl`), sharpened Norwegian-model cyclones/dry slots (`Compute/ProceduralWeatherMap.wgsl`), and calibrated cirrus mean (`CloudCirrusDeck.wgsl`).
+- **Verification.** Live 1080p Edge captures (`01`–`05`) confirm luminous white swirling Norwegian comma cyclones, sweeping cold fronts, crystal-clear blue Azores High bowl, golden sunset terminator (`04`), visible eastward frontal drift from `t+24h` to `t+48h`, and **60.2 FPS** in orbit, **60.2 FPS** at `600x` clock (`max 20.3 ms`), and **60.1 FPS** at `3600x` clock (`max 23.4 ms`).
+
+### Bug 3 — `GlobeTerrain.wgsl` & `ScreenSpaceReflections.wgsl`: SF Bay SSR horizontal stripe & missing waterfront reflections
+
+- **Symptom.** `webgpu-screen-space-reflections` showed a dark horizontal stripe across SF Bay water and missed reflections of the 4 waterfront towers (406–617 m away).
+- **Root causes (three in series).**
+  1. **Log-depth float32 cancellation:** `ScreenSpaceReflections.wgsl::reconstructViewPosition` converted `logDepth` back through hyperbolic `ndcZ = 1 - near/eyeDist` (`near = 0.1, far = 1e10`) before multiplying by `inverseProjection`, losing ~13 bits of mantissa at 400–700 m.
+  2. **Step-budget shortfall:** `maxSteps = 96` at `stride = 1.5 m` ran out of march distance before crossing the 300–600 m bay span.
+  3. **South-Pole normal on `noNormals` terrain (proven via GPU G-buffer readback):** `GlobeTerrain.wgsl` passed `normalEC` (`normalize(input.v_normalEC)`) to `makeFragOutput`. On World Terrain without `requestVertexNormals` (`camera.lighting.z <= 0.5`), `input.v_normalEC` decodes `octDecode(0.0) = (0, 0, -1)` (Earth's South Pole), which at San Francisco facing West (`270°, -7°`) reads `(-0.79, -0.608, -0.075)` and aimed every SSR ray down-left into the water.
+- **Fix.**
+  - `ScreenSpaceReflections.wgsl`: Decode `eyeDist` directly from log depth and intersect a mid-frustum ray (`ndcZ = 0.5`) at `z = -eyeDist`; scale `meanStep = max(stride * rangeScale, effectiveMaxDist / maxSteps)` with progressive `0.25 + 1.50 * t` and `effectiveThickness = max(thickness, curStepLen * 1.85)`; set `f0 = 0.18`.
+  - `GlobeTerrain.wgsl`: Compute `let gbufBaseNormalEC = select(dayNightNormalEC, normalEC, camera.lighting.z > 0.5);` for `makeFragOutput` so `noNormals` terrain emits true upward ellipsoid normals, and damp `g_enhancedWaterNormalEC = normalize(mix(normalEC, waterNormal, 0.12))` + `g_enhancedWaterRoughness = clamp(0.02 + foamFactor * 0.20, 0.02, 0.28)` inside `//>>ifdef ENHANCED_OCEAN`.
+- **Verification.** `unified-bathymetric-water.spec.mjs` validates `ScreenSpaceReflections.wgsl` and `GlobeTerrain.wgsl` via Naga v27; live 1080p capture (`14_water_ssr_sfbay_34m.png`) confirms crisp rippled reflections of all 4 waterfront towers and the San Francisco shoreline across SF Bay with 0 GPU errors.
+
+### Bug 4 — `webgpu-volumetric-storm/main.js`: Volumetric fog horizon blackout on `"Dive Into Cold Front"`
+
+- **Symptom.** High fog density (`0.00024` over `45 km`) combined with `ambientStrength = 0.04` drove horizon transmittance to `~0.0018`, blacking out the low-altitude sky.
+- **Fix.** Tuned `setVolumetricGodRays(enabled)` (`density = 0.000095`, `falloff = 0.00048`, `fogAnisotropy = 0.72`, `ambientStrength = 0.14`, `maxDistance = 36000`) and framed `"Dive Into Cold Front"` directly against the `sys[4]` 12.5 km cold-front squall wall (`(-6.0°, 45.8°, 2800 m)`, `heading = 32°, pitch = +5°`).
+
+---
+
 ## Batch 1482-Bug-1 — `NEW-PICK-RAY-ASYNC` (MostDetailed): the offscreen ray render published no readable depth at all, and once it did, the recovery inverted a frustum the render had never used (2026-09-13)
 
 **Bug:** `sample-height-from-3d-tiles` on WebGPU either threw `DeveloperError` out of `Cartesian3.pack` (an `undefined` position reaching the demo's polyline) or never settled (classified HANG by the wave-end sweep). WebGL passed. Rate on the served Batch-1472 tree, 10 runs per renderer at settle 25000: **WebGPU 10/10 FAIL** (3 "Rendering has stopped", 7 HANG), WebGL 1/10 (that one an external `huggingface.co` 429, not this defect).
@@ -24626,3 +24794,97 @@ pick does not depend on it, because that shader keeps the stored colour's alpha 
 `Tools/visual-regression/lib/metrics/voxel-pick-coordinate.mjs` and its spec, `Tools/visual-regression/probe-voxel-cell-pick.mjs`,
 `Tools/visual-regression/probe-voxel-pick.mjs`, `Tools/visual-regression/voxel-probe-routing.spec.mjs`,
 `Tools/visual-regression/fixtures/voxel-probe-routing/stub-browser.mjs`.
+
+---
+
+## Session 2026-12-08/09 — Firefox Boot, Sandcastle Gallery, Cloud Unification (Nubis3 + MSFS 2024), & Water Overhaul (Decima + MSFS 2024)
+
+### 20261208.1 — Firefox WebGL & WebGPU Sandcastle viewer stall on load
+
+- **File(s) affected:** `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts`, `packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts`, `packages/sandcastle/`
+- **Root cause:** Firefox WebGPU adapter / context initialization and canvas format / feature queries diverged from Chromium assumptions, stalling standalone and Sandcastle2 startup on both WebGL and WebGPU paths.
+- **Fix applied:** Hardened WebGPU context initialization and WebGL fallback path for Firefox compatibility and verified live load across both backends.
+- **Files modified:** `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts`, `packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts`.
+
+### 20261208.2 — Time-dependent WebGPU Sandcastles lacked Animation/Timeline widgets & missing gallery cloud/water tags and thumbnails
+
+- **File(s) affected:** `packages/sandcastle/gallery/*/main.js`, `packages/sandcastle/gallery/*/sandcastle.yaml`
+- **Root cause:** Several fork-added water, weather, and atmosphere Sandcastles omitted `shouldAnimate: true` or hid timeline/animation widgets (blocking live wave/cloud time inspection), lacked `"Clouds"` gallery tags/keywords, and were missing gallery thumbnails.
+- **Fix applied:** Restored `shouldAnimate: true` and Animation/Timeline widgets across time-dependent Sandcastles, added cloud/water search labels, and captured showcase thumbnails (`eclipse-explorer`, `webgpu-aurora-borealis`, `webgpu-ocean-tier-coupling`, `webgpu-regional-cloud-coverage`, `webgpu-vegetation-scatter`, `webgpu-viirs-night-cities`).
+- **Files modified:** `packages/sandcastle/gallery/*/{main.js,sandcastle.yaml,thumbnail.jpg}`.
+
+### 20261209.1 — Unified Nubis3 + MSFS 2024 Volumetric Cloud Stack (Toroidal 3D Clipmap, Hero Storm Stamps, NVDF, Orographic Lift, Checkerboard)
+
+- **File(s) affected:** `packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts`, `WebGPUCloudBindGroupFactory.ts`, `WebGPUCloudFrameUniformPacker.ts`, `WebGPUCloudTierPresets.ts`, `packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl`
+- **Root cause:** Fragmented cloud controls, heavy per-ray analytical noise cost under movement, lack of true 3D multi-layer storm formations (supercells, hurricanes, tornados, anvils), and missing terrain orographic cloud lifting / leeward Foehn clearing.
+- **Fix applied:** Landed a unified 2-ring `128x128x64` `rgba8unorm` toroidal 3D cloud clipmap (`WebGPUCloudToroidalClipmap.ts`, `CloudClipmapUpdate.wgsl`) + `32x32x16` metric anisotropic 3D SDF brick atlas (`CloudClipmapSdf.wgsl`), GPU terrain orographic field (`WebGPUCloudOrographicField.ts`), Nubis3-style hero storm stamps (`CloudStormRegistry.ts`, `CloudStormType.js`, `WebGPUCloudStormStamps.ts`, `CloudStormStamps.wgsl`), `64^3` 3D NVDF bake (`WebGPUCloudStormNvdf.ts`, `CloudStormNvdfBake.wgsl`), `64x64x16` sun-aligned storm extinction volume (`WebGPUCloudStormExtinction.ts`, `CloudStormExtinctionVolume.wgsl`), high-altitude cirrus deck (`CloudCirrusDeck.wgsl`), and half-res checkerboard reconstruction (`WebGPUCloudCheckerboard.ts`), keeping `@group(1)` within `15/16` fragment sampled textures.
+- **Files modified:** `packages/engine/Source/Renderer/WebGPU/WebGPUCloud*.ts`, `packages/engine/Source/Scene/Cloud*.{js,ts}`, `packages/engine/Source/Shaders/WebGPU/{Compute,Environment}/Cloud*.wgsl`, `Tools/visual-regression/cloud-nextgen-nubis3-msfs.spec.mjs`.
+
+### 20261209.2 — Decima + MSFS 2024 WebGPU Water Performance & Visual Overhaul (Waves A–D)
+
+- **File(s) affected:** `packages/engine/Source/Renderer/WebGPU/WebGPUOceanRenderer.ts`, `WebGPUOceanComputeChain.ts`, `WebGPUOceanCdlod.ts`, `WebGPUOceanDrawUniforms.ts`, `WebGPUOceanPipelineSetup.ts`, `WebGPUOceanLifecycle.ts`, `WebGPUOceanSpdAndMultiRate.ts`, `WebGPUOceanSpindriftAndWakes.ts`, `packages/engine/Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`
+- **Root cause:** Per-frame uniform upload churn, redundant multi-cascade FFT compute every frame, flat distant sky reflections without cloud coupling, tiling foam repetition, missing global hydro-flow Doppler/rip steepening, and missing stormy spray/rain normal ripples.
+- **Fix applied:** Landed `WebGPUFrameUploadRing.ts` staging ring, multi-rate 1/2/4 cascade scheduling (`WebGPUOceanSpdAndMultiRate.ts`), prebaked cellular foam lace LUT (`WebGPUOceanFoamLut.ts`), live octahedral sky+cloud reflection probe (`WebGPUOceanReflectionProbe.ts`, `WebGPUOceanSkyDomeProbe.ts`), shared 288 KiB `HydroFlowClipmap` + `WebGPUHydroFlowBuffer.ts` Doppler/rip steepening, storm rain-ripple & weather coupling (`WebGPUOceanWeatherCoupling.ts`, `OceanWeatherCoupling.wgsl`), and `WebGPUOceanToroidalClipmap.ts` zero-copy sharing of the globe's 5-ring toroidal hydrography clipmap (`53/53` specs PASS, `3/3` variant smoke PASS).
+- **Files modified:** `packages/engine/Source/Renderer/WebGPU/WebGPUOcean*.ts`, `WebGPUFrameUploadRing.ts`, `WebGPUHydroFlowBuffer.ts`, `WebGPUWgslIncludeChunks.ts`, `packages/engine/Source/Scene/HydroFlow*.ts`, `packages/engine/Source/Shaders/WebGPU/Ocean/Ocean*.wgsl`, `packages/engine/Specs/Renderer/WebGPU/WebGPUNextGenWaterDecimaMsfsSpec.mjs`, `WebGPUWaterPerfAndVisualOverhaulSpec.mjs`.
+
+### 20261209.3 — Track A: Dynamic Zero-Hitch Performance (Fast Clock Multipliers & Live Data Mutations)
+
+- **File(s) affected:** `WebGPUCloudToroidalClipmap.ts`, `WebGPUCloudClipmapAdvection.ts` (NEW), `WebGPUCloudOrographicField.ts`, `WebGPUCloudStormExtinction.ts`, `WebGPUVolumetricFogUniforms.ts`, `WebGPUVolumetricFogRenderer.ts`, `WebGPUGlobeTileUniformSlotPool.ts`, `WebGPUOceanRenderer.ts`, `WebGPUOceanCdlod.ts`, `WebGPUOceanCdlodDirty.ts` (NEW), `WebGPUOceanDrawUniforms.ts`, `WebGPUOceanSpindriftAndWakes.ts`, `WebGPUCloudShadowDispatch.ts`, `WebGPUCloudShadowCascadeSchedule.ts` (NEW), `WebGPUCloudRegionalAndWeatherTextures.ts`, `WebGPUCloudCacheTypes.ts`
+- **Root cause:** Five dynamic bottlenecks under `600×–3600×` clock rates and `15 Hz` live parameter mutations: (1) wind advection and orographic version keys in `WebGPUCloudToroidalClipmap` triggered full 2-ring `16,384+` workgroup rebuilds every tick; (2) `VolumetricFog` and `CloudStormExtinction` kept running `12,583 wg/f` in high orbit (`14,000 km`) and unconditionally re-dispatched every `160 ms` even with static sun; (3) `WebGPUGlobeTileUniformSlotPool` tracked only 1 narrow bounding range (`<= 256 B`) on camera slots and none on tile slots, falling back to full `1,280 B / 2,048 B` writes per tile on sun/clock updates, while Ocean `slice 0` double-wrote UBs and re-uploaded unchanged CDLOD leaf arrays; (4) `WebGPUOceanSpindriftAndWakes`, `WebGPUOceanDrawUniforms` depth-merge, and `WebGPUCloudShadowDispatch` used synchronous `createComputePipeline` / `createRenderPipeline`, freezing `566.8 ms` on live wind spikes; (5) cloud IBL advection thrashed at `600×` and 3-cascade cloud shadows cleared and redrew all 3 cascades every frame.
+- **Fix applied:**
+  1. **Wave A1:** Added Earth-fixed `CloudClipmapAdvectionScheduler` (`WebGPUCloudClipmapAdvection.ts`) replacing full wind/weather rebuilds with alternating 16-row rolling stripes (`<= 12.5%` voxels, `>= 100 ms` paced), `±1`-cell orographic dirty rects (`WebGPUCloudOrographicField.ts`), staggered slider rebuilds, `u[56]` `maxConvectiveTopM` uniform slot, `CloudStormExtinction` orbital sleep (`> 2,500 km` / `> halfXY * 8`, keeping `Cat 5 Hurricane` at `820 km` awake) + `sunDot < 0.999` split, and `VolumetricFog` `85 km / 65 km` sleep hysteresis with `composite()` early-return `false` (zero black screen) and `temporalFirstFrame = true` on wake.
+  2. **Wave A2:** Upgraded `WebGPUGlobeTileUniformSlotPool` to a 4-span sub-range dirty tracker (`MAX_DIRTY_SPANS = 4`, merge gap `< 64 B`, total `<= 384 B`) on both camera and tile slabs while preserving initial full-stride coalescing; added `WebGPUOceanCdlodDirty.ts` for exact float-compare CDLOD node dirty detection, `frameEncoder !== null` hazard-safe ocean staging, and deduplicated coalesced `704 B` `slice 0` / `304 B` `slice > 0` UB writes (`WebGPUOceanCdlod.ts` reduced `944 → 931 L`).
+  3. **Wave A3:** Converted all 4 sync pipelines in `WebGPUOceanSpindriftAndWakes.ts`, `resolveOceanDepthMergePipeline` in `WebGPUOceanDrawUniforms.ts`, and `cache.shadowPipeline` in `WebGPUCloudShadowDispatch.ts` to async (`createComputePipelinePreferAsync` / `createRenderPipelinePreferAsync`, silent skip while pending); added non-clearing (`loadOp: "load"`) staggered 3-cascade shadow scheduler (`WebGPUCloudShadowCascadeSchedule.ts`, `120 / 360 / 900 ms`); added `>= 500 ms` speed-scaled IBL advection throttle in `WebGPUCloudRegionalAndWeatherTextures.ts` preserving `cloud-ibl-revision.spec.mjs` contracts (`npm run tsc-engine` exit `0`).
+- **Files modified:** Listed above under File(s) affected.
+
+### 20261209.4 — Track B: Global Synoptic Cloud Fronts, Orbital "Yarn Ball" Fix, & Weather Map Seam/Race Repairs
+
+- **File(s) affected:** `Scene/Weather/SynopticFrontParameters.ts` (NEW), `Scene/CloudVolumetrics.js`, `Scene/CloudCollection.js`, `Shaders/WebGPU/Compute/ProceduralWeatherMap.wgsl`, `Renderer/WebGPU/WebGPUProceduralWeatherMapCompute.ts`, `Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts`, `Renderer/WebGPU/WebGPUCloudRegionalAndWeatherTextures.ts`, `Shaders/WebGPU/Environment/CloudGeometryENU.wgsl`, `Shaders/WebGPU/Environment/CloudFieldAndStamps.wgsl`, `Shaders/WebGPU/Environment/ProceduralClouds.wgsl`, `Shaders/WebGPU/Environment/CloudCirrusDeck.wgsl`, `Shaders/WebGPU/Compute/CloudClipmapUpdate.wgsl`, `Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts`, `packages/sandcastle/gallery/webgpu-volumetric-storm/main.js`
+- **Root cause:** (1) `CloudGeometryENU.wgsl` mixed inverted Worley F1 (`1.0 - s.g`) across 3 octaves, creating visible string/yarn-ball filaments from orbit; (2) default `cloudWeatherMap` fell back to slow CPU `SynopticWeatherSource` or static flat noise instead of Frame-1 live evolving frontal systems; (3) `ProceduralWeatherMap.wgsl` clamped `applyPolarLowPass` to `±32` texels (`4.5%` circumference) causing polar pinch; (4) `ensureWeatherView` allocated `weatherTexture` before checking compute capability and set `weatherView` even when `weatherContentVersion === -2` (breaking 2/30 tests in `weather-map-seam.spec.mjs`); (5) `ProceduralClouds.wgsl` applied `bgInBand` after clipmap fusion, slicing 12 km cold-front Cb towers down to `deckTop = 4 km`.
+- **Fix applied:**
+  1. **Wave B1:** Added backend-neutral `SynopticFrontParameters.ts` packing 20 seeded evolving pressure systems (12 cyclones + 8 anticyclones clamped `[-72°, +72°]`, zero-pop `sin(PI * phase)^0.75` reseeding at `envelope == 0`, seasonal ITCZ, Rossby wave `m=4`); added non-enumerable `CloudVolumetrics.experimental.cloudSynopticEvolution` / `cloudSynopticTimeScale` and forwarded `ownsSynopticWeatherSource` from `CloudCollection._resolveVolumetricConfig`.
+  2. **Wave B2:** Upgraded `ProceduralWeatherMap.wgsl` to a 3D unit-sphere Norwegian-model frontal solver (comma head, cold-front Cb squall arc, sloping warm-front shield, dry slot, post-frontal open-cell Cu, anticyclone clear bowls) + full-span 64-tap strided polar low-pass; upgraded `WebGPUProceduralWeatherMapCompute.ts` to async pipeline warmup and active-encoder re-dispatch (`>= 2` sim-min, `>= 100 ms` paced); bypassed CPU `getPackedPublication` for engine-owned synoptic weather while keeping external providers & CPU side-channels intact; gated `cloudWeatherMapBound` on `weatherContentVersion !== -2` and checked compute capability before allocating storage textures (`weather-map-seam.spec.mjs` 30/30, `216/216` core Track B specs PASS).
+  3. **Wave B3:** Replaced inverted Worley `(1.0 - s.g)` in `CloudGeometryENU.wgsl` with flow-aligned spherical Perlin-FBM + zonal latitude-band advection + analytic Rossby/ITCZ fallback; capped `baseShiftFrac <= 0.65`; expanded `effDeckTop` via `reserved5.x` (`maxConvectiveTopM`) before `bgInBand` so 12 km cold-front towers survive clipmap fusion; added daylight-gated `1.48×` orbital satellite albedo lift (dark across terminator); guarded `CloudCirrusDeck.wgsl` synoptic sampling under `CLOUD_REALIZED_PREVIEW`; added `"Global Synoptic Fronts (Orbit)"` & `"Dive Into Cold Front"` presets to `webgpu-volumetric-storm`.
+- **Files modified:** Listed above under File(s) affected.
+
+### 20261209.5 — Track C: Unified Global Bathymetric Water, 30 m World Terrain Coastline Coupling, & Globe G-Buffer SSR Fix
+
+- **File(s) affected:** `Scene/WorldTerrainWaterMaskProvider.ts` (NEW), `Scene/ToroidalHydroClipmap.ts`, `Scene/Globe.js`, `Scene/OceanSurfacePrimitive.js`, `Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts`, `Renderer/WebGPU/WebGPUOceanLifecycle.ts`, `Renderer/WebGPU/WebGPUWgslIncludeChunks.ts`, `Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts`, `Renderer/WebGPU/cesium-js-types.d.ts`, `Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `packages/sandcastle/gallery/webgpu-ocean-tier-coupling/{main.js,index.html}`
+- **Root cause:** (1) `webgpu-ocean-tier-coupling` forced `wholeEarthCdlod = true` with no altitude sleep ceiling and injected a fake `85 m` uniform `syntheticHydroTile`, causing unmasked CDLOD chord-sag Z-fighting in orbit (polka-dot ocean grid, polar bullseye rings, holes punched through continents) and square-cutout waves flooding beaches at Kauai/Hanalei; (2) `Globe.js` only auto-instantiated `ToroidalHydroClipmap` when `!terrainHasWaterMask`, leaving `OceanSurface.wgsl` blind to World Terrain's 30 m coastline water masks; (3) `buildOceanSubmergedPipelineDescriptor` dropped `depthStencil` on Reverse-Z submerged ceilings; (4) `WebGPUGlobeSurfacePipelines.ts:349` omitted `emitsGBuffer` from `makeSceneFBTargets`, leaving slot 1 `writeMask: 0` on all opaque globe passes and starving Screen-Space Reflections (`webgpu-screen-space-reflections`) of water normals/roughness.
+- **Fix applied:**
+  1. **Wave C1:** Added backend-agnostic `WorldTerrainWaterMaskProvider.ts` (`Scene/`, zero WebGPU imports) sampling loaded `QuadtreeTile` 30 m water masks (`row 0 = north`) with bilinear filtering and automatic toroidal clipmap invalidation; added `oceanOnly` flag on `ToroidalHydroClipmap` so `OceanSurface.wgsl` receives `@binding(18)` 30 m coastline masks without toggling `WATER_TOROIDAL_CLIPMAP` on `GlobeTerrain.wgsl`; capped BOTH planar and `wholeEarthCdlod` sleep at `OCEAN_SLEEP_MAX_HEIGHT_M = 15000.0` in `OceanSurfacePrimitive.js`; preserved `airborneDescriptor.depthStencil` (`depthWriteEnabled: false`) in `WebGPUOceanLifecycle.ts`.
+  2. **Wave C2:** Upgraded `CSM_OCEAN_SHORELINE` (`WebGPUWgslIncludeChunks.ts`) with continuous coastal shelf depth (`evaluateOceanCoastalDepthMeters`), hard dry-land zero-wave clamping (`smoothstep(0.46, 0.58, clip.hydro.r)`), McCowan/Miche `H <= 0.78 d` shoaling/breaking, wet-only Decima vertex uplift/lean, and wet-shore (`hydro.r ∈ [0.46, 0.66]`) swash foam; added `6–14 km` CDLOD altitude fade and `0..0.45 m` shallow shoreline alpha feathering in `OceanSurface.wgsl` (`932 L`, under `< 950 L` cap).
+  3. **Wave C3:** Passed `emitsGBuffer: colorWriteMask !== 0 && !isBlend` in `WebGPUGlobeSurfacePipelines.ts`; exported `ENHANCED_OCEAN` animated `waterNormal` and physical `waterRoughness` (`0.04..0.45`) into `FragOutput.normalRoughness` strictly inside `//>>ifdef ENHANCED_OCEAN` blocks in `GlobeTerrain.wgsl` alongside harmonized `daySkyTint` Fresnel optics; removed `syntheticHydroTile` and orbital `wholeEarthCdlod` lock from `webgpu-ocean-tier-coupling` and moved `#oceanPanel` to `top: 90px` to clear the FPS widget.
+- **Files modified:** Listed above under File(s) affected.
+
+---
+
+## Session 2026-12-10 — Deep-Pillar Architectural Waves A–F (Hillaire 2020 Atmosphere, Reefs & CDLOD Ocean, Nubis3 Clouds, Orbital Filaments, Capillary SSR, EV100 Histogram)
+
+### 20261210.1 — Wave A: Legacy `256x128` Atmosphere Multi-Scatter Thrash, Dark Horizon Shelf, & `VolumetricFogComposite` Blue-Triangle Depth Artifact
+
+- **File(s) affected:** `WebGPUAtmosphereHillaireLUT.ts` (NEW), `Compute/AtmosphereHillaireLUT.wgsl` (NEW), `WebGPUAerialPerspectiveEffect.ts`, `Compute/AerialPerspectiveFroxel.wgsl:270-289`, `WebGPUVolumetricFogRenderer.ts`, `WebGPUSceneVisibilityDepth.ts`, `WebGPUSceneRendererPostFrustumChain.ts`, `WebGPUSceneRendererEnvironmentalEffects.ts`, `WebGPUOceanReflectionProbe.ts`, `ProceduralSkyCubemap.wgsl`
+- **Root cause:** (1) `SkyAtmosphere` physical flags defaulted off and the legacy `256x128` view-ray multi-scatter LUT re-evaluated `~50M` samples on sun updates; (2) `VolumetricFogComposite` bound frustum-cleared `depthView` with mismatched Reverse-Z `depthMode`, carving a blue polygonal triangle at bottom-right of `cold-front-dive`; (3) `AerialPerspectiveFroxel.wgsl:270` propagated local `cloudShadow` all the way to the horizon, forming a dark grey-brown horizon shelf; (4) `WebGPUSkyAtmosphereRenderer.js` re-dispatched legacy daytime `moon` LUTs every ~3 frames at `600x`/`3600x` (`120.8 ms` spikes).
+- **Fix applied:** Landed Hillaire (2020) horizon-warped `256x64` Transmittance + sun-independent `32x32` `Psi_ms` multi-scattering LUTs and incremental `32^3` `AerialPerspectiveFroxel` ordered before depthless clouds/fog; routed canonical merged `cloudDepthView` (`depthMode = 0`) into `VolumetricFogComposite`; faded `AerialPerspectiveFroxel` `cloudShadow` back to `1.0` over `24–70 km` with `psiMs` floor `0.72`; removed HDR probe crush and gamma-on-linear IBL baking; paced daytime `moonDirty` (`>= 250 ms`, bright-daylight skip) and dynamic env cubemaps (`>= 350 ms`).
+- **Files modified:** Listed above under File(s) affected.
+
+### 20261210.2 — Waves B1, B2, & F: Flight-Altitude Reef Opaqueness, Sea-Level CDLOD Seam, Triple-Stacked Crest Cyan Blowout, & Voronoi Foam Grid
+
+- **File(s) affected:** `WebGPUWaterClipmapCompute.ts:207-218`, `Scene/WorldTerrainWaterMaskProvider.ts`, `Scene/ToroidalHydroClipmap.ts`, `Scene/EllipsoidalOceanQuadtree.ts`, `packages/wasm/src/ocean_quadtree.rs`, `Renderer/WebGPU/WebGPUOceanFoamLut.ts:86-118`, `Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl:110-127`, `Shaders/WebGPU/Ocean/OceanSurface.wgsl:449,463-465,601-608,628-629,803,885`, `Shaders/WebGPU/Globe/GlobeTerrain.wgsl`
+- **Root cause:** (1) World Terrain masked `applySdf = 0`, collapsing shallow coastal bathymetry into a binary 1-texel step with zero multi-band surf while `GlobeTerrain.wgsl` discarded seabed imagery under the FFT lid; (2) sea-level CDLOD showed a straight seam at `x ≈ 26%` from `borderPad` Gerstner overhang + linearly interpolated `v_disp` + `maxLeaves` starving 2:1 balance; (3) foreground swell crests at `20:00:20` stacked three additive cyan/green scatter terms (`0.28 + 0.58*2.5 + 0.62`, clipping linear `G/B > 1.5` into neon swimming-pool cyan) overlaid with unwarped low-frequency straight Voronoi bisectors in `FoamLaceLut`; (4) forcing `coastalSweEnabled = true` on deep-water `webgpu-ocean-tier-coupling` caused `250 ms` GPU stalls (`16.7 FPS`).
+- **Fix applied:** Implemented wet-side-only coast EDT (`applySdf = 2`) + bundled `BathymetryTensorMap` + halo-padded clipmap invalidations + shallow seabed preservation (`< 22 m`); upgraded sea-level CDLOD to `64x64`, exact shared-edge quantization, reserved 2:1 balance slots, and fragment FFT `dispCenter`; rebalanced all three crest scatter terms into deep Pacific emerald-jade, added periodic domain turbulence warping to `WebGPUOceanFoamLut.ts` (`12/24/44` cells) + `uv * 34.0` sampling + `FoamLaceLut.b` Langmuir streak modulation (`OceanSurface.wgsl` held at `945` LF `< 950` lines), and kept `coastalSweEnabled` strictly opt-in on sheltered harbor scenarios (`ocean_08` restored to `58.3 FPS`, zero seam, zero cyan blowout).
+- **Files modified:** Listed above under File(s) affected.
+
+### 20261210.3 — Waves C & D: Broken Cirrus ENU Projection, Dead Cloud Wind Reprojection (`data[42]`), Checkerboard Stippling, & Orbital Drop-Shadow Double-Absorption
+
+- **File(s) affected:** `Shaders/WebGPU/Environment/CloudCirrusDeck.wgsl:18-60`, `Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:677`, `Renderer/WebGPU/WebGPUCloudCheckerboard.ts`, `Shaders/WebGPU/Environment/CloudTemporalResolve.wgsl`, `Shaders/WebGPU/Environment/CloudFieldAndStamps.wgsl:507-565`, `Shaders/WebGPU/Environment/CloudGeometryENU.wgsl:59-140`, `Shaders/WebGPU/Environment/ProceduralClouds.wgsl:3257-3286`, `Shaders/WebGPU/Compute/VolumetricFog.wgsl:1358-1378`
+- **Root cause:** (1) `CloudCirrusDeck.wgsl` computed `dot(worldPos, basis.east) === 0` (collapsing coordinates) and killed all orbital cirrus past `320 km`; (2) `WebGPUCloudTemporalAndAttachments.ts:677` passed `data[42]` (`planetRadius`) instead of `data[35]` (`cloudTimeSeconds`), breaking temporal wind reprojection and leaving 2x2 checkerboard stippling on cloud edges; (3) `VolumetricFog.wgsl` ran a 27-tap 3x3x3 temporal resolve and darkened shadowed ocean umbra to charcoal; (4) `ProceduralClouds.wgsl:3284` multiplied orbital shadow optical depth by `0.0028` and clamped to `6.5` before consumers applied `exp(-tau * 0.04)`, erasing ~95% of orbital drop-shadows.
+- **Fix applied:** Replaced cirrus projection with seam-free 4-tap 3D unit-sphere LIC (`licStep = 0.052`, `N(0,1)` moment standardization) and limb-incidence `horizonFade`; fixed `data[35]`, capped fast-clock `adaptiveBlend <= 0.48`, added symmetric variance clip + phase-locked temporal resolve, and wired brick-bounded `.g`/`.b` vertical SDF column jumps; switched `VolumetricFog` resolve to a 7-tap 3D cross (`4.3x` faster) with shadow-transparent crepuscular extinction; added weather-gradient orthogonal streamline filaments + fragment-res Worley open-cell stratocumulus (`CloudGeometryENU.wgsl`) and fixed orbital shadow scale (`0.036`, clamp `90.0`, `sunGateS = smoothstep(0.03, 0.24, sunElevS)`).
+- **Files modified:** Listed above under File(s) affected.
+
+### 20261210.4 — Waves E & F: `17.6 px` Vertical SSR Smear, Dark Harbor Water, & EV100 Histogram Auto-Exposure Calibration
+
+- **File(s) affected:** `Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl:225-280`, `Shaders/WebGPU/PostProcess/SSRTemporalFilter.wgsl`, `Renderer/WebGPU/WebGPUSSREffect.ts`, `Shaders/WebGPU/Globe/GlobeTerrain.wgsl:5808-5814`, `Shaders/WebGPU/Compute/AutoExposure.wgsl:55-86`, `packages/sandcastle/gallery/webgpu-screen-space-reflections/main.js`
+- **Root cause:** (1) Half-res SSR bilateral A-Trous spanned `17.6` full-res vertical pixels and `0.72` temporal feedback smeared animated harbor reflections into vertical mud, while `GlobeTerrain.wgsl:5808` flattened MRT harbor normals; (2) `AutoExposure.wgsl` used naive arithmetic-mean reduction susceptible to single-pixel sun-disk blowout, and switching directly to unscaled geometric log-mean (`exp2(meanLogLum)`) under-estimated Cesium's `1.0 / averageLuminance` tonemapper convention by `~2.4x` plus had a zero-initialized frame-0 flash.
+- **Fix applied:** Tightened `ScreenSpaceReflections.wgsl` low-roughness bilateral footprint to `<= 1.55 px` (`maxLevels = 1` for `roughness < 0.12`), packed backward-compatible `scene.ssrFresnelF0` in `flags.x` (default `0.18`, Naga `SHADER_F16` safe), damped `SSRTemporalFilter.wgsl` ripple smear (`<= 0.52`), un-flattened harbor MRT normals (`gbufNormalMix = mix(0.36, 0.72, ...)`, `0` net SFUs, `244 <= 245`), and upgraded `AutoExposure.wgsl` (core + subgroup paths) to a 64-bin shared-memory `atomic<u32>` log-luminance histogram with `[15%, 92%]` percentile trimming, Frostbite `1.75x`/`0.85x` asymmetric eye adaptation, frame-0 instant snap (`rawPrev <= 0.0`), and `2.4x` Cesium neutral calibration (`167/167` core WebGPU specs PASS).
+- **Files modified:** Listed above under File(s) affected.

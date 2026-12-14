@@ -37,6 +37,14 @@ export interface GlobePipelineEntry {
   // Set once the speculative warms for this key have been requested; under
   // enhanced ocean that waits for the entry's own pipeline (water round 5).
   speculativeWarmed?: boolean;
+  // Set once an in-flight Tier 2 entry promotes its Tier 0 fallback to a
+  // newly-resolved Tier 1 pipeline so sea-lid discard engages immediately.
+  priorTierPromoted?: boolean;
+  // Last `WebGPURenderPipelineCache.cacheRevision` observed while this entry
+  // was pending / probing prior ocean tiers, skipping per-tile descriptor and
+  // string cache-key regeneration until a pipeline actually settles.
+  _pendingCheckedRev?: number;
+  _priorTierCheckedRev?: number;
 }
 
 // CameraUniforms float layout. Must match the struct of the same name in

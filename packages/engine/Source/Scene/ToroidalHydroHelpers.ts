@@ -41,21 +41,42 @@ export function resampleHydroSquare(
     rgba && rgba.length >= dim * dim * 4
       ? new Uint8Array(w * h * 4)
       : undefined;
+  const maxIdx = Math.max(0, dim - 1);
   for (let y = 0; y < h; y++) {
+    const fy = (1.0 - (y + 0.5) / h) * dim - 0.5;
+    const y0 = Math.max(0, Math.min(maxIdx, Math.floor(fy)));
+    const y1 = Math.min(maxIdx, y0 + 1);
+    const wy = dim > 1 ? Math.max(0.0, Math.min(1.0, fy - y0)) : 0.0;
     const sy = Math.max(
       0,
-      Math.min(dim - 1, Math.floor((1.0 - (y + 0.5) / h) * dim)),
+      Math.min(maxIdx, Math.floor((1.0 - (y + 0.5) / h) * dim)),
     );
     for (let x = 0; x < w; x++) {
-      const sx = Math.max(
-        0,
-        Math.min(dim - 1, Math.floor(((x + 0.5) / w) * dim)),
-      );
-      const s = sy * dim + sx;
+      const fx = ((x + 0.5) / w) * dim - 0.5;
+      const x0 = Math.max(0, Math.min(maxIdx, Math.floor(fx)));
+      const x1 = Math.min(maxIdx, x0 + 1);
+      const wx = dim > 1 ? Math.max(0.0, Math.min(1.0, fx - x0)) : 0.0;
       const d = y * w + x;
-      baseMask[d] = src[s];
+      if (dim > 1) {
+        const m00 = src[y0 * dim + x0];
+        const m10 = src[y0 * dim + x1];
+        const m01 = src[y1 * dim + x0];
+        const m11 = src[y1 * dim + x1];
+        const top = m00 + (m10 - m00) * wx;
+        const bot = m01 + (m11 - m01) * wx;
+        baseMask[d] = Math.round(top + (bot - top) * wy);
+      } else {
+        baseMask[d] = src[0];
+      }
       if (baseRgbaHydro && rgba) {
-        baseRgbaHydro.set(rgba.subarray(s * 4, s * 4 + 4), d * 4);
+        const sx = Math.max(
+          0,
+          Math.min(maxIdx, Math.floor(((x + 0.5) / w) * dim)),
+        );
+        const s = sy * dim + sx;
+        const o = d * 4;
+        baseRgbaHydro.set(rgba.subarray(s * 4, s * 4 + 4), o);
+        baseRgbaHydro[o] = baseMask[d];
       }
     }
   }

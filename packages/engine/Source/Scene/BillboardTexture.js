@@ -54,6 +54,7 @@ class BillboardTexture {
     this._height = undefined;
 
     this.dirty = true;
+    this._billboardCollection._billboardTextureStateDirty = true;
   }
 
   /**
@@ -115,6 +116,7 @@ class BillboardTexture {
 
       this._loadState = BillboardLoadState.ERROR;
       this._loadError = error;
+      this._billboardCollection._billboardTextureStateDirty = true;
       return;
     }
 
@@ -152,6 +154,7 @@ class BillboardTexture {
     this._height = rectangle.height;
 
     this.dirty = true;
+    this._billboardCollection._billboardTextureStateDirty = true;
   }
 
   /**
@@ -193,6 +196,7 @@ class BillboardTexture {
       // There was an error loading the referenced image
       this._loadState = BillboardLoadState.ERROR;
       this._loadError = error;
+      this._billboardCollection._billboardTextureStateDirty = true;
       return;
     }
 
@@ -231,6 +235,7 @@ class BillboardTexture {
     this._index = index;
 
     this.dirty = true;
+    this._billboardCollection._billboardTextureStateDirty = true;
   }
 
   /**
@@ -358,10 +363,12 @@ BillboardTexture.clone = function (billboardTexture, target) {
     target._id = id;
     target._loadState = billboardTexture._loadState;
     target._loadError = billboardTexture._loadError;
+    target._billboardCollection._billboardTextureStateDirty = true;
     target._index = billboardTexture._index;
     target._width = billboardTexture._width;
     target._height = billboardTexture._height;
     target.dirty = true;
+    target._billboardCollection._billboardTextureStateDirty = true;
   };
 
   completeLoad();

@@ -10,6 +10,7 @@ import {
   Matrix4,
 } from "@cesium/core";
 import { constructBoundingVolumeJson, getNodeTransform } from "@cesium/gltf";
+import RequestScheduler from "../Core/RequestScheduler.js";
 import Axis from "./Axis.js";
 import Cesium3DTile from "./Cesium3DTile.js";
 import Cesium3DTileContentState from "./Cesium3DTileContentState.js";
@@ -647,6 +648,8 @@ function updateTilesetClippingPolygonListeners(tileset) {
  * @param {Cesium3DTileset} tileset
  * @param {Cesium3DTile} tile
  */
+const INITIAL_LOAD_PROCESSING_BUDGET_MS = 16.0;
+
 function processTiles(tileset, frameState) {
   filterProcessingQueue(tileset);
   const tiles = tileset._processingQueue;
@@ -661,10 +664,52 @@ function processTiles(tileset, frameState) {
   const { cacheBytes, maximumCacheOverflowBytes, statistics } = tileset;
   const cacheByteLimit = cacheBytes + maximumCacheOverflowBytes;
 
+  // With tileset.processingTimeBudget set, per-frame tile processing is
+  // budgeted so a streaming burst (photogrammetry, dense city tiles) cannot
+  // stall a frame: models that are already ready and shallower tiles go first,
+  // so replacement-refined content refines from coarse to fine, and the pass
+  // stops once the budget is spent. Until the initial tiles have loaded the
+  // budget is at least INITIAL_LOAD_PROCESSING_BUDGET_MS. Without a budget the
+  // queue is processed whole, in its own order.
+  const processingTimeBudget = tileset.processingTimeBudget;
+  const shouldBudget =
+    typeof processingTimeBudget === "number" &&
+    processingTimeBudget >= 0.0 &&
+    tiles.length > 1 &&
+    frameState.passes?.pick !== true &&
+    typeof performance !== "undefined" &&
+    typeof performance.now === "function";
+  if (shouldBudget && tiles.length > 4) {
+    tiles.sort(function (a, b) {
+      const aReady = a._content?._model?.ready ? 0 : 1;
+      const bReady = b._content?._model?.ready ? 0 : 1;
+      if (aReady !== bReady) {
+        return aReady - bReady;
+      }
+      return (a._depth ?? 0) - (b._depth ?? 0);
+    });
+  }
+  const budgetStartMs = shouldBudget ? performance.now() : 0;
+  const budgetMs = !shouldBudget
+    ? 0.0
+    : tileset._initialTilesLoaded
+      ? processingTimeBudget
+      : Math.max(processingTimeBudget, INITIAL_LOAD_PROCESSING_BUDGET_MS);
+
   let memoryExceeded = false;
   for (let i = 0; i < tiles.length; ++i) {
     if (tileset.totalMemoryUsageInBytes > cacheByteLimit) {
       memoryExceeded = true;
+      break;
+    }
+    if (
+      shouldBudget &&
+      i > 0 &&
+      performance.now() - budgetStartMs >= budgetMs
+    ) {
+      frameState.afterRender.push(function () {
+        RequestScheduler.requestCompletedEvent.raiseEvent();
+      });
       break;
     }
 

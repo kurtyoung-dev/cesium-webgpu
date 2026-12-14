@@ -1440,14 +1440,27 @@ function createWaterMaskTextureIfNeeded(
         ),
       ),
     );
+    let promoteRgbaRiver = false;
+    const rgbaHydro = waterMask._rgbaHydroData;
+    if (
+      defined(rgbaHydro) &&
+      rgbaHydro.length >= textureSize * textureSize * 4
+    ) {
+      for (let ri = 1; ri < rgbaHydro.length; ri += 4) {
+        if ((rgbaHydro[ri] & 0x0f) === 9) {
+          promoteRgbaRiver = true;
+          break;
+        }
+      }
+    }
     texture = Texture.create({
       context: context,
-      pixelFormat: PixelFormat.LUMINANCE,
+      pixelFormat: promoteRgbaRiver ? PixelFormat.RGBA : PixelFormat.LUMINANCE,
       pixelDatatype: PixelDatatype.UNSIGNED_BYTE,
       source: {
         width: textureSize,
         height: textureSize,
-        arrayBufferView: waterMask,
+        arrayBufferView: promoteRgbaRiver ? rgbaHydro : waterMask,
       },
       sampler: waterMaskData.sampler,
       flipY: false,

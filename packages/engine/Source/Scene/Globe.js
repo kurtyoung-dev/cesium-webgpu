@@ -34,9 +34,12 @@ import LakeWaterClassificationProvider, {
 } from "./WaterClassificationProvider.js";
 import { PMTilesHydroArchive } from "./PMTilesHydroArchive.js";
 import ToroidalHydroClipmap, {
+  HydroClipmapQualityPreset,
   shouldSkipToroidalTileInvalidation,
 } from "./ToroidalHydroClipmap.js";
+import HydroFlowClipmap from "./HydroFlowClipmap.js";
 import { GlobalCoastlineWaterClassificationProvider } from "./GlobalCoastlineWaterClassificationProvider.js";
+import { WorldTerrainWaterMaskProvider } from "./WorldTerrainWaterMaskProvider.js";
 import {
   parseBundledBathymetryTensor,
   setGlobalBundledBathymetryTensor,
@@ -431,9 +434,14 @@ class Globe {
     this._riverWaterClassificationProvider = undefined;
     this._riverWaterMaskLoadPending = false;
     this._hydroClipmapUrl = undefined;
+    this._hydroClipmapQuality = undefined;
     this._pmtilesHydroArchive = undefined;
     this._pmtilesWaterClassificationProvider = undefined;
     this._toroidalHydroClipmap = undefined;
+    this._flowAdvectionEnabled = false;
+    this._hydroFlowUrl = undefined;
+    this._hydroFlowArchive = undefined;
+    this._hydroFlowClipmap = undefined;
     this._compositeWaterClassificationProvider = undefined;
     // Rebuilt in place each frame: the providers the water mask currently
     // composites, kept here so `beginFrame` allocates nothing.
@@ -804,6 +812,9 @@ class Globe {
     // provider since the facade was last bound, so a rebind that drops the
     // facade puts the provider's defaults back once.
     this._waterMirrorsWritten = false;
+    this._autoHydroClipmap = false;
+    this._toroidalHydroClipmapAuto = false;
+    this._worldTerrainWaterMaskProvider = undefined;
 
     // The water-mask ocean's wave phase, in scene seconds. Owned here because
     // it is backend-agnostic: `beginFrame` resolves it above the point where
@@ -1234,6 +1245,11 @@ class Globe {
       this._toroidalHydroClipmap.destroy();
     }
     this._toroidalHydroClipmap = undefined;
+    if (defined(this._worldTerrainWaterMaskProvider)) {
+      this._worldTerrainWaterMaskProvider.clear();
+      this._worldTerrainWaterMaskProvider = undefined;
+    }
+    this._toroidalHydroClipmapAuto = false;
     this._pmtilesHydroArchive = undefined;
     this._pmtilesWaterClassificationProvider = undefined;
     if (defined(normalized)) {
@@ -1244,6 +1260,7 @@ class Globe {
       this._toroidalHydroClipmap = new ToroidalHydroClipmap({
         archive,
         pmtilesProvider: provider,
+        qualityPreset: this._hydroClipmapQuality,
       });
     }
     this._surface.invalidateAllTiles();
@@ -1272,8 +1289,160 @@ class Globe {
       this._toroidalHydroClipmap.destroy();
     }
     this._toroidalHydroClipmap = value ?? undefined;
+    this._toroidalHydroClipmapAuto = false;
     this._pmtilesHydroArchive = value?.archive ?? undefined;
     this._surface.invalidateAllTiles();
+  }
+
+  /**
+   * Quality preset for the toroidal hydrography clipmap (`"low"` = 256² / 2.5 MiB,
+   * `"medium"` = 512² / 10.0 MiB, `"high"` = 896² / 30.6 MiB,
+   * `"ultra"` = 1024² / 40.0 MiB). When undefined, a clipmap built from
+   * {@link Globe#hydroClipmapUrl} uses 1024² rings with a 15 m x 4^r texel
+   * ladder, and the automatic ocean-only clipmap uses `"medium"`.
+   *
+   * @type {string|undefined}
+   * @default undefined
+   */
+  get hydroClipmapQuality() {
+    return this._hydroClipmapQuality;
+  }
+
+  set hydroClipmapQuality(value) {
+    const normalized =
+      typeof value === "string" && value.trim().length > 0
+        ? value.trim().toLowerCase()
+        : undefined;
+    if (normalized === this._hydroClipmapQuality) {
+      return;
+    }
+    this._hydroClipmapQuality = normalized;
+    if (
+      (defined(this._hydroClipmapUrl) && defined(this._pmtilesHydroArchive)) ||
+      defined(this._toroidalHydroClipmap)
+    ) {
+      const prevArchive =
+        this._pmtilesHydroArchive ?? this._toroidalHydroClipmap?.archive;
+      const prevOceanOnly = Boolean(this._toroidalHydroClipmap?.oceanOnly);
+      if (
+        defined(this._toroidalHydroClipmap) &&
+        !this._toroidalHydroClipmap.isDestroyed()
+      ) {
+        this._toroidalHydroClipmap.destroy();
+      }
+      this._toroidalHydroClipmap = new ToroidalHydroClipmap({
+        archive: prevArchive ?? null,
+        pmtilesProvider: this._pmtilesWaterClassificationProvider ?? null,
+        qualityPreset: this._hydroClipmapQuality,
+        oceanOnly: prevOceanOnly,
+      });
+      if (!prevOceanOnly) {
+        this._surface.invalidateAllTiles();
+      }
+    }
+  }
+
+  /**
+   * When <code>true</code> and the globe's FFT ocean is enabled, the globe
+   * creates a toroidal hydrography clipmap by itself, over terrain that carries
+   * a water mask or under a water classification provider, and removes it when
+   * it is no longer needed. When <code>false</code>, a clipmap exists only if
+   * the page supplies one through {@link Globe#hydroClipmapUrl} or
+   * {@link Globe#toroidalHydroClipmap}. The property is read on both renderers.
+   *
+   * @type {boolean}
+   * @default false
+   */
+  get autoHydroClipmap() {
+    return this._autoHydroClipmap;
+  }
+
+  set autoHydroClipmap(value) {
+    this._autoHydroClipmap = value === true;
+  }
+
+  /**
+   * Enables unified global ocean current, barotropic tidal current, and
+   * downhill river flow advection via {@link HydroFlowClipmap}.
+   *
+   * @type {boolean}
+   * @default false
+   */
+  get flowAdvectionEnabled() {
+    return this._flowAdvectionEnabled;
+  }
+
+  set flowAdvectionEnabled(value) {
+    const next = Boolean(value);
+    if (next === this._flowAdvectionEnabled) {
+      return;
+    }
+    this._flowAdvectionEnabled = next;
+    if (next && !defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap = new HydroFlowClipmap({
+        flowArchive: this._hydroFlowArchive ?? null,
+      });
+    }
+    if (defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap.enabled = next;
+    }
+  }
+
+  /**
+   * Optional PMTiles v3 archive URL supplying tiled ocean surface currents
+   * (`FLOW_CURRENTS`) or tidal harmonic grids (`TIDE_HARMONICS_TCG1`).
+   *
+   * @type {string|undefined}
+   */
+  get hydroFlowUrl() {
+    return this._hydroFlowUrl;
+  }
+
+  set hydroFlowUrl(value) {
+    const normalized =
+      typeof value === "string" && value.trim().length > 0
+        ? value.trim()
+        : undefined;
+    if (normalized === this._hydroFlowUrl) {
+      return;
+    }
+    this._hydroFlowUrl = normalized;
+    this._hydroFlowArchive = defined(normalized)
+      ? new PMTilesHydroArchive({ url: normalized })
+      : undefined;
+    if (defined(normalized) && !defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap = new HydroFlowClipmap({
+        flowArchive: this._hydroFlowArchive,
+      });
+      this._hydroFlowClipmap.enabled = this._flowAdvectionEnabled;
+    } else if (defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap.flowArchive = this._hydroFlowArchive ?? null;
+    }
+  }
+
+  /**
+   * Active two-ring ocean/tidal flow clipmap (`288 KiB` default VRAM).
+   *
+   * @type {HydroFlowClipmap|undefined}
+   */
+  get hydroFlowClipmap() {
+    return this._hydroFlowClipmap;
+  }
+
+  set hydroFlowClipmap(value) {
+    if (value === this._hydroFlowClipmap) {
+      return;
+    }
+    if (
+      defined(this._hydroFlowClipmap) &&
+      !this._hydroFlowClipmap.isDestroyed()
+    ) {
+      this._hydroFlowClipmap.destroy();
+    }
+    this._hydroFlowClipmap = value ?? undefined;
+    if (defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap.enabled = this._flowAdvectionEnabled;
+    }
   }
 
   /**
@@ -1768,8 +1937,11 @@ class Globe {
       this._riverWaterMask &&
       defined(this._riverWaterClassificationProvider);
     const hasWaterMask = terrainHasWaterMask || globalWaterActive;
+    const hasTerrainToroidalClipmap =
+      defined(this._toroidalHydroClipmap) &&
+      this._toroidalHydroClipmap.oceanOnly !== true;
     const effectiveHasWaterMask =
-      hasWaterMask || pmtilesWaterActive || defined(this._toroidalHydroClipmap);
+      hasWaterMask || pmtilesWaterActive || hasTerrainToroidalClipmap;
 
     if (effectiveHasWaterMask && this._oceanNormalMapResourceDirty) {
       // url changed, load new normal map asynchronously
@@ -1890,13 +2062,70 @@ class Globe {
         this._globalBathymetryTensor,
       );
       this._compositeWaterClassificationProvider?.setWaterRegions(waterRegions);
+      const oceanFftEnabled =
+        defined(this._water) &&
+        this._water.hasOcean &&
+        this._water.ocean.enabled === true;
+      const needsAutoOceanTerrainToroidal =
+        oceanFftEnabled && terrainHasWaterMask;
+      const needsAutoClassificationToroidal =
+        oceanFftEnabled &&
+        !terrainHasWaterMask &&
+        defined(tileProvider.waterClassificationProvider);
+      // The globe makes its own clipmap only where the page asked for one
+      // through `autoHydroClipmap`; with it off, a clipmap the globe made
+      // earlier is removed below and none is created.
+      const needsAutoToroidal =
+        this._autoHydroClipmap &&
+        (needsAutoOceanTerrainToroidal || needsAutoClassificationToroidal);
+      const desiredAutoOceanOnly = needsAutoOceanTerrainToroidal;
+      if (
+        this._toroidalHydroClipmapAuto &&
+        defined(this._toroidalHydroClipmap) &&
+        (!needsAutoToroidal ||
+          this._toroidalHydroClipmap.oceanOnly !== desiredAutoOceanOnly)
+      ) {
+        if (!this._toroidalHydroClipmap.isDestroyed()) {
+          this._toroidalHydroClipmap.destroy();
+        }
+        this._toroidalHydroClipmap = undefined;
+        this._toroidalHydroClipmapAuto = false;
+      }
+      if (needsAutoToroidal && !defined(this._toroidalHydroClipmap)) {
+        this._toroidalHydroClipmap = new ToroidalHydroClipmap({
+          archive: null,
+          pmtilesProvider: null,
+          qualityPreset:
+            this._hydroClipmapQuality ?? HydroClipmapQualityPreset.MEDIUM,
+          oceanOnly: desiredAutoOceanOnly,
+        });
+        this._toroidalHydroClipmapAuto = true;
+      }
       if (defined(this._toroidalHydroClipmap)) {
+        let clipmapClassificationProvider =
+          tileProvider.waterClassificationProvider ?? null;
+        if (this._toroidalHydroClipmap.oceanOnly === true) {
+          if (!defined(this._worldTerrainWaterMaskProvider)) {
+            this._worldTerrainWaterMaskProvider =
+              new WorldTerrainWaterMaskProvider();
+          }
+          this._worldTerrainWaterMaskProvider.setFallbackProvider(
+            tileProvider.waterClassificationProvider ?? null,
+          );
+          this._worldTerrainWaterMaskProvider.setBathymetryTensor(
+            this._globalBathymetryTensor ?? null,
+          );
+          this._worldTerrainWaterMaskProvider.syncFromQuadtree(
+            surface,
+            this._toroidalHydroClipmap,
+          );
+          clipmapClassificationProvider = this._worldTerrainWaterMaskProvider;
+        }
         this._toroidalHydroClipmap.setProviders({
           archive:
             this._pmtilesHydroArchive ?? this._toroidalHydroClipmap.archive,
           pmtilesProvider: this._pmtilesWaterClassificationProvider ?? null,
-          classificationProvider:
-            tileProvider.waterClassificationProvider ?? null,
+          classificationProvider: clipmapClassificationProvider,
           waterRegions: waterRegions ?? null,
         });
         const camCarto = frameState?.camera?.positionCartographic;
@@ -1910,6 +2139,43 @@ class Globe {
         }
       }
       tileProvider.toroidalHydroClipmap = this._toroidalHydroClipmap;
+      if (this._flowAdvectionEnabled && !defined(this._hydroFlowClipmap)) {
+        this._hydroFlowClipmap = new HydroFlowClipmap({
+          flowArchive: this._hydroFlowArchive ?? null,
+        });
+      }
+      if (defined(this._hydroFlowClipmap)) {
+        this._hydroFlowClipmap.enabled = this._flowAdvectionEnabled;
+        if (this._flowAdvectionEnabled) {
+          const camCartoFlow = frameState?.camera?.positionCartographic;
+          const tideAtlas =
+            defined(this._water) && this._water.hasOcean
+              ? this._water.ocean.tideAtlas
+              : undefined;
+          const tideEnabled =
+            defined(this._water) && this._water.hasOcean
+              ? this._water.ocean.tideEnabled
+              : true;
+          const tideExag =
+            defined(this._water) && this._water.hasOcean
+              ? this._water.ocean.tideExaggeration
+              : 1.0;
+          if (defined(tideAtlas)) {
+            this._hydroFlowClipmap.tideElevationAtlas = tideAtlas;
+          }
+          if (defined(camCartoFlow)) {
+            this._hydroFlowClipmap.updateForFrame(
+              camCartoFlow.longitude,
+              camCartoFlow.latitude,
+              frameState,
+              tideEnabled,
+              tideExag,
+            );
+          }
+        }
+      }
+      tileProvider.hydroFlowClipmap = this._hydroFlowClipmap;
+      tileProvider.flowAdvectionEnabled = this._flowAdvectionEnabled;
       // A region added, removed or edited (markDirty) after tiles were built:
       // rebuild their masks so the change shows within a frame, except when the
       // toroidal hydrography clipmap is actively streaming the updated region strip.
@@ -1918,6 +2184,7 @@ class Globe {
         this._waterRegionsVersionSeen = waterRegionsVersion;
         const toroidalClipmapActive =
           Boolean(this._toroidalHydroClipmap) &&
+          this._toroidalHydroClipmap.oceanOnly !== true &&
           shouldSkipToroidalTileInvalidation(
             frameState,
             this._toroidalHydroClipmap,
@@ -2114,13 +2381,20 @@ class Globe {
           water.nearSurfaceTransparency;
         tileProvider.waterDiveDepthMeters = water.diveDepthMeters;
         tileProvider.waterDisableCollision = water.disableWaterCollision;
-        if (this.enableEnhancedOcean || tileProvider.oceanPrimitiveEnabled) {
+        if (
+          this.enableEnhancedOcean ||
+          tileProvider.oceanPrimitiveEnabled ||
+          this._flowAdvectionEnabled
+        ) {
           frameState._globeSceneWaterTileProvider = tileProvider;
           frameState._globeSceneWaterFrame = frameState.frameNumber;
         }
       } else if (this._waterMirrorsWritten) {
         this._waterMirrorsWritten = false;
         resetGlobeWaterMirrors(tileProvider);
+      } else if (this._flowAdvectionEnabled) {
+        frameState._globeSceneWaterTileProvider = tileProvider;
+        frameState._globeSceneWaterFrame = frameState.frameNumber;
       }
 
       // Ground atmosphere needs no separate WebGPU pass — it is shaded inside
@@ -2212,6 +2486,18 @@ class Globe {
       this._toroidalHydroClipmap.destroy();
     }
     this._toroidalHydroClipmap = undefined;
+    if (defined(this._worldTerrainWaterMaskProvider)) {
+      this._worldTerrainWaterMaskProvider.clear();
+      this._worldTerrainWaterMaskProvider = undefined;
+    }
+    if (
+      defined(this._hydroFlowClipmap) &&
+      !this._hydroFlowClipmap.isDestroyed()
+    ) {
+      this._hydroFlowClipmap.destroy();
+    }
+    this._hydroFlowClipmap = undefined;
+    this._hydroFlowArchive = undefined;
     return destroyObject(this);
   }
 }

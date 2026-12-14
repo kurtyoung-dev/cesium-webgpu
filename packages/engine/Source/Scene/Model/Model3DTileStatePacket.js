@@ -52,6 +52,10 @@ function packetMatchesTileset(packet, tileset) {
     packet.outlineColor === tileset.outlineColor &&
     packet.pointCloudShading === tileset.pointCloudShading &&
     sameScalar(packet.delightPhotogrammetry, tileset.delightPhotogrammetry) &&
+    sameScalar(
+      packet.delightPhotogrammetryThrottle,
+      tileset.delightPhotogrammetryThrottle,
+    ) &&
     sameScalar(packet.nightCityEmission, tileset.nightCityEmission)
   );
 }
@@ -80,6 +84,7 @@ function createPacket(tileset, version) {
     outlineColor: tileset.outlineColor,
     pointCloudShading: tileset.pointCloudShading,
     delightPhotogrammetry: tileset.delightPhotogrammetry,
+    delightPhotogrammetryThrottle: tileset.delightPhotogrammetryThrottle,
     nightCityEmission: tileset.nightCityEmission,
   });
 }
@@ -132,6 +137,7 @@ function applyModel3DTileStatePacket(model, packet) {
   model.outlineColor = packet.outlineColor;
   model.pointCloudShading = packet.pointCloudShading;
   model.delightPhotogrammetry = packet.delightPhotogrammetry;
+  model.delightPhotogrammetryThrottle = packet.delightPhotogrammetryThrottle;
   model.nightCityEmission = packet.nightCityEmission;
 }
 

@@ -42,3 +42,24 @@ fn cloudMarchIntervalBoundary(
   let linearFraction = clamp(max(entryDistance, thickness) / max(chord, 1.0), 0.0625, 1.0);
   return chord * u * (linearFraction + (1.0 - linearFraction) * u);
 }
+
+// Analytic inverse of cloudMarchIntervalBoundary for SDF sphere-trace empty jumps.
+// Keeps jumped ray distance strictly locked to the normalized interval lattice.
+fn cloudMarchIntervalForDistance(
+  relDist: f32, count: f32, chord: f32, entryDistance: f32,
+  thickness: f32, growthExponent: f32,
+) -> f32 {
+  let f = clamp(relDist / max(chord, 1.0), 0.0, 1.0);
+  let exponent = min(growthExponent, 8.0);
+  if (growthExponent > 0.001) {
+    let u = log(1.0 + f * (exp(exponent) - 1.0)) / exponent;
+    return clamp(u * count, 0.0, count);
+  }
+  let lin = clamp(max(entryDistance, thickness) / max(chord, 1.0), 0.0625, 1.0);
+  if (lin >= 0.999) {
+    return clamp(f * count, 0.0, count);
+  }
+  let a = 1.0 - lin;
+  let u = (-lin + sqrt(max(lin * lin + 4.0 * a * f, 0.0))) / (2.0 * a);
+  return clamp(u * count, 0.0, count);
+}

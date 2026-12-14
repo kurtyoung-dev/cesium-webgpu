@@ -52,7 +52,7 @@ export function initOceanExtendedState(primitive, options) {
   primitive._cascadeLengths =
     customCascades ??
     (defined(options.patchLength)
-      ? Object.freeze([Number(options.patchLength), 42.0, 7.0])
+      ? Object.freeze([Number(options.patchLength), 67.0, 11.0])
       : DEFAULT_OCEAN_CASCADE_LENGTHS);
   primitive._patchLength = options.patchLength ?? primitive._cascadeLengths[0];
   primitive._foamDecayTau = posNum(options.foamDecayTau, 2.75);

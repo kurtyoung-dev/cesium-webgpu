@@ -860,3 +860,4 @@ packages/engine/Source/Renderer/WebGPU/WebGPUParticleSystemRenderer.ts
 packages/engine/Source/DataSources/PackedSampledPositionEvaluator.ts
 packages/engine/Source/Scene/SampledPositionKernel.js
 packages/engine/Source/Shaders/WebGPU/Compute/EntityClusterGridGPU.wgsl
+packages/engine/Source/Scene/ToroidalHydroClipmapGeometry.ts

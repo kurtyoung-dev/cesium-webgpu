@@ -300,6 +300,7 @@ class Sun {
     // because the halo geometry needs it on the WebGPU path too, which
     // returns before that block ever runs.
     const glowLengthTS = this._glowFactor * 5.0;
+    this._glowLengthTS = glowLengthTS;
     const halo = readSunHaloAppearance(
       frameState,
       glowLengthTS,
@@ -311,6 +312,25 @@ class Sun {
     // bright pass read, so the WebGL uniform below cannot disagree with
     // WebGPU's uniform slot about how bright the sun is.
     this._discRadiance = halo.discRadiance;
+
+    // Populate the shared Sun bounding spheres before branching to the backend
+    // feature renderer so Scene.isVisible() frustum-culls and Earth-occludes the
+    // Sun identically on WebGL and WebGPU (preventing SunBloom/SunHalo post-
+    // process passes from running when the Sun is off-screen or behind Earth).
+    const sunPositionCV = uniformState.sunPositionColumbusView;
+    const boundingVolume = this._boundingVolume;
+    const boundingVolume2D = this._boundingVolume2D;
+    if (defined(sunPositionWC)) {
+      Cartesian3.clone(sunPositionWC, boundingVolume.center);
+    }
+    if (defined(sunPositionCV)) {
+      boundingVolume2D.center.x = sunPositionCV.z;
+      boundingVolume2D.center.y = sunPositionCV.x;
+      boundingVolume2D.center.z = sunPositionCV.y;
+    }
+    boundingVolume.radius =
+      CesiumMath.SOLAR_RADIUS + CesiumMath.SOLAR_RADIUS * glowLengthTS;
+    boundingVolume2D.radius = boundingVolume.radius;
 
     // Backend-specific rendering via Feature Renderer. Environment commands
     // are return-only: Scene publishes the result as sunDrawCommand, then the
@@ -479,19 +499,6 @@ class Sun {
     }
 
     const sunPosition = context.uniformState.sunPositionWC;
-    const sunPositionCV = context.uniformState.sunPositionColumbusView;
-
-    const boundingVolume = this._boundingVolume;
-    const boundingVolume2D = this._boundingVolume2D;
-
-    Cartesian3.clone(sunPosition, boundingVolume.center);
-    boundingVolume2D.center.x = sunPositionCV.z;
-    boundingVolume2D.center.y = sunPositionCV.x;
-    boundingVolume2D.center.z = sunPositionCV.y;
-
-    boundingVolume.radius =
-      CesiumMath.SOLAR_RADIUS + CesiumMath.SOLAR_RADIUS * this._glowLengthTS;
-    boundingVolume2D.radius = boundingVolume.radius;
 
     if (mode === SceneMode.SCENE3D) {
       BoundingSphere.clone(boundingVolume, drawCommand.boundingVolume);

@@ -5,7 +5,6 @@ import {
 } from "./WebGPUCloudBindGroupFactory.js";
 import { visibleCloudShapeView } from "./WebGPUCloudSampledShape.js";
 import {
-  CLOUD_UPSCALE_DEPTH_SIGMA,
   cloudAttemptBrand,
   cloudMaskReceiptBrand,
   cloudResourceGeneration,
@@ -45,6 +44,11 @@ import {
 import { encodeCloudShadowPasses } from "./WebGPUCloudShadowDispatch.js";
 import type { CloudSpatialProxyBridgeFamily } from "./WebGPUCloudSpatialProxyRootBridge.js";
 import {
+  buildCloudMarchColorAttachments,
+  ensureCloudCheckerboardResources,
+  packCloudUpscaleUniforms,
+} from "./WebGPUCloudCheckerboard.js";
+import {
   cloudReconstructionVariantReady,
   encodeCloudAttachmentsAndTemporalResolve,
   ensureCloudAttachmentResources,
@@ -62,7 +66,21 @@ import {
 } from "./WebGPUCloudScalarZeroMarch.js";
 import { CLOUD_QUALITY_FLAGS_SLOT } from "./WebGPUCloudUniformLayout.js";
 import type { CloudTierPreset } from "./WebGPUCloudTierPresets.js";
-import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
+import { ShaderDefineExt2 } from "./WebGPUShaderDefines.js";
+
+function bindCloudClipmapGroup1(
+  pass: GPURenderPassEncoder,
+  cache: CloudCache,
+): void {
+  if (
+    ((cache.selectedMarchDefinesExt2 ?? 0) &
+      ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !==
+      0 &&
+    cache.toroidalClipmap?.bindGroup
+  ) {
+    pass.setBindGroup(1, cache.toroidalClipmap.bindGroup);
+  }
+}
 
 export interface CloudVisibleCompositeParams {
   readonly context: CesiumGraphicsContext;
@@ -167,6 +185,20 @@ export function encodeCloudVisibleCompositePass(
     }
     const emitReconstruction =
       attachmentsReady && cloudReconstructionVariantReady(cache);
+    const useCheckerboard =
+      cache.checkerboardActive === true &&
+      temporalActive &&
+      !emitReconstruction &&
+      !reusedPrimary &&
+      !spatialDraw &&
+      ensureCloudCheckerboardResources(
+        device,
+        cache,
+        cache.halfWidth,
+        cache.halfHeight,
+        depthTextureView,
+        lease,
+      );
 
     if (!reusedPrimary) {
       const spatialOpt = config as CloudVolumetricsConfig & {
@@ -197,37 +229,20 @@ export function encodeCloudVisibleCompositePass(
       );
       const halfPass = encoder.beginRenderPass(
         timedCloudPass(context, {
-          label: "ProceduralClouds half-res pass",
-          colorAttachments: emitReconstruction
-            ? [
-                {
-                  view: cache.halfView,
-                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                  loadOp: "clear" as const,
-                  storeOp: "store" as const,
-                },
-                {
-                  view: cache.attachmentViews[CLOUD_MARCH_EMITTED_SLOT - 1]!,
-                  clearValue:
-                    CLOUD_OWNED_ATTACHMENTS[CLOUD_MARCH_EMITTED_SLOT - 1]
-                      .clearValue,
-                  loadOp: "clear" as const,
-                  storeOp: "store" as const,
-                },
-              ]
-            : [
-                {
-                  view: cache.halfView,
-                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                  loadOp: "clear" as const,
-                  storeOp: "store" as const,
-                },
-              ],
+          label: useCheckerboard
+            ? "ProceduralClouds quarter-res checkerboard pass"
+            : "ProceduralClouds half-res pass",
+          colorAttachments: buildCloudMarchColorAttachments(
+            cache,
+            emitReconstruction,
+            useCheckerboard,
+          ),
         }),
       );
       const ordinaryHalf = cache.halfPipeline;
       const stockHalf =
         !cache.linearHdrActive &&
+        !(cache.toroidalClipmapRequested === true && cache.toroidalClipmap) &&
         Boolean(packed?.orbitalMarch) &&
         !fixedEligible &&
         !emitReconstruction &&
@@ -285,6 +300,9 @@ export function encodeCloudVisibleCompositePass(
               cache.halfPipeline),
       );
       halfPass.setBindGroup(0, bindGroup);
+      if (!spatialDraw) {
+        bindCloudClipmapGroup1(halfPass, cache);
+      }
       halfPass.draw(3);
       halfPass.end();
       steady?.onDraw?.();
@@ -306,34 +324,17 @@ export function encodeCloudVisibleCompositePass(
       temporalReprojectionSupported,
       multiDeckOn,
       cloudPreset,
+      useCheckerboard,
     );
 
-    const ud = cache.upscaleUniformData;
-    ud[0] = canvasW;
-    ud[1] = canvasH;
-    ud[2] = 1.0 / Math.max(canvasW, 1);
-    ud[3] = 1.0 / Math.max(canvasH, 1);
-    ud[4] = cache.halfWidth;
-    ud[5] = cache.halfHeight;
-    ud[6] = 1.0 / Math.max(cache.halfWidth, 1);
-    ud[7] = 1.0 / Math.max(cache.halfHeight, 1);
-    const upscaleDirectRevZ =
-      Boolean(
-        (
-          depthTextureView as GPUTextureView & {
-            __isDirectReverseZCloudDepth?: boolean;
-          }
-        ).__isDirectReverseZCloudDepth,
-      ) && isDeviceReverseZ(device);
-    const safeUpscaleNear = Math.max(data[105] || 0.1, 1.0e-4);
-    const safeUpscaleFar = Math.max(data[106] || 1.0e8, safeUpscaleNear + 1.0);
-    ud[8] = CLOUD_UPSCALE_DEPTH_SIGMA;
-    ud[9] = upscaleDirectRevZ ? safeUpscaleNear : 0;
-    ud[10] = upscaleDirectRevZ
-      ? 1.0 / Math.log2(safeUpscaleFar - safeUpscaleNear + 1.0)
-      : 0;
-    ud[11] = upscaleDirectRevZ ? 1.0 + safeUpscaleNear / safeUpscaleFar : 0;
-    device.queue.writeBuffer(cache.upscaleUniformBuffer, 0, ud);
+    packCloudUpscaleUniforms(
+      device,
+      cache,
+      data,
+      canvasW,
+      canvasH,
+      depthTextureView,
+    );
 
     const upscaleBindGroup = getOrCreateCloudUpscaleBindGroup(
       device,
@@ -395,6 +396,9 @@ export function encodeCloudVisibleCompositePass(
     );
     pass.setPipeline(spatialDraw?.mainPipeline ?? cache.pipeline!);
     pass.setBindGroup(0, bindGroup);
+    if (!spatialDraw) {
+      bindCloudClipmapGroup1(pass, cache);
+    }
     pass.draw(3);
     pass.end();
   }
@@ -511,6 +515,9 @@ export function encodeCloudMaskCapturePass(
           0,
           spatialFamily ? spatialEarlyDraw!.bindGroup : earlyMaskGroup,
         );
+        if (!spatialFamily) {
+          bindCloudClipmapGroup1(maskPass, cache);
+        }
         maskPass.draw(3);
         maskPass.end();
         reusedPrimary = reuseReady;

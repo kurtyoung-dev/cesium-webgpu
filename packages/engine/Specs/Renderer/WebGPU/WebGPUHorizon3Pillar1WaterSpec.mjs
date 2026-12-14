@@ -161,13 +161,15 @@ function packSweUniformBytes({
   manningN2 = 0.0,
   reflectiveWalls = 1,
 } = {}) {
-  const buf = new ArrayBuffer(80);
+  // CoastalSweParams is 96 bytes; the inflow pair (bytes 80-87) and its
+  // padding stay zero: no hydro inflow, as the renderer packs it without one.
+  const buf = new ArrayBuffer(96);
   const u = new Uint32Array(buf, 0, 4);
   u[0] = gridSize;
   u[1] = 0;
   u[2] = reflectiveWalls;
   u[3] = 0;
-  const f = new Float32Array(buf, 16, 16);
+  const f = new Float32Array(buf, 16, 20);
   f[0] = dt;
   f[1] = cellSizeM;
   f[2] = gravity;

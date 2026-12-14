@@ -889,556 +889,8 @@ fn cloudMorphologyCoordinateAtWorld(
   return (worldPos + windOffset) * CLOUD_DENSITY_WORLD_TO_NOISE;
 }
 
-// Per-genus vertical density gradient, so genera read as different shapes rather
-// than only as different coverage: SLAB is a flat sheet (stratus, altostratus,
-// cirrostratus), BILLOWY a rounded cumulus, TOWERING_ANVIL a tall convective
-// column that flares near the top (congestus, cumulonimbus). Called identically
-// from the full density and from the cloudBaseDensity oracle, which is what
-// preserves the `base >= full` invariant.
-fn heightGradientFor(h: f32, shape: f32, anvil: f32) -> f32 {
-  if (shape < 0.5) {
-    // SLAB — fills most of the layer; thin soft edges top and bottom.
-    return smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.92, h);
-  } else if (shape < 1.5) {
-    // BILLOWY — the default, and the plain gradient the other two vary from.
-    return smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.7, h);
-  }
-  // TOWERING_ANVIL — rounded base, broad high shoulder; anvil widens the top
-  // (higher anvil → density stays high through more of the column before flaring).
-  let base = smoothstep(0.0, 0.12, h);
-  let anvilTop = smoothstep(1.0, mix(0.85, 0.6, clamp(anvil, 0.0, 1.0)), h);
-  return base * anvilTop;
-}
-
-// Per-genus fibrous (ice-crystal) morphology.
-//
-// Relationship to the neighbouring morphology functions: mammatusFactor,
-// speciesFactor and featureFactor are opt-in user selections of a supplementary
-// feature, species or variety on top of whatever genus is active. This one is
-// the genus's own baseline character, taken from the CloudTypeProfile table
-// rather than from a user dial, and it composes multiplicatively into the same
-// [0,1] factor chain those three form — a fourth link, not a second chain. A
-// user who also selects `cloudSpecies: "fibratus"` gets a finer filament
-// structure layered on the genus grain, which is what the WMO genus-to-species
-// hierarchy means.
-//
-// Physical model. Cirriform cloud is ice precipitating out of small generating
-// cells near the tropopause. The crystals fall at ~0.3-1 m/s through a layer
-// whose horizontal wind changes strongly with height — jet-stream shear of order
-// 5-20 m/s per km — so each crystal is advected downstream as it descends and
-// the cloud is drawn into a long streak trailing beneath and downwind of its
-// generating head. Two consequences are modelled here: the streak's anisotropy,
-// a length-to-width ratio of order 5:1 to 20:1 along the wind, and its tilt, the
-// lower end lagging the head.
-//
-// `sp` is the wind-advected noise-space sample position and `h` the shell height
-// fraction (0 base .. 1 top), matching every other factor in the chain.
-//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
-fn genusFibreFactor(sp: vec3<f32>, h: f32) -> f32 {
-  return 1.0;
-}
-//>>else
-fn genusFibreFactor(sp: vec3<f32>, h: f32) -> f32 {
-  let strength = clamp(cloud.genusFibreStrength, 0.0, 1.0);
-  if (strength <= 0.0) {
-    return 1.0;
-  }
-  // Horizontal wind frame in noise space (same convention as speciesFactor: the
-  // wind vector maps to world as vec3(windDirection.x, 0, windDirection.y), so the
-  // horizontal plane is sp.xz). Fall back to +X at zero wind so the frame — and
-  // therefore the streak direction — stays defined rather than degenerate.
-  let windH = vec2<f32>(cloud.windDirection.x, cloud.windDirection.y);
-  let wlen = length(windH);
-  let windDir = select(vec2<f32>(1.0, 0.0), windH / max(wlen, 1e-5), wlen > 1e-5);
-  let crossDir = vec2<f32>(-windDir.y, windDir.x);
-  let horiz = vec2<f32>(sp.x, sp.z);
-  // Fallstreak tilt: the generating head is at the deck top, and the falling ice
-  // lags downwind of it, so the along-wind displacement grows toward the base
-  // (h -> 0) and vanishes at the head (h = 1).
-  let along = dot(horiz, windDir) - (1.0 - h) * cloud.genusFibreShear;
-  let acr = dot(horiz, crossDir);
-  // Anisotropic sampling domain. Dividing only the along-wind axis by the aspect
-  // ratio makes an isotropic cell field read as filaments `aspect` times longer
-  // along the wind than across it — this single division is the streak
-  // signature. At aspect 1 the domain is isotropic again and the genus falls
-  // back to generic rounded cells, which does not read as cirriform.
-  let aspect = max(cloud.genusFibreAnisotropy, 1.0);
-  // The vertical axis is compressed so cells stay columnar through a thin high
-  // deck: a filament is a curtain hanging through the layer, not a floating blob.
-  let fibP = vec3<f32>(along / aspect, sp.y * 0.35, acr) * 3.0;
-  let streak = worleyF1(fibP); // ~0 in a filament core, ~1 between filaments
-  // Keep density in the cores and carve the gaps between them.
-  let carve = smoothstep(0.12, 0.72, streak) * strength;
-  return clamp(1.0 - carve, 0.0, 1.0);
-}
-//>>endif
-
-// Model-approved fibre-composition constants. These are global authored
-// constants rather than new uniforms because the operating point is one
-// composition law shared by every genus. The per-genus strength/aspect row is
-// still the gate: CUMULUS strength 0 takes the exact identity return below.
-const GENUS_BASE_FIELD_MEAN: f32 = 0.484375;
-const GENUS_BASE_VARIANCE_BUDGET: f32 = 0.55;
-const GENUS_BASE_VARIANCE_DOWN_WEIGHT: f32 = 0.25;
-const GENUS_EROSION_COMPENSATION: f32 = 0.6;
-
-// Spend a small, genus-conditioned variance budget after the coverage gate but
-// before the height profile and fibre carve. Pulling troughs toward the gated
-// field mean receives the full budget; pulling peaks down receives only 0.25 of
-// it, preserving the low-coverage upper tail the North Atlantic fixture needs.
-// The directionality term prevents a near-round fibrous genus from paying for
-// variance reduction that cannot reveal directional structure.
-fn applyGenusBaseVarianceBudget(
-  gatedDensity: f32,
-  coverageThreshold: f32,
-) -> f32 {
-  let strength = clamp(cloud.genusFibreStrength, 0.0, 1.0);
-  if (strength <= 0.0) {
-    return gatedDensity;
-  }
-  let aspect = max(cloud.genusFibreAnisotropy, 1.0);
-  let directionality = 1.0 - 1.0 / aspect;
-  let budgetWeight = clamp(
-    GENUS_BASE_VARIANCE_BUDGET * strength * directionality,
-    0.0,
-    1.0,
-  );
-  if (budgetWeight <= 0.0) {
-    return gatedDensity;
-  }
-  // Feeding the derived base-field mean through this coverage's own gate keeps
-  // the pivot coverage-aware without adding a response LUT or a uniform slot.
-  let pivot = cloudCoverageGate(
-    GENUS_BASE_FIELD_MEAN,
-    coverageThreshold,
-  );
-  let weight = select(
-    budgetWeight,
-    budgetWeight * GENUS_BASE_VARIANCE_DOWN_WEIGHT,
-    pivot < gatedDensity,
-  );
-  return gatedDensity + (pivot - gatedDensity) * weight;
-}
-
-// The carve-before-erosion order sharpens filament gaps but removes mass. A
-// genus-conditioned reduction of erosion depth restores that mass without
-// moving CUMULUS or changing the existing height-dependent erosion profile.
-fn genusErosionDepthScale() -> f32 {
-  let strength = clamp(cloud.genusFibreStrength, 0.0, 1.0);
-  if (strength <= 0.0) {
-    return 1.0;
-  }
-  return 1.0 - GENUS_EROSION_COMPENSATION * strength;
-}
-
-// Height weighting of the subtractive detail erosion.
-//
-// Cumuliform erosion is base-weighted (`1 - h`): a convective water cloud has a
-// soft ragged bottom and a crisp cauliflower top, so the detail octave eats the
-// base and leaves the crown. Ice cloud has no such buoyant asymmetry — the deck
-// is shredded uniformly through its depth — so a fibrous genus blends that
-// weight toward a constant. At genusFibreStrength 0 the early return yields
-// `1.0 - h` itself, not an arithmetically-equal mix.
-fn genusErosionHeightWeight(h: f32) -> f32 {
-  let fibre = clamp(cloud.genusFibreStrength, 0.0, 1.0);
-  if (fibre <= 0.0) {
-    return 1.0 - h;
-  }
-  return mix(1.0 - h, 1.0, fibre);
-}
-
-// Per-genus Henyey-Greenstein forward-lobe eccentricity.
-//
-// Liquid droplets scatter MORE forward-peaked than ice crystals, not less.
-// Spherical droplets in the geometrical-optics regime run g = 0.845-0.874 over
-// effective radii 4-30 um at 550 nm, approaching g0 = 0.8843 at n = 1.333
-// (Kokhanovsky, "Optical properties of terrestrial clouds", Earth-Science
-// Reviews 64 (2004) 189-241, section 3.1.4 p. 205, Eq. 3.32 and the size law
-// Eq. 3.35 g = g0 - C*x_ef^(-2/3), C ~ 0.5). Non-spherical ice crystals are
-// markedly less forward-peaked: in-situ cirrus medians run 0.73-0.79 with a
-// campaign median of 0.738 (Atmos. Chem. Phys. 26, 2465, 2026) and MODIS
-// Collection 6 uses a fixed 0.75.
-//
-// CloudTypeProfile carried this backwards — ice at 0.88-0.9
-// against water at 0.76-0.78 — and the inversion was invisible because this
-// function had no reader. The table now carries the sourced ordering; see
-// Scene/CloudTypeProfile.js for the per-genus derivation.
-//
-// The delta is added to the tunable
-// `phaseG1` rather than replacing it, so the sun-colour and dual-lobe
-// calibration carried by that uniform survives, and the sum is clamped short of
-// 1 because the HG denominator `(1 + g^2 - 2g)^1.5` collapses there and the
-// forward peak would diverge. genusPhaseDelta is exactly 0 for CUMULUS, which
-// the early return handles without arithmetic.
-const GENUS_PHASE_G_LIMIT: f32 = 0.95;
-fn genusForwardG() -> f32 {
-  if (cloud.genusPhaseDelta == 0.0) {
-    return cloud.phaseG1;
-  }
-  return clamp(
-    cloud.phaseG1 + cloud.genusPhaseDelta,
-    -GENUS_PHASE_G_LIMIT,
-    GENUS_PHASE_G_LIMIT,
-  );
-}
-
-// Pendulous "mamma" pouches on the cloud underside. Returns a density multiplier
-// in [0,1] that carves the underside between rounded lobe cells while keeping
-// density at the cell centres, so the otherwise-flat cloud base reads as a field
-// of downward-bulging pouches: the mammatus signature is an inverted height
-// gradient near the base plus a lobed displacement. Guarded on mammatusStrength,
-// which returns 1.0 at 0 and makes the feature opt-in. Called identically from
-// the full density and from the cloudBaseDensity oracle — both multiply by the
-// same in-[0,1] factor, so `base >= full` survives, since base·f >= full·f for
-// f >= 0. `sp` is the wind-advected noise-space sample position, so the pouches
-// drift with the deck; `h` is the shell height fraction (0 base .. 1 top).
-//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
-fn mammatusFactor(sp: vec3<f32>, h: f32) -> f32 {
-  return 1.0;
-}
-//>>else
-fn mammatusFactor(sp: vec3<f32>, h: f32) -> f32 {
-  if (cloud.mammatusStrength <= 0.0) {
-    return 1.0;
-  }
-  let depth = max(cloud.mammatusDepth, 1e-3);
-  // Band weight: 1 at the base (h=0), fades to 0 by h=depth → the cloud body and
-  // top above the underside band are untouched.
-  let band = 1.0 - smoothstep(0.0, depth, h);
-  if (band <= 0.0) {
-    return 1.0;
-  }
-  // Rounded lobe field from the horizontal sample position. worleyF1 is the cell
-  // distance (≈0 at a feature point = pouch centre, ≈1 between cells). The vertical
-  // axis is compressed so cells stay roughly columnar across the thin band and the
-  // pouches hang straight down rather than tilt. `mammatusScale` sets pouch size.
-  let lobeP = vec3<f32>(sp.x, sp.y * 0.25, sp.z) * (8.0 * max(cloud.mammatusScale, 1e-3));
-  let cellDist = worleyF1(lobeP);
-  // Carve between pouches, at high cellDist, and keep density at pouch centres,
-  // at low cellDist; smoothstep rounds the pouch lobe. Scaled by band and
-  // strength.
-  let carve = smoothstep(0.15, 1.0, cellDist) * band * cloud.mammatusStrength;
-  return clamp(1.0 - carve, 0.0, 1.0);
-}
-//>>endif
-
-// Species and varieties as bounded density shaping. Returns a per-position
-// density multiplier in [0,1]:
-//   mode 1 LENTICULARIS — smooth, wind-aligned, vertically-stacked lens plates,
-//     the orographic "flying saucer" stack. Smooth by construction, with no
-//     Worley or curl term: the smoothness is what distinguishes it from the
-//     lobed mammatus carve. Density is kept in elongated lens cores along the
-//     wind and tapered between stacked plates.
-//   mode 2 FIBRATUS / UNCINUS — wispy cirrus filaments stretched along the wind
-//     for fibratus. speciesParam adds a height-sheared hook that curls the upper
-//     filaments downwind, the uncinus fallstreak comma. Worley cells compressed
-//     hard along-wind become long streaks; density is carved between filaments.
-// Guarded on speciesMode < 0.5 or speciesStrength <= 0, which returns 1.0 and
-// makes the feature opt-in. Called identically from the full density and from
-// cloudBaseDensity with the same in-[0,1] factor, so `base >= full` survives.
-// `sp` is the wind-advected noise-space sample position; `h` is the shell height
-// fraction.
-//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
-fn speciesFactor(sp: vec3<f32>, h: f32) -> f32 {
-  return 1.0;
-}
-//>>else
-fn speciesFactor(sp: vec3<f32>, h: f32) -> f32 {
-  if (cloud.speciesMode < 0.5 || cloud.speciesStrength <= 0.0) {
-    return 1.0;
-  }
-  let strength = clamp(cloud.speciesStrength, 0.0, 1.0);
-  let scale = max(cloud.speciesScale, 1e-3);
-  // Horizontal wind frame in noise space. The wind vector maps to world as
-  // vec3(windDirection.x, 0, windDirection.y), so the horizontal plane is sp.xz and
-  // wind lies within it. Fall back to +X when the wind is ~0 so the frame is stable.
-  let windH = vec2<f32>(cloud.windDirection.x, cloud.windDirection.y);
-  let wlen = length(windH);
-  let windDir = select(vec2<f32>(1.0, 0.0), windH / max(wlen, 1e-5), wlen > 1e-5);
-  let crossDir = vec2<f32>(-windDir.y, windDir.x);
-  let horiz = vec2<f32>(sp.x, sp.z);
-  let along = dot(horiz, windDir);
-  let acr = dot(horiz, crossDir);
-
-  if (cloud.speciesMode < 1.5) {
-    // LENTICULARIS — smooth stacked lens plates, elongated along the wind.
-    // Vertical stacking: smooth cosine plates through the shell height (the layered
-    // "stack of plates" look). Frequency rises gently with scale.
-    let stack = 0.5 + 0.5 * cos(h * PI * (1.0 + 3.0 * scale));
-    // Lens body: repeat lens cells along the wind; each cell is dense at its core
-    // and tapers smoothly toward the ends (the elongated lens silhouette). The
-    // along-wind coordinate is compressed (0.15) so lenses are long, not round.
-    let cell = fract(along * 0.15 * scale + 0.5) - 0.5; // -0.5..0.5 within a lens
-    let lensBody = 1.0 - smoothstep(0.2, 0.5, abs(cell));
-    let lens = mix(1.0, stack * lensBody, strength);
-    return clamp(lens, 0.0, 1.0);
-  }
-
-  // FIBRATUS / UNCINUS — wind-aligned wispy filaments. Compress the along-wind axis
-  // hard so Worley cells become long streaks parallel to the wind. speciesParam
-  // shears the along coordinate by height so upper filaments curl downwind (uncinus
-  // hook); at param 0 the filaments stay straight (fibratus).
-  let hook = (h - 0.5) * cloud.speciesParam;
-  let fibP = vec3<f32>((along + hook) * 0.1, sp.y * 0.4, acr) * (4.0 * scale);
-  let streak = worleyF1(fibP); // ~0 along a filament core, ~1 between filaments
-  let wisp = smoothstep(0.15, 0.75, streak);
-  let fib = mix(1.0, 1.0 - wisp, strength);
-  return clamp(fib, 0.0, 1.0);
-}
-//>>endif
-
-// Supplementary features, the sibling of the mammatus and species factors above.
-// Returns a per-position density multiplier in [0,1]:
-//   mode 1 ASPERITAS — chaotic wavy underside. A domain-warped
-//     multi-directional sine field carves the base band into an undulating,
-//     non-repeating wavy surface, the storm-tossed sea seen from below.
-//   mode 2 FLUCTUS (Kelvin-Helmholtz) — breaking-wave billows. Density
-//     concentrates at periodic wind-aligned crests, and a height shear from
-//     featureParam leans the crest downwind so the band reads as a row of
-//     curling waves.
-//   mode 3 ARCUS — shelf or roll at the leading edge. Keeps a dense wind-leading
-//     roll and carves a trough just behind it so a shelf stands proud of the
-//     lower and mid body; featureParam widens the shelf.
-//   mode 4 VIRGA / PRAECIPITATIO — fallstreak tail below the body. Carves the
-//     lower band into vertical across-wind streaks so density hangs down in
-//     fibrous trails; featureParam toward 1 gives praecipitatio, denser streaks
-//     reaching further toward the base.
-// Guarded on featureMode < 0.5 or featureStrength <= 0, which returns 1.0 and
-// makes the feature opt-in. Called identically from the full density and from
-// cloudBaseDensity with the same in-[0,1] factor, so `base >= full` survives.
-// `sp` is the wind-advected noise-space sample position; `h` is the shell height
-// fraction, 0 to 1.
-//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
-fn featureFactor(sp: vec3<f32>, h: f32) -> f32 {
-  return 1.0;
-}
-//>>else
-fn featureFactor(sp: vec3<f32>, h: f32) -> f32 {
-  if (cloud.featureMode < 0.5 || cloud.featureStrength <= 0.0) {
-    return 1.0;
-  }
-  let strength = clamp(cloud.featureStrength, 0.0, 1.0);
-  let scale = max(cloud.featureScale, 1e-3);
-  // Horizontal wind frame in noise space (same convention as speciesFactor).
-  let windH = vec2<f32>(cloud.windDirection.x, cloud.windDirection.y);
-  let wlen = length(windH);
-  let windDir = select(vec2<f32>(1.0, 0.0), windH / max(wlen, 1e-5), wlen > 1e-5);
-  let crossDir = vec2<f32>(-windDir.y, windDir.x);
-  let horiz = vec2<f32>(sp.x, sp.z);
-  let along = dot(horiz, windDir);
-  let acr = dot(horiz, crossDir);
-
-  if (cloud.featureMode < 1.5) {
-    // ASPERITAS — chaotic wavy underside. Band peaks at the base and fades up.
-    let band = 1.0 - smoothstep(0.0, 0.55, h);
-    if (band <= 0.0) {
-      return 1.0;
-    }
-    // Domain-warped multi-directional sine field → an undulating, non-repeating
-    // wavy surface. The warp meanders the phase so waves are irregular, not a grid.
-    let f = 6.0 * scale;
-    let warp = valueNoise(vec3<f32>(along, acr, sp.y) * (2.0 * scale)) - 0.5;
-    let wave = 0.5 + 0.5 * sin(along * f + warp * 4.0)
-                    * cos(acr * f * 0.75 - warp * 3.0);
-    // Carve the troughs (low `wave`) so the underside billows into rolling waves.
-    let carve = (1.0 - smoothstep(0.35, 0.85, wave)) * band * strength;
-    return clamp(1.0 - carve, 0.0, 1.0);
-  }
-
-  if (cloud.featureMode < 2.5) {
-    // FLUCTUS (Kelvin-Helmholtz) — breaking-wave billows along a shear
-    // interface. The wave forms at a shear layer in the cloud body, so the
-    // billows are anchored in the mid and lower body where the deck carries
-    // density; an anvil top carries little, and a top-only band would read as no
-    // change. The periodic wind-aligned crest is the fluctus signature, against
-    // the chaotic asperitas and streaked virga carves.
-    let band = 1.0 - smoothstep(0.5, 0.9, h);
-    if (band <= 0.0) {
-      return 1.0;
-    }
-    // Periodic wind-aligned crests; a height shear leans the crest downwind so it
-    // reads as a curling / breaking wave. featureParam sets the shear amount.
-    let shear = h * (2.0 + 3.0 * cloud.featureParam);
-    let crest = 0.5 + 0.5 * sin(along * (3.0 * scale) + shear);
-    // Keep density at the crests, carve the troughs between billows.
-    let carve = (1.0 - smoothstep(0.25, 0.9, crest)) * band * strength;
-    return clamp(1.0 - carve, 0.0, 1.0);
-  }
-
-  if (cloud.featureMode < 3.5) {
-    // ARCUS — a dense roll or shelf at the wind-leading edge. A slowly-repeating
-    // along-wind cell places a roll, the dense front lip, with a carved trough
-    // just behind it so the shelf stands proud. featureParam widens the shelf.
-    let cell = fract(along * 0.06 * scale);
-    let width = 0.25 + 0.35 * clamp(cloud.featureParam, 0.0, 1.0);
-    let gap = smoothstep(width, width + 0.18, cell)
-            * (1.0 - smoothstep(0.72, 0.9, cell));
-    // Confine the shelf carve to the lower/mid body so the top is untouched.
-    let band = 1.0 - smoothstep(0.6, 0.95, h);
-    let carve = gap * band * strength;
-    return clamp(1.0 - carve, 0.0, 1.0);
-  }
-
-  // VIRGA / PRAECIPITATIO — fallstreak tail below the body. Carve the lower band
-  // into vertical across-wind streaks so density hangs down in fibrous trails.
-  // featureParam, the praecipitatio dial, makes the streaks finer and more
-  // numerous and reaches them further toward the base, so it reads as heavier
-  // precipitation than plain virga.
-  let param = clamp(cloud.featureParam, 0.0, 1.0);
-  // param deepens the affected band (streaks reach further down toward the base).
-  let bandDepth = 0.5 + 0.3 * param;
-  let band = 1.0 - smoothstep(0.0, bandDepth, h);
-  if (band <= 0.0) {
-    return 1.0;
-  }
-  // Across-wind streak field: Worley cells compressed along-wind + vertically so the
-  // kept cores form vertical curtains (the fallstreak look). param raises the
-  // horizontal frequency → finer, more numerous fallstreaks (praecipitatio).
-  let vScale = scale * (1.0 + 0.8 * param);
-  let streakP = vec3<f32>(acr * 4.0 * vScale, sp.y * 0.15, along * 0.5 * vScale);
-  let streak = worleyF1(streakP); // ~0 in a streak core, ~1 between
-  let gaps = smoothstep(0.2, 0.7, streak);
-  let carve = gaps * band * strength;
-  return clamp(1.0 - carve, 0.0, 1.0);
-}
-//>>endif
-
-// Smooth pastel spectral palette — an Iñigo Quilez cosine gradient. Maps a
-// scalar phase t (any real; only fract(t) matters) to a mother-of-pearl
-// iridescent color. The high DC term (a ≈ 0.83) and low amplitude (b ≈ 0.16)
-// keep the colors pastel — unsaturated and high-value, the nacreous look —
-// rather than a saturated rainbow. The phase offsets d are spaced 0, ⅓, ⅔ so R,
-// G and B peak at different t, giving the smooth spectral cycle.
-fn iridescentHue(t: f32) -> vec3<f32> {
-  let a = vec3<f32>(0.83, 0.83, 0.86);
-  let b = vec3<f32>(0.16, 0.15, 0.14);
-  let c = vec3<f32>(1.0, 1.0, 1.0);
-  let d = vec3<f32>(0.0, 0.33, 0.67);
-  return a + b * cos(2.0 * PI * (c * t + d));
-}
-
-// Iridescent color tint for the two "shining" special-cloud forms. Returns a
-// multiplier on the per-sample cloud color:
-//   mode 1 NOCTILUCENT — mesospheric. A cool electric silvery-blue modulated by
-//     the fine herringbone billow banding these clouds are known for. They glow
-//     by high-altitude sunlight after local sunset, so the tint is keyed to the
-//     billow structure — position — rather than to the sun-facing term.
-//   mode 2 NACREOUS — stratospheric mother-of-pearl. Pastel spectral bands keyed
-//     to the sun/view scattering angle in cosTheta, like a diffraction corona,
-//     plus a slow spatial phase, so adjacent cloud regions show different pastel
-//     hues and the colors shift as the sun/view geometry changes.
-//     specialShadeParam sets the spectral cycling frequency.
-// Guarded on specialShadeMode < 0.5 or specialShadeStrength <= 0, which returns
-// vec3(1.0) and makes the feature opt-in. `sp` is the noise-space sample
-// position, `h` the shell height fraction (0 base .. 1 top), and `cosTheta` is
-// dot(view, sun).
-//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
-fn specialShadeTint(sp: vec3<f32>, h: f32, cosTheta: f32) -> vec3<f32> {
-  return vec3<f32>(1.0);
-}
-//>>else
-fn specialShadeTint(sp: vec3<f32>, h: f32, cosTheta: f32) -> vec3<f32> {
-  if (cloud.specialShadeMode < 0.5 || cloud.specialShadeStrength <= 0.0) {
-    return vec3<f32>(1.0);
-  }
-  let strength = clamp(cloud.specialShadeStrength, 0.0, 1.0);
-  let scale = max(cloud.specialShadeScale, 1e-3);
-  if (cloud.specialShadeMode < 1.5) {
-    // NOCTILUCENT — electric silvery-blue with fine herringbone billow bands.
-    // The tint pulls red and green down and holds blue at ~1.0 rather than
-    // boosting any channel: boosting pushes the sample into the Reinhard
-    // tone-map knee, where the warm sun washes the hue back toward white, so
-    // attenuating the warm channels is what lets blue survive tone-mapping as
-    // the dominant channel. The billow bands ripple brightness downward only
-    // (<= 1) so they never re-enter the knee. `nlc` is cool electric blue with
-    // strongly-suppressed red and green.
-    let band = 0.85 + 0.15 * sin((sp.x + sp.z) * 60.0 * scale + sp.y * 20.0);
-    let nlc = vec3<f32>(0.42, 0.60, 1.0);
-    return mix(vec3<f32>(1.0), nlc * band, strength);
-  }
-  // NACREOUS — mother-of-pearl iridescence keyed to the scattering angle + a slow
-  // spatial phase (so the pastel bands vary across the shell and shift with the
-  // sun/view geometry, like a diffraction corona on a lens-wave cloud).
-  let freq = 1.0 + 3.0 * clamp(cloud.specialShadeParam, 0.0, 1.0);
-  let spatial = (sp.x - sp.z) * 8.0 * scale + h * 2.0;
-  let phase = (cosTheta * 0.5 + 0.5) * freq + spatial * 0.15;
-  return mix(vec3<f32>(1.0), iridescentHue(phase), strength);
-}
-//>>endif
-
-// Per-position G/B/A channel decode.
-// Decodes the weather sample's three secondary channels into model-space
-// modifiers, and is neutral-safe: a neutral cell (G=0.5, B=0, A=0.5) yields the
-// identity — densityScale 1, baseShift 0, shape cloud.profileShape — at any
-// `weatherChannelStrength`, so an R-only map behaves as if the channels were not
-// read. Returns:
-//   .x = densityScale      — A density-bias multiplier (1.0 neutral)
-//   .y = baseShiftFrac     — B cloud-base height shift in shell fractions (0 neutral)
-//   .z = perGenusShape     — G-biased height-gradient shape index (cloud.profileShape neutral)
-struct WeatherChannels {
-  densityScale: f32,
-  baseShiftFrac: f32,
-  perGenusShape: f32,
-//>>ifdef CLOUD_WEATHER_MATERIAL
-  material: CloudWeatherMaterial,
-//>>else
-//>>endif
-};
-fn makeWeatherChannels(density: f32, shift: f32, shape: f32) -> WeatherChannels {
-  return WeatherChannels(density, shift, shape,
-//>>ifdef CLOUD_WEATHER_MATERIAL
-    cloudDefaultWeatherMaterial(),
-//>>else
-//>>endif
-  );
-}
-fn cloudChannelsGradient(height: f32, channels: WeatherChannels) -> f32 {
-  if (height < 0.0 || height > 1.0) { return 0.0; }
-//>>ifdef CLOUD_WEATHER_MATERIAL
-  return cloudWeatherVerticalGradient(height, channels.material);
-//>>else
-  return heightGradientFor(height, channels.perGenusShape, cloud.anvilBias);
-//>>endif
-}
-
-fn cloudWeatherErosionWeightFor(channels: WeatherChannels, height: f32) -> f32 {
-//>>ifdef CLOUD_WEATHER_MATERIAL
-  return cloudWeatherErosionWeight(height, channels.material);
-//>>else
-  return genusErosionDepthScale() * genusErosionHeightWeight(height);
-//>>endif
-}
-//>>ifdef CLOUD_REALIZED_PREVIEW
-//>>else
-fn decodeWeatherChannels(gba: vec3<f32>, deckThickness: f32) -> WeatherChannels {
-  let s = cloud.weatherChannelStrength;
-  // A — density bias (0.5 neutral). Remap to a multiplier around 1.0: A=0.5→1.0,
-  // A=1→1+s, A=0→1-s. Clamp at 0 so a fully-thin cell can't drive density negative.
-  let densityScale = max(0.0, 1.0 + (gba.z - 0.5) * 2.0 * s);
-  // B — cloud base, normalized over CLOUD_BASE_NORM_METERS (12 km), 0 neutral.
-  // The raw value is base-metres / 12000; convert it to a fraction of the cloud
-  // shell thickness so the height gradient lifts off that base. `deckThickness`
-  // is the active deck's own span, so a per-deck base shift stays in that deck's
-  // shell fraction; the single-shell call passes cloudLayerTop - cloudLayerBottom.
-//>>ifdef CLOUD_WEATHER_VERTICAL
-  let layerThickness = max(cloud.cloudLayerTop - cloud.cloudLayerBottom, 1.0);
-//>>else
-  let layerThickness = max(deckThickness, 1.0);
-//>>endif
-  let baseShiftFrac = clamp(
-    gba.y * CLOUD_BASE_NORM_METERS / layerThickness * s, 0.0, 0.9);
-  // G — genus/type index packed as genus/10 (0..1 → 0..10). 0.5 (the packer's
-  // neutral mid, genus ≈ 5) → no change: blend cloud.profileShape toward
-  // SLAB(0) below mid and TOWERING_ANVIL(2) above mid by the signed deviation, so
-  // a low-G cell flattens (stratus-like) and a high-G cell towers (cumulonimbus-
-  // like). |G-0.5| small → ≈ the global shape. This is a best-effort shape bias,
-  // not a full per-pixel genus profile.
-  let gDev = (gba.x - 0.5) * 2.0 * s; // -s..+s, 0 at neutral
-  let genusTarget = select(0.0, 2.0, gDev > 0.0); // SLAB below mid, TOWER above
-  let perGenusShape = mix(cloud.profileShape, genusTarget, clamp(abs(gDev), 0.0, 1.0));
-  return makeWeatherChannels(densityScale, baseShiftFrac, perGenusShape);
-}
-//>>endif
+// Height gradients, ENU morphology (fibrous/mammatus/species/features/iridescence),
+// and WeatherChannels helpers live in CloudFieldAndStamps.wgsl.
 
 // Same-build control. These two functions carry the density evaluation for the
 // live-noise and bit-13-off baked routes in full, and are not routed through the
@@ -1493,7 +945,23 @@ fn legacyCloudDensity(
     density = fbmNoise(samplePos);
   }
 //>>endif
+  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
+  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
+  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
+  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
+  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
+  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
+  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
+    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
+    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
+    density = mix(
+      density,
+      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
+      orbitalMacroBlend,
+    );
+  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1652,7 +1120,23 @@ fn legacyCloudBaseDensity(
     density = fbmNoise(samplePos);
   }
 //>>endif
+  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
+  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
+  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
+  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
+  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
+  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
+  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
+    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
+    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
+    density = mix(
+      density,
+      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
+      orbitalMacroBlend,
+    );
+  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1715,12 +1199,7 @@ struct CloudMacroSample {
 };
 
 fn cloudWindOffset() -> vec3<f32> {
-//>>ifdef CLOUD_GEOGRAPHIC_WIND
-  if (cloud.materialFlowEnabled > 0.5) { return vec3<f32>(0.0); }
-//>>else
-//>>endif
-  return vec3<f32>(cloud.windDirection.x, 0.0, cloud.windDirection.y)
-       * cloud.windSpeed * cloud.time;
+  return cloudWindOffsetEnu(cloud.cameraPosition);
 }
 
 //>>ifdef CLOUD_REALIZED_PREVIEW
@@ -1814,7 +1293,23 @@ fn cloudMacroSampleAt(
     density = fbmNoise(coordinates.canonical);
   }
 //>>endif
+  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
+  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
+  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
+  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
+  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
+  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
+  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
+    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
+    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
+    density = mix(
+      density,
+      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
+      orbitalMacroBlend,
+    );
+  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1913,10 +1408,12 @@ fn cloudDensityFromMacro(
   );
   let worleyDetail = 1.0 - detail.r;
 //>>ifdef CLOUD_WEATHER_MATERIAL
-  let erosionLo = worleyDetail * cloud.erosionStrength * cloudWeatherErosionWeight(heightFraction, sample.material);
+  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
+  let erosionLo = worleyDetail * cloud.erosionStrength * orbitalErosionFade * cloudWeatherErosionWeight(heightFraction, sample.material);
 //>>else
+  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
   let erosionLo =
-    worleyDetail * cloud.erosionStrength *
+    worleyDetail * cloud.erosionStrength * orbitalErosionFade *
     genusErosionDepthScale() *
     genusErosionHeightWeight(heightFraction);
 //>>endif
@@ -1927,6 +1424,75 @@ fn cloudDensityFromMacro(
 //>>endif
   return density * sample.densityFactor;
 }
+
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+fn cloudDensityFromMacroClipmap(
+  sample: CloudMacroSample,
+  erosionH: f32,
+  clipDensity: f32,
+  clipWeight: f32,
+  orbitalBlend: f32,
+  activeFrontDeck: bool,
+) -> f32 {
+//>>ifdef CLOUD_SPATIAL_OCCUPANCY
+  if (sample.densityFactor == 0.0) { return 0.0; }
+//>>endif
+  var density = sample.preErosion;
+  var detailPos = sample.coordinates.detail;
+  if (cloud.curlAmplitude > 0.0) {
+    let warp = curlNoise3(
+      sample.morphologyCoordinate * cloud.curlFrequency
+    ) * (cloud.curlAmplitude * 2.0);
+    detailPos = detailPos + warp;
+  }
+  let detail = textureSampleLevel(
+    cloudDetailTex,
+    cloudNoiseSampler,
+    detailPos,
+    sample.detailMipLevel,
+  );
+  // Zero-extra-fetch cauliflower Worley carving with MIP-gated high octaves so
+  // distant 10-60 km towers stay silky billowing lobes with zero Nyquist dots.
+  let hfFade = 1.0 - smoothstep(1.0, 2.6, sample.detailMipLevel);
+  let billowFbm =
+    detail.r * (1.0 - 0.32 * hfFade) +
+    detail.g * (0.24 * hfFade) +
+    detail.b * (0.08 * hfFade);
+  let lowAltWeight = clipWeight * (1.0 - smoothstep(0.05, 0.35, orbitalBlend));
+  let worleyDetail = mix(1.0 - detail.r, 1.0 - billowFbm, lowAltWeight);
+  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
+  // Preserve solid convective cores while carving crisp exterior cauliflower lobes
+  // deeply into the outer 55% of the Dimensional Profile shell.
+  let skinCarve = mix(1.0, 0.44, smoothstep(0.22, 0.78, clipDensity));
+  let frontFloor = select(0.26, 0.36, activeFrontDeck);
+  let effErosion = mix(
+    cloud.erosionStrength,
+    max(cloud.erosionStrength, frontFloor) * skinCarve,
+    lowAltWeight,
+  );
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let heightWeight = mix(
+    cloudWeatherErosionWeight(erosionH, sample.material),
+    mix(0.68, 1.05, clamp(erosionH, 0.0, 1.0)),
+    lowAltWeight * select(0.40, 0.75, activeFrontDeck),
+  );
+  let erosionLo = worleyDetail * effErosion * orbitalErosionFade * heightWeight;
+//>>else
+  let heightWeight = mix(
+    genusErosionDepthScale() * genusErosionHeightWeight(erosionH),
+    mix(0.68, 1.05, clamp(erosionH, 0.0, 1.0)),
+    lowAltWeight * select(0.40, 0.75, activeFrontDeck),
+  );
+  let erosionLo = worleyDetail * effErosion * orbitalErosionFade * heightWeight;
+//>>endif
+//>>ifdef CLOUD_DENSITY_MOMENTS
+  density = cloudErodedDensity(density, erosionLo);
+//>>else
+  density = clamp(remap(density, erosionLo, 1.0, 0.0, 1.0), 0.0, 1.0);
+//>>endif
+  return density * sample.densityFactor;
+}
+//>>endif
 
 fn cloudDensityAtCoordinates(
   worldPos: vec3<f32>,
@@ -2132,459 +1698,8 @@ fn cloudBaseDensity(
 // removing it needs double-precision emulation from a high/low camera split.
 // That residual is about a metre and has not been observed as an artifact.
 //
-// This spherical form has no caller in this module: the visible march and the
-// beer-shadow producer both intersect the oblate `rayEllipsoidIntersect` pair.
-// It is kept as the numerically-stable primitive to reach for when a true sphere
-// is the right model — the environment-capture march keeps its own copy,
-// `cloudShellIntersect` in ProceduralSkyCubemap.wgsl, for that reason — and the
-// shader compiler strips an uncalled function, so it costs nothing at runtime.
-fn raySphereIntersect(ro: vec3<f32>, rd: vec3<f32>, radius: f32) -> vec2<f32> {
-  let tClosest = -dot(ro, rd);
-  let cp = ro + rd * tClosest; // closest point on the ray to the planet center
-  let halfChordSq = radius * radius - dot(cp, cp);
-  if (halfChordSq < 0.0) {
-    return vec2<f32>(-1.0);
-  }
-  let halfChord = sqrt(halfChordSq);
-  return vec2<f32>(tClosest - halfChord, tClosest + halfChord);
-}
-
-// Is the camera-relative high-precision march active? (qualityFlags bit 12).
-// This is the automatic path; explicit cloudHighPrecision=false selects the
-// closest-point f32 route instead.
-//>>ifdef CLOUD_REALIZED_PREVIEW
-//>>else
-fn highPrecisionEnabled() -> bool {
-//>>ifdef CLOUD_SINGLE_DECK_FULL
-  return true;
-//>>else
-  return (u32(cloud.qualityFlags) & QF_HIGH_PRECISION) != 0u;
-//>>endif
-}
-//>>endif
-
-// WGS84 oblate shell helpers. A cloud boundary at height h is represented by
-// axes (a+h, a+h, b+h). Treating the shell as an equatorial-radius sphere at
-// every latitude instead puts a 20 km polar camera below the deck.
-fn cloudShellAxes(height: f32) -> vec3<f32> {
-  return vec3<f32>(
-    cloud.planetRadius + height,
-    cloud.planetRadius + height,
-    cloud.planetPolarRadius + height,
-  );
-}
-
-// A normalized coordinate between the two oblate boundaries. It is exactly 0 at
-// the inner ellipsoid and 1 at the outer ellipsoid, avoiding `length(p)-a` at
-// every latitude without an iterative geodetic conversion in the hot loop.
-fn ellipsoidShellHeightFraction(
-  worldPos: vec3<f32>,
-  innerInverseAxes: vec3<f32>,
-  outerInverseAxes: vec3<f32>,
-) -> f32 {
-  let innerScaled = worldPos * innerInverseAxes;
-  let outerScaled = worldPos * outerInverseAxes;
-  // Squared implicit-surface residuals avoid two square roots per density tap.
-  // Their ratio is monotonic through this thin shell and exact at both bounds.
-  let fromInner = max(dot(innerScaled, innerScaled) - 1.0, 0.0);
-  let toOuter = max(1.0 - dot(outerScaled, outerScaled), 0.0);
-  return clamp(fromInner / max(fromInner + toOuter, 1e-7), 0.0, 1.0);
-}
-
-fn ellipsoidShellHeightFractionRTE(
-  point: vec3<f32>,
-  centerHigh: vec3<f32>,
-  centerLow: vec3<f32>,
-  innerInverseAxes: vec3<f32>,
-  outerInverseAxes: vec3<f32>,
-) -> f32 {
-  // Form the relative-to-eye world point once, then use precomputed reciprocals.
-  // This keeps the high-then-low cancellation order and keeps vector division
-  // out of the inner density and light loops.
-  let worldPos = (point - centerHigh) - centerLow;
-  let innerScaled = worldPos * innerInverseAxes;
-  let outerScaled = worldPos * outerInverseAxes;
-  let fromInner = max(dot(innerScaled, innerScaled) - 1.0, 0.0);
-  let toOuter = max(1.0 - dot(outerScaled, outerScaled), 0.0);
-  return clamp(fromInner / max(fromInner + toOuter, 1e-7), 0.0, 1.0);
-}
-
-// Henyey-Greenstein phase function
-fn hgPhase(cosTheta: f32, g: f32) -> f32 {
-  let g2 = g * g;
-  return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5));
-}
-
-// Dual-lobe phase function (forward and back scatter).
-// Uniform-driven so the lobes are tunable and can be modulated by time of day.
-// The forward lobe, phaseG1, is the silver lining toward the sun; the back lobe,
-// phaseG2, fills the anti-sun side; phaseBlend mixes them.
-fn cloudPhase(cosTheta: f32) -> f32 {
-  // The forward lobe carries the per-genus ice/water eccentricity.
-  let forward = hgPhase(cosTheta, genusForwardG());
-  let back = hgPhase(cosTheta, cloud.phaseG2);
-  return mix(back, forward, cloud.phaseBlend);
-}
-
-// Is the Schneider/Nubis cone-sampled light march active? (qualityFlags bit 10).
-// The lower quality tiers set it; the cinematic full-resolution tier and the
-// escape hatch leave it clear, so the straight march below runs instead.
-fn lightConeEnabled() -> bool {
-//>>ifdef CLOUD_SINGLE_DECK_FULL
-  return false;
-//>>else
-  return (u32(cloud.qualityFlags) & QF_LIGHT_CONE) != 0u;
-//>>endif
-}
-
-// Fixed 6-tap cone kernel (Schneider, "Real-Time Volumetric Cloudscapes of
-// Horizon Zero Dawn", SIGGRAPH 2015 / Nubis 2017). Five short taps march toward
-// the sun, each pushed sideways by a unit offset so the sampled positions fan
-// out into a cone; the cone captures more of the occluding cloud body — the
-// parts that shadow the sample without lying on the exact sun ray — with far
-// fewer taps than a dense straight march. The offsets are a small irregular set
-// on the unit sphere, scaled per tap by an increasing radius and jittered per
-// pixel in lightMarchCone so the sparse taps do not band. The sixth step is one
-// long far tap, handled separately, using the cheap base-density oracle to fold
-// in distant self-shadowing.
-const CONE_KERNEL: array<vec3<f32>, 5> = array<vec3<f32>, 5>(
-  vec3<f32>( 0.38051787,  0.92453268,  0.02111722),
-  vec3<f32>( 0.35578787, -0.55155486, -0.75555583),
-  vec3<f32>(-0.52047277,  0.05818154,  0.65454095),
-  vec3<f32>( 0.11607481, -0.81293669,  0.51585301),
-  vec3<f32>(-0.85181792, -0.15296098,  0.34155418)
-);
-
-// Per-pixel, per-frame cone jitter. It pairs with the half-res temporal
-// accumulation: rotating the cone slightly each frame, on frameCounter, and per
-// screen position decorrelates the sparse 5-tap pattern so the temporal resolve
-// averages out the under-sampling instead of locking in a fixed bias. Returns a
-// small vector used to perturb the kernel offsets.
-fn coneJitter(pos: vec3<f32>) -> vec3<f32> {
-  // frameCounter runs over 64 phases for the ray noise. Masking to its low 4
-  // bits keeps the cone-light sequence on the 16 phases it was tuned against.
-  let coneFrame = f32(u32(cloud.frameCounter) & 15u);
-  let seed = pos * 0.013 + vec3<f32>(coneFrame * 0.61803399);
-  return hash33(seed) - vec3<f32>(0.5);
-}
-
-// Schneider 6-tap cone light march. Sums optical depth from five short
-// cone-offset taps of the full eroded density plus one long far tap of the cheap
-// base-density oracle, toward the sun. It returns an optical depth in the same
-// units as the straight march — density × marched length — so it feeds the same
-// beer-powder, multi-scatter and Henyey-Greenstein lighting model unchanged, and
-// only the sampling pattern differs. Six taps, five full and one cheap, against
-// the straight march's `lightSteps` full taps per cone radius.
-//>>ifdef CLOUD_REALIZED_PREVIEW
-//>>else
-fn lightMarchCone(
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-  lightingWeight: f32,
-//>>else
-//>>endif
-  pos: vec3<f32>,
-  heightFraction: f32,
-  deckBottom: f32,
-  deckTop: f32,
-  densityCoordinates: CloudDensityCoordinates,
-  morphologyCoordinate: vec3<f32>,
-) -> f32 {
-  let sunDir = normalize(cloud.sunDirection);
-  let innerAxes = cloudShellAxes(deckBottom);
-  let outerAxes = cloudShellAxes(deckTop);
-  let innerInverseAxes = vec3<f32>(1.0) / innerAxes;
-  let outerInverseAxes = vec3<f32>(1.0) / outerAxes;
-  let layerThickness = deckTop - deckBottom;
-
-  // Base step toward the sun. Where the straight march walks `steps` of
-  // `layerThickness / steps`, the cone covers the same near-shadow span with five
-  // geometrically-growing steps. lightSampleScale is the tier cost lever: the
-  // lower tiers pass 0.5, giving a tighter cone.
-  let coneStepBase = layerThickness * 0.16 * cloud.lightSampleScale;
-  // Build a sun-aligned basis so the kernel's lateral component fans across the
-  // sun ray (kernel.z rides along the sun direction; x/y spread the cone).
-  var tangent = normalize(cross(sunDir, vec3<f32>(0.0, 0.0, 1.0)));
-  if (!(dot(tangent, tangent) > 0.5)) {
-    tangent = normalize(cross(sunDir, vec3<f32>(1.0, 0.0, 0.0)));
-  }
-  let bitangent = cross(sunDir, tangent);
-  let jit = coneJitter(pos);
-
-  var opticalDepth: f32 = 0.0;
-  // Five short cone taps. Step distance and cone radius both grow with i, so the
-  // taps sweep a widening cone toward the sun. Each reads the full density.
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-  let coneCount = cloudLightingBudgetSamples(5, lightingWeight);
-  let coneWeight = 5.0 / f32(coneCount);
-  for (var i: i32 = 0; i < coneCount; i = i + 1) {
-    let fi = (f32(i) + .5) * coneWeight - .5;
-//>>else
-  for (var i: i32 = 0; i < 5; i = i + 1) {
-    let fi = f32(i);
-//>>endif
-    let marchDist = coneStepBase * (fi + 1.0);
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-    let k = CONE_KERNEL[clamp(i32(round(fi)), 0, 4)] + jit * 0.4;
-//>>else
-    let k = CONE_KERNEL[i] + jit * 0.4;          // per-pixel jittered offset
-//>>endif
-    let coneRadius = coneStepBase * (fi + 0.5);  // widening cone
-    let lateral = (k.x * tangent + k.y * bitangent) * coneRadius;
-    let sampleDelta = sunDir * marchDist + lateral;
-    let samplePos = pos + sampleDelta;
-    let hf = ellipsoidShellHeightFraction(
-      samplePos, innerInverseAxes, outerInverseAxes
-    );
-    // Weight each tap by its marched extent so the summed optical depth is
-    // dimensionally the same as the straight march's Σ density·stepSize.
-    if (planetDensityEnabled() && noiseBakedEnabled()) {
-      let sampleCoordinates =
-        advanceDensityCoordinates(densityCoordinates, sampleDelta);
-      let sampleMorphologyCoordinate =
-        advanceCloudMorphologyCoordinate(morphologyCoordinate, sampleDelta);
-      opticalDepth += cloudDensityAtCoordinates(
-        samplePos,
-        sampleCoordinates,
-        sampleMorphologyCoordinate,
-        hf,
-        deckBottom,
-        deckTop,
-        coneStepBase,
-      ) * coneStepBase
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-        * coneWeight
-//>>else
-//>>endif
-      ;
-    } else {
-      opticalDepth += legacyCloudDensity(
-        samplePos, hf, deckBottom, deckTop
-      ) * coneStepBase
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-        * coneWeight
-//>>else
-//>>endif
-      ;
-    }
-  }
-
-  // One long far tap captures distant self-shadowing the short cone cannot
-  // reach, using the cheap base-density oracle with no Worley or detail fetches.
-  // The oracle is conservative — base >= full — so this slightly over-shadows
-  // the far term, which reads as the intended soft far self-occlusion at a
-  // fraction of a full tap's cost.
-  let farDist = layerThickness * 1.5;
-  let farDelta = sunDir * farDist;
-  let farPos = pos + farDelta;
-  let farHf = ellipsoidShellHeightFraction(
-    farPos, innerInverseAxes, outerInverseAxes
-  );
-  if (planetDensityEnabled() && noiseBakedEnabled()) {
-    let farCoordinates =
-      advanceDensityCoordinates(densityCoordinates, farDelta);
-    let farMorphologyCoordinate =
-      advanceCloudMorphologyCoordinate(morphologyCoordinate, farDelta);
-    let farMacro = cloudMacroSampleAt(
-      farPos,
-      farCoordinates,
-      farMorphologyCoordinate,
-      farHf,
-      deckBottom,
-      deckTop,
-      coneStepBase * 3.0,
-    );
-    opticalDepth += cloudBaseFromMacro(farMacro) * coneStepBase * 3.0;
-  } else {
-    opticalDepth += legacyCloudBaseDensity(
-      farPos, farHf, deckBottom, deckTop
-    ) * coneStepBase * 3.0;
-  }
-
-  return opticalDepth;
-}
-//>>endif
-
-
-
-// Per-genus optical extinction coefficient. `cloud.absorptionCoeff` carries the
-// scene-wide Beer-Lambert extinction and `profileExtinction`, float 103, scales
-// it, normalized so CUMULUS is 1.0: denser genera such as cumulonimbus at ~1.58×
-// absorb more and read as darker, more opaque cores, while thin genera such as
-// cirrus at ~0.17× absorb less and read wispier. It is applied at every
-// optical-density site — the light-march beer-powder term and the view-ray
-// sample transmittance — so a genus is uniformly denser or thinner. A
-// profileExtinction of 0 or below falls back to 1.0, so a stray zero-packed
-// uniform cannot zero the absorption and make the clouds vanish, exp(0) being 1
-// and therefore fully transparent.
-fn effectiveAbsorption() -> f32 {
-  let scale = select(1.0, cloud.profileExtinction, cloud.profileExtinction > 0.0);
-  return cloud.absorptionCoeff * scale;
-}
-
-// Beer-powder approximation for cloud lighting
-fn beerPowder(opticalDepth: f32, powder: f32) -> f32 {
-  let absorb = effectiveAbsorption();
-  let beer = exp(-opticalDepth * absorb);
-  let powderEffect = 1.0 - exp(-opticalDepth * absorb * 2.0);
-  return mix(beer, beer * powderEffect, powder);
-}
-
-// Cheap multi-octave multiple scattering, in the Schneider/Nubis and Frostbite
-// art-directable form: sum N beer-powder octaves with geometric decay of
-// scattering (a^i), extinction (b^i) and phase eccentricity (c^i), folding the
-// dual-lobe phase in per octave. Deeper octaves are dimmer, less extinguished —
-// so interiors keep a residual glow instead of going black under single-scatter
-// Beer alone — and more isotropic as the phase peak relaxes, which is the soft
-// lit-from-within look. The returned value already carries the phase, so the
-// caller does not multiply by it again. Normalizing by the scattering sum means
-// a thin cloud, where every octave is ≈ 1, returns ≈ the phase: this can only
-// lift the dark deep-cloud tail, never over-brighten. `octaves` comes from
-// qualityFlags bits 4-6.
-fn multiScatterLight(opticalDepth: f32, cosTheta: f32, powder: f32, octaves: i32,
-//>>ifdef CLOUD_WEATHER_MATERIAL
-  materialForwardG: f32,
-//>>else
-//>>endif
-) -> f32 {
-  let a = cloud.msDecayA; // contribution per octave (default 0.5)
-  let b = cloud.msDecayB; // extinction per octave (default 0.5)
-  let c = cloud.msDecayC; // eccentricity per octave (default 0.85, a gentle relax)
-  let n = max(octaves, 1);
-  // Per-genus extinction scale; CUMULUS is 1.0 and a zero is guarded to 1.0.
-  let absorb = effectiveAbsorption();
-  // Per-genus forward-lobe eccentricity. This is the ONE site that
-  // carries slot 171 into the image: `cloudPhase` has no call site and the
-  // march's radiance comes entirely from this function, whose returned value
-  // already carries the phase. Folding the delta in here rather than calling
-  // cloudPhase() additionally is what keeps the phase applied exactly once.
-  //
-  // It is loop-invariant, so it resolves before the octave loop. At the default
-  // CUMULUS genus `genusPhaseDelta` is exactly 0 and `genusForwardG` early-
-  // returns `cloud.phaseG1`, which makes the expression below byte-identical to
-  // the `cloud.phaseG1 * ecc` it replaces.
-//>>ifdef CLOUD_WEATHER_MATERIAL
-  let forwardG = materialForwardG;
-//>>else
-  let forwardG = genusForwardG();
-//>>endif
-  var luminance: f32 = 0.0;
-  var total: f32 = 0.0;
-  var scat: f32 = 1.0;
-  var ext: f32 = 1.0;
-  var ecc: f32 = 1.0;
-  for (var i: i32 = 0; i < n; i = i + 1) {
-    let beer = exp(-opticalDepth * absorb * ext);
-    let powderEffect = 1.0 - exp(-opticalDepth * absorb * 2.0 * ext);
-    let bp = mix(beer, beer * powderEffect, powder);
-    var ph = mix(hgPhase(cosTheta, cloud.phaseG2 * ecc),
-                 hgPhase(cosTheta, forwardG * ecc),
-                 cloud.phaseBlend);
-    // Isotropic floor, slot 173. A Henyey-Greenstein lobe at g = 0.85
-    // collapses to 0.00349 at exact backscatter, a factor of 23 below the
-    // isotropic 1/(4*PI) = 0.0796, so the anti-sun side of every octave is driven
-    // to near black by the phase alone, whatever light actually reaches it.
-    // The floor is the per-tier "multiple scattering never leaves a direction
-    // unlit" term, in the same units as the phase it bounds. Guarded so that a
-    // preset carrying 0 keeps the historical expression bit-for-bit; any
-    // non-zero value moves the image, which is the wiring working rather than a
-    // regression.
-    if (cloud.isotropicFloor > 0.0) {
-      ph = max(ph, cloud.isotropicFloor);
-    }
-    luminance += scat * bp * ph;
-    total += scat;
-    scat = scat * a;
-    ext = ext * b;
-    ecc = ecc * c;
-  }
-  return luminance / max(total, 1e-6);
-}
-
-// Reconstruct a world-space ray from UV
-fn getWorldRay(uv: vec2<f32>) -> vec3<f32> {
-  let ndc = vec4<f32>(vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0), 1.0, 1.0);
-  var viewDir = cloud.inverseProjection * ndc;
-  viewDir.w = 0.0;
-  let worldDir = cloud.inverseView * viewDir;
-  return normalize(worldDir.xyz);
-}
-
-// Reverse the renderer-wide logarithmic depth to a positive distance along the
-// camera's forward axis, in metres. Byte-compatible with
-// csm_reverseLogDepthToEyeDistance and
-// AerialPerspective.wgsl::logDepthToEyeDistance.
-fn logDepthToEyeDistance(logZ: f32, near: f32, far: f32) -> f32 {
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  return depthFromNear + near;
-}
-
-// Atmosphere-LUT coupling helpers.
-// These sample the same precomputed LUTs the SkyAtmosphere shader uses, with the
-// identical (U, V) parameterization, so the cloud air light and ambient agree
-// with the visible sky dome. The two sky-domain helpers are copies of
-// SkyAtmosphere.wgsl::sampleSkyViewLut and sampleMultipleScatterLut; the
-// transmittance helper mirrors AerialPerspective.wgsl::sampleTransmittance.
-
-// Physical aerial: sun-relative sky-view single-scatter inscatter, the
-// in-between air light. U = relativeAzimuth(view, sun) / π; V is the Hillaire
-// horizon warp of cosViewZenith. The bake carries the observer's sun zenith;
-// its caller must retain that frame or validate a local ambient sample.
-fn cloudSampleSkyViewLut(up: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>) -> vec3<f32> {
-  let cosViewZenith = clamp(dot(rayDir, up), -1.0, 1.0);
-  let vCoord = clamp(0.5 + 0.5 * sign(cosViewZenith) * sqrt(abs(cosViewZenith)), 0.0, 1.0);
-  let viewHoriz = rayDir - up * cosViewZenith;
-  let sunHoriz = sunDir - up * dot(sunDir, up);
-  let vhLen = length(viewHoriz);
-  let shLen = length(sunHoriz);
-  var cosRelAzimuth: f32 = 1.0;
-  if (vhLen > 1e-4 && shLen > 1e-4) {
-    cosRelAzimuth = clamp(dot(viewHoriz, sunHoriz) / (vhLen * shLen), -1.0, 1.0);
-  }
-  let relAzimuth = acos(cosRelAzimuth); // [0, π]
-  let uCoord = clamp(relAzimuth * (1.0 / PI), 0.0, 1.0);
-  let s = textureSampleLevel(cloudSkyViewLut, cloudLutSampler, vec2<f32>(uCoord, vCoord), 0.0);
-  return max(s.rgb, vec3<f32>(0.0));
-}
-
-// Sky-coupled ambient: sun-relative multiple-scattering sky radiance, over the
-// same sun-relative sky-view domain as cloudSampleSkyViewLut. Sampling the up
-// hemisphere gives the diffuse sky fill that lights cloud tops; the down
-// hemisphere gives the ground-bounce fill for their bottoms.
-fn cloudSampleMultipleScatterLut(up: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>) -> vec3<f32> {
-  let cosViewZenith = clamp(dot(rayDir, up), -1.0, 1.0);
-  let vCoord = clamp(0.5 + 0.5 * sign(cosViewZenith) * sqrt(abs(cosViewZenith)), 0.0, 1.0);
-  let viewHoriz = rayDir - up * cosViewZenith;
-  let sunHoriz = sunDir - up * dot(sunDir, up);
-  let vhLen = length(viewHoriz);
-  let shLen = length(sunHoriz);
-  var cosRelAzimuth: f32 = 1.0;
-  if (vhLen > 1e-4 && shLen > 1e-4) {
-    cosRelAzimuth = clamp(dot(viewHoriz, sunHoriz) / (vhLen * shLen), -1.0, 1.0);
-  }
-  let relAzimuth = acos(cosRelAzimuth); // [0, π]
-  let uCoord = clamp(relAzimuth * (1.0 / PI), 0.0, 1.0);
-  let s = textureSampleLevel(cloudMultipleScatterLut, cloudLutSampler, vec2<f32>(uCoord, vCoord), 0.0);
-  return max(s.rgb, vec3<f32>(0.0));
-}
-
-// Bruneton transmittance LUT (altitude × cosZenith). Mirrors
-// AerialPerspective.wgsl::sampleTransmittance: u = (cosZenith + 1) / 2,
-// v = altitude / thickness. Returns the multiplicative extinction along the path
-// to the top of the atmosphere from a point at `altitude` looking along
-// `cosZenith`, the cosine of the angle to up.
-fn cloudSampleTransmittance(altitude: f32, cosZenith: f32) -> vec3<f32> {
-  let thickness = cloud.atmosphereThickness;
-  let u = clamp(cosZenith * 0.5 + 0.5, 0.0, 1.0);
-  let v = clamp(altitude / max(thickness, 1.0), 0.0, 1.0);
-  return textureSampleLevel(cloudTransmittanceLut, cloudLutSampler, vec2<f32>(u, v), 0.0).rgb;
-}
-
-// Cheap luminance, used as the unbaked-LUT sentinel: an all-zero LUT reads ~0, so
-// the physical and sky-LUT branches fall back to the constant path.
-fn cloudLutLuminance(c: vec3<f32>) -> f32 {
-  return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
+// Ellipsoid shell math lives in CloudGeometryENU.wgsl; phase, cone light march,
+// multi-octave Beer-Powder, and atmosphere LUT helpers live in CloudLightingAndTransport.wgsl.
 
 // Per-deck march result. `hazed` is the LDR tone-mapped and aerial-hazed cloud
 // color for this deck; `alpha` is 1 - transmittance, the deck's coverage. For a
@@ -2651,9 +1766,29 @@ fn marchDeck(
 //>>endif
 
   // Cloud shells follow WGS84's oblate figure rather than using the equatorial
-  // radius as a sphere at every latitude.
-  let innerAxes = cloudShellAxes(deckBottom);
-  let outerAxes = cloudShellAxes(deckTop);
+  // radius as a sphere at every latitude. Expand shell bounds automatically
+  // when tall Nubis3 storm stamps (15 km Supercell Cb / Hurricane) are active,
+  // while keeping the background cumulus profile inside [deckBottom, deckTop].
+  var effDeckBottom = deckBottom;
+  var effDeckTop = deckTop;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  // Expand outer shell independently for convective 12 km synoptic cold-front
+  // clipmap towers (`reserved5.x`) only when the 3D clipmap is active below
+  // orbital altitude, plus hero storm stamps (`flagsAndStorms.y`) at any height.
+  if (cloudClipmap.upAndWeight.w > 0.01 && cloudClipmap.reserved5.x > effDeckTop) {
+    effDeckTop = cloudClipmap.reserved5.x;
+  }
+  if (cloudClipmap.flagsAndStorms.y > 0.5) {
+    if (cloudClipmap.flagsAndStorms.w > effDeckTop) {
+      effDeckTop = cloudClipmap.flagsAndStorms.w;
+    }
+    if (cloudClipmap.reserved0.x < effDeckBottom) {
+      effDeckBottom = cloudClipmap.reserved0.x;
+    }
+  }
+//>>endif
+  let innerAxes = cloudShellAxes(effDeckBottom);
+  let outerAxes = cloudShellAxes(effDeckTop);
   let innerInverseAxes = vec3<f32>(1.0) / innerAxes;
   let outerInverseAxes = vec3<f32>(1.0) / outerAxes;
 
@@ -2688,10 +1823,10 @@ fn marchDeck(
     }
   } else {
     let cameraAltitude = cloud.cameraGeodeticHeight;
-    if (cameraAltitude < deckBottom) {
+    if (cameraAltitude < effDeckBottom) {
       tStart = max(tInner.y, 0.0);
       tEnd = tOuter.y;
-    } else if (cameraAltitude > deckTop) {
+    } else if (cameraAltitude > effDeckTop) {
       tStart = max(tOuter.x, 0.0);
       tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
     } else {
@@ -2757,11 +1892,11 @@ fn marchDeck(
   var tStart: f32;
   var tEnd: f32;
 
-  if (cameraAltitude < deckBottom) {
+  if (cameraAltitude < effDeckBottom) {
     // Below clouds: cross the inner boundary before entering the cloud shell.
     tStart = max(tInner.y, 0.0);
     tEnd = tOuter.y;
-  } else if (cameraAltitude > deckTop) {
+  } else if (cameraAltitude > effDeckTop) {
     // A ray may cross the outer shell without reaching the inner boundary.
     tStart = max(tOuter.x, 0.0);
     tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
@@ -2814,7 +1949,16 @@ fn marchDeck(
   let sunDir = normalize(cloud.sunDirection);
   let cosTheta = dot(rayDir, sunDir);
 //>>endif
-  let layerThickness = deckTop - deckBottom;
+  // Orbital fast path: smoothly reduce step budget from full volumetric march
+  // to <= 8 steps (ordinary) / <= 12 steps (hero storm) across 30..80 km altitude.
+  let orbitalBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+  var orbitalStormHero = false;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  orbitalStormHero = cloudClipmap.flagsAndStorms.y > 0.5;
+//>>endif
+  let orbitalSteps = min(steps, select(8, 12, orbitalStormHero));
+  let effectiveSteps = max(i32(round(mix(f32(steps), f32(orbitalSteps), orbitalBlend))), 4);
+  let layerThickness = effDeckTop - effDeckBottom;
 
   // Adaptive coarse-to-fine march with empty-space skipping. The skip oracle is
   // a cheap, smooth, conservative low-detail density — the base shape, with no
@@ -2828,8 +1972,20 @@ fn marchDeck(
   // the back-up keeps the fine grid aligned to tStart + k·fineStep — so the
   // image is the fixed march's, with cheap base taps replacing full taps over
   // empty space at a quarter of the count. `maxSteps` governs the fine budget.
-  let marchLength = tEnd - tStart;
-  let growthExponent = clamp(log(max(cloud.marchStepGrowth, 1.0)) * f32(steps), 0.0, 8.0);
+  var marchLength = tEnd - tStart;
+  var stormActiveDeck = false;
+  var activeFrontDeck = false;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  stormActiveDeck = cloudClipmap.flagsAndStorms.y > 0.5 && orbitalBlend < 0.25;
+  activeFrontDeck = cloudClipmap.upAndWeight.w > 0.25 && effDeckTop > deckTop + 500.0 && orbitalBlend < 0.25;
+//>>endif
+  let frontFineStep = stormActiveDeck;
+  if (activeFrontDeck) {
+    tEnd = min(tEnd, tStart + 145000.0);
+    marchLength = max(tEnd - tStart, 1.0);
+  }
+  let rawGrowthExponent = clamp(log(max(cloud.marchStepGrowth, 1.0)) * f32(effectiveSteps), 0.0, 8.0);
+  let growthExponent = select(rawGrowthExponent, min(rawGrowthExponent, 1.15), activeFrontDeck);
   var interval = 0.0;
   var processedInterval = 0.0;
   // Coarse probes span four intervals of the same near-to-far distribution.
@@ -2847,9 +2003,12 @@ fn marchDeck(
 
   var t: f32 = tStart;
   var tProcessed: f32 = tStart; // furthest point already examined at fine resolution
-  var fine: bool = tStart <= layerThickness;
+  var fine: bool = tStart <= layerThickness || orbitalBlend > 0.25;
   var emptyRun: i32 = 0;
   var guard: i32 = 0;
+  // Uniform half-interval stepping throughout hero storm & active convective front
+  // decks eliminates step-size discontinuities and far-anvil diagonal stippling.
+  var nextFineStepFrac: f32 = select(1.0, 0.5, frontFineStep);
   let maxIter: i32 = steps * 3; // permanent loop sentinel (coarse skips + fine)
   let windOffset = cloudWindOffset();
   let usePlanetDensity = planetDensityEnabled() && noiseBakedEnabled();
@@ -2894,6 +2053,14 @@ fn marchDeck(
       CLOUD_DENSITY_DETAIL_ROTATION *
       (rayNoisePerMeter * CLOUD_DENSITY_DETAIL_RATIO);
   }
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  var sunShapePhasePerMeter = vec3<f32>(0.0);
+  if (usePlanetDensity && highPrecisionEnabled() && orbitalBlend < 0.35) {
+    sunShapePhasePerMeter =
+      CLOUD_DENSITY_SHAPE_ROTATION *
+      ((sunDir * CLOUD_DENSITY_WORLD_TO_NOISE) * cloud.puffSize);
+  }
+//>>endif
 //>>ifdef CLOUD_REGIONAL_CONDENSATE
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
   let rayReachesCondensate = cloudRayMayReachCondensate(resolvedViewRay.orthoOffset, resolvedViewRay.dir);
@@ -2901,6 +2068,67 @@ fn marchDeck(
   let rayReachesCondensate = cloudRayMayReachCondensate(vec3<f32>(0.0), rayDir);
 //>>endif
 //>>endif
+
+  // Hoisted once-per-ray orbital 3D ridge shading (sun-tangent synoptic +
+  // mesoscale 6 km / 16 km relief) and wispy outflow classification.
+  var orbitalRidgeOcc: f32 = 0.0;
+  var orbitalRidgeFacing: f32 = 0.0;
+  var orbitalWispMask: f32 = 0.0;
+  if (orbitalBlend > 0.001) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    let orbitMidPos = resolvedViewRay.origin + resolvedViewRay.dir * (0.5 * (tStart + tEnd));
+//>>else
+    let orbitMidPos = rayOrigin + rayDir * (0.5 * (tStart + tEnd));
+//>>endif
+    let midLenSq = dot(orbitMidPos, orbitMidPos);
+    if (midLenSq > 1.0e8) {
+      let upMid = orbitMidPos * inverseSqrt(midLenSq);
+      let sunHorizRaw = sunDir - upMid * dot(sunDir, upMid);
+      let sunHorizLen = length(sunHorizRaw);
+      let sunHorizGate = smoothstep(0.02, 0.25, sunHorizLen);
+      let sunHoriz = select(
+        vec3<f32>(1.0, 0.0, 0.0),
+        sunHorizRaw / max(sunHorizLen, 1.0e-4),
+        sunHorizLen > 1.0e-4,
+      );
+      let advPhase = vec3<f32>(cloud.windDirection.x, cloud.windDirection.y, 0.35)
+        * (cloud.windSpeed * cloud.time * 1.0e-5);
+      let m0 = cloudOrbitalPlanetaryFbm(upMid, advPhase);
+      let m05 = cloudOrbitalPlanetaryFbm(normalize(orbitMidPos + sunHoriz * 6000.0), advPhase);
+      let m1 = cloudOrbitalPlanetaryFbm(normalize(orbitMidPos + sunHoriz * 16000.0), advPhase);
+      let mesoOcc = (max(0.0, m05 - m0) * 1.35 + max(0.0, m1 - m0) * 0.95) * sunHorizGate;
+      let mesoFacing = clamp((m0 - m05) * 2.1 + (m0 - m1) * 1.1, -0.55, 0.65) * sunHorizGate;
+      var synOcc: f32 = 0.0;
+      var synFacing: f32 = 0.0;
+      if (cloud.weatherMapEnabled > 0.5) {
+        let wuv0 = worldToWeatherUV(orbitMidPos);
+        let wuv1 = worldToWeatherUV(orbitMidPos + sunHoriz * 42000.0);
+        let wuv2 = worldToWeatherUV(orbitMidPos + sunHoriz * 95000.0);
+//>>ifdef CLOUD_WEATHER_TRANSITION
+        let ws0 = cloudWeatherTransitionSample(wuv0);
+        let ws1 = cloudWeatherTransitionSample(wuv1);
+        let ws2 = cloudWeatherTransitionSample(wuv2);
+//>>else
+        let ws0 = textureSampleLevel(weatherTex, weatherSampler, wuv0, 0, 0.0);
+        let ws1 = textureSampleLevel(weatherTex, weatherSampler, wuv1, 0, 0.0);
+        let ws2 = textureSampleLevel(weatherTex, weatherSampler, wuv2, 0, 0.0);
+//>>endif
+        let h0 = clamp(ws0.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws0.g);
+        let h1 = clamp(ws1.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws1.g);
+        let h2 = clamp(ws2.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws2.g);
+        synOcc = (max(0.0, h1 - h0) * 1.65 + max(0.0, h2 - h0) * 1.05) * sunHorizGate;
+        synFacing = clamp((h0 - h1) * 2.8, -0.55, 0.65) * sunHorizGate;
+        // Classify thin outflow, warm-front feather edges, and open-cell marine decks
+        // for two-regime wispy orbital extinction (alpha ~0.18..0.58 vs dense cores ~0.95).
+        let coreMass = clamp(ws0.r * cloud.weatherStrength, 0.0, 1.0) * (0.48 + 0.52 * ws0.g);
+        orbitalWispMask = 1.0 - smoothstep(0.18, 0.52, coreMass);
+      } else {
+        orbitalWispMask = 1.0 - smoothstep(0.45, 0.78, m0);
+      }
+      orbitalRidgeOcc = synOcc + mesoOcc;
+      orbitalRidgeFacing = clamp(synFacing * 0.7 + mesoFacing * 0.55, -0.55, 0.65);
+    }
+  }
 
   loop {
     if (t >= tEnd) { break; }
@@ -2910,17 +2138,19 @@ fn marchDeck(
 
     // Perspective growth uses normalized interval boundaries so refinement
     // revisits the same samples and the finite budget reaches the far boundary.
+    let fineStepFrac = select(1.0, nextFineStepFrac, fine);
+    let coarseSpan = select(select(4.0, 3.5, activeFrontDeck), 2.5, stormActiveDeck);
     let fineBoundary = tStart + cloudMarchIntervalBoundary(
-      interval + 1.0, f32(steps), marchLength, tStart, layerThickness, growthExponent);
+      interval + fineStepFrac, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
     let coarseBoundary = tStart + cloudMarchIntervalBoundary(
-      interval + 4.0, f32(steps), marchLength, tStart, layerThickness, growthExponent);
+      interval + coarseSpan, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
     let curFineStep = max(min(fineBoundary, tEnd) - t, 0.0001);
     let curCoarseStep = max(min(coarseBoundary, tEnd) - t, curFineStep);
 
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
     if (cloudSpatialSpanEmpty(resolvedViewRay.dir, t, min(coarseBoundary, tEnd))) {
-      interval = min(interval + 4.0, f32(steps));
+      interval = min(interval + 4.0, f32(effectiveSteps));
       processedInterval = interval;
       t = min(coarseBoundary, tEnd);
       tProcessed = t;
@@ -2929,7 +2159,7 @@ fn marchDeck(
     }
 //>>else
     if (cloudSpatialSpanEmpty(rayDir, t, min(coarseBoundary, tEnd))) {
-      interval = min(interval + 4.0, f32(steps));
+      interval = min(interval + 4.0, f32(effectiveSteps));
       processedInterval = interval;
       t = min(coarseBoundary, tEnd);
       tProcessed = t;
@@ -3015,6 +2245,13 @@ fn marchDeck(
 //>>endif
     );
     var base: f32 = 0.0;
+    let sampleAltM = mix(effDeckBottom, effDeckTop, heightFraction);
+    let deckHeightFraction = clamp(
+      (sampleAltM - deckBottom) / max(deckTop - deckBottom, 1.0),
+      0.0,
+      1.0,
+    );
+    var clipmapSample = CloudClipmapSample(0.0, 0.0, 1.0, 0.0);
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
     let primaryDensity = cloudPrimaryDensityAt(sampleCameraRelOffset, deckBottom, deckTop,
@@ -3106,7 +2343,7 @@ fn marchDeck(
         samplePos,
         densityCoordinates,
         morphologyCoordinate,
-        heightFraction,
+        deckHeightFraction,
         deckBottom,
         deckTop,
         select(
@@ -3120,7 +2357,7 @@ fn marchDeck(
         samplePos,
         densityCoordinates,
         morphologyCoordinate,
-        heightFraction,
+        deckHeightFraction,
         deckBottom,
         deckTop,
         // The pixel footprint, clamped to the fine interval: from orbit the pixel
@@ -3129,7 +2366,54 @@ fn marchDeck(
         cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
       );
 //>>endif
+      // Keep non-convective background cumulus strictly within [deckBottom, deckTop]
+      // BEFORE merging 3D clipmap cold-front towers (up to 12.5 km) so convective
+      // fronts survive cleanly when effDeckTop > deckTop.
+      if (effDeckTop > deckTop + 1.0 || effDeckBottom < deckBottom - 1.0) {
+        let bgInBand = smoothstep(deckBottom - 150.0, deckBottom + 150.0, sampleAltM)
+          * (1.0 - smoothstep(deckTop - 150.0, deckTop + 150.0, sampleAltM));
+        macroSample.preErosion *= bgInBand;
+      }
       base = cloudBaseFromMacro(macroSample);
+      // Authoritatively fuse 3-ring 128x128x32 Nubis3 Dimensional-Profile clipmap
+      // once on the primary view march (avoids 6x duplication inside lightMarchCone).
+      // Inside the authoritative Ring 0/1 footprint (weight -> 1.0), clipGate guarantees
+      // clipmap == 0 => nonStormBase == 0 so metric 3D SDF sphere-tracing never carves clouds.
+      clipmapSample = sampleCloudClipmapOverlay(
+        samplePos,
+        sampleAltM,
+      );
+      if (clipmapSample.weight > 0.001) {
+        let clipGate = smoothstep(0.0, 0.055, clipmapSample.density);
+        // Preserve full high-frequency Worley cauliflower detail from macroSample
+        // while softening the outer 625 m clipmap skin (0 extra base fetches).
+        var towerMacroMod = 1.0;
+        if (clipmapSample.density > 0.001) {
+          macroSample.densityFactor = max(
+            macroSample.densityFactor,
+            cloud.densityMultiplier * cloud.profileDensityScale,
+          );
+          if (activeFrontDeck) {
+            towerMacroMod = clamp(0.74 + 0.54 * clipmapSample.detailMask, 0.65, 1.22);
+          }
+        }
+        let clipSoft = pow(clamp(clipmapSample.density, 0.0, 1.0), 1.08);
+        let billowEnvelope = clamp(0.42 + 0.74 * macroSample.preErosion, 0.25, 1.12);
+        let clipTarget = clamp(
+          max(
+            macroSample.preErosion * 0.86 + clipSoft * 0.42,
+            clipSoft * 0.92 * billowEnvelope * towerMacroMod,
+          ),
+          0.0,
+          1.0,
+        ) * clipGate;
+        macroSample.preErosion = mix(
+          macroSample.preErosion,
+          clipTarget,
+          clipmapSample.weight,
+        );
+        base = cloudBaseFromMacro(macroSample);
+      }
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
       }
       // Positive filtered mass retains integration support; it never permits
@@ -3166,36 +2450,89 @@ fn marchDeck(
     }
 //>>endif
 
+    let stormSample = evaluateCloudStormStamps(
+      samplePos,
+      heightFraction,
+      effDeckBottom,
+      effDeckTop,
+    );
+    if (stormSample.overrideWeight > 0.001) {
+      base = mix(base, stormSample.densityOverride, stormSample.overrideWeight);
+    }
+    base = max(base, stormSample.densityAdd);
+
     if (!fine) {
+      // Metric anisotropic 3D SDF empty-space sphere-trace jump when outside
+      // storms and inside the authoritative clipmap volume.
+      if (base <= 0.0001) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+        let sdfRayDir = resolvedViewRay.dir;
+//>>else
+        let sdfRayDir = rayDir;
+//>>endif
+        let sdfJumpM = sampleCloudClipmapSafeJumpMeters(samplePos, sampleAltM, sdfRayDir);
+        if (sdfJumpM > curCoarseStep) {
+          let jumpedInterval = max(
+            floor(cloudMarchIntervalForDistance(
+              (t - tStart) + sdfJumpM,
+              f32(effectiveSteps),
+              marchLength,
+              tStart,
+              layerThickness,
+              growthExponent,
+            )),
+            interval + 4.0,
+          );
+          interval = min(jumpedInterval, f32(effectiveSteps));
+          processedInterval = interval;
+          t = min(
+            tStart + cloudMarchIntervalBoundary(
+              interval, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent),
+            tEnd,
+          );
+          tProcessed = t;
+          continue;
+        }
+      }
       // Coarse skip. On the first base hit, step back one coarse step (clamped to
       // tStart so the near cloud edge isn't read before the layer) and refine.
       if (base > 0.0001) {
         fine = true;
         emptyRun = 0;
+        let nearFrontFrac = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
+        nextFineStepFrac = select(select(1.0, nearFrontFrac, activeFrontDeck), 0.5, stormActiveDeck);
         // Back up one coarse step to catch the cloud edge the coarse sample
         // stepped over — but never below tProcessed, so the march can't stall by
         // re-entering an already-examined span (the cause of early-out + empty).
         interval = max(interval - 4.0, processedInterval);
         t = max(tStart + cloudMarchIntervalBoundary(
-          interval, f32(steps), marchLength, tStart, layerThickness, growthExponent), tProcessed);
+          interval, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent), tProcessed);
         continue;
       }
-      interval = min(interval + 4.0, f32(steps));
+      interval = min(interval + coarseSpan, f32(effectiveSteps));
       t = min(coarseBoundary, tEnd);
       continue;
     }
 
     // Fine phase. Snap back to coarse only once the base shape has been gone for
-    // two consecutive samples. Base density is smooth, so that fires on leaving
-    // the cloud rather than inside an erosion pocket, where base is above 0 and
-    // the full density is 0.
+    // consecutive samples (keep active fronts fine across interior pockets so
+    // thin flanks never stair-step on coarse boundaries).
     if (base <= 0.0001) {
       emptyRun = emptyRun + 1;
-      if (emptyRun >= 2 && t - tStart >= layerThickness * 2.0) {
+      let remItersEmpty = maxIter - guard;
+      let remStepsEmpty = i32(ceil(max(f32(effectiveSteps) - interval, 0.0)));
+      let nearFrontFracEmpty = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
+      nextFineStepFrac = select(
+        select(1.0, nearFrontFracEmpty, activeFrontDeck && remItersEmpty > remStepsEmpty + 8),
+        0.5,
+        stormActiveDeck && remItersEmpty > remStepsEmpty + 8,
+      );
+      let snapBackLimit = select(2, 4, activeFrontDeck);
+      if (!frontFineStep && emptyRun >= snapBackLimit && t - tStart >= layerThickness * 0.5) {
         fine = false;
         emptyRun = 0;
       }
-      interval = min(interval + 1.0, f32(steps));
+      interval = min(interval + fineStepFrac, f32(effectiveSteps));
       processedInterval = interval;
       t = min(fineBoundary, tEnd);
       tProcessed = t;
@@ -3206,6 +2543,10 @@ fn marchDeck(
     // Inside the cloud shape — integrate the full eroded density. An erosion
     // pocket, where that is 0, contributes nothing but stays in the fine phase.
     var density: f32;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    var localCauliFbm = 0.5;
+    var cauliDomeFacing = 0.5;
+//>>endif
 //>>ifdef CLOUD_DENSITY_MOMENTS
     var detailedDensity = 0.0;
 //>>else
@@ -3245,11 +2586,48 @@ fn marchDeck(
 //>>ifdef CLOUD_DENSITY_MOMENTS
       density = distantDensity.moments.x * distantDensity.densityFactor;
       if (distantDensity.blend < 1.0) {
-        detailedDensity = cloudDensityFromMacro(macroSample, heightFraction);
+        detailedDensity = cloudDensityFromMacro(macroSample, deckHeightFraction);
         density = mix(detailedDensity, density, distantDensity.blend);
       }
 //>>else
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      let erosionH = select(
+        deckHeightFraction,
+        heightFraction * 0.82,
+        activeFrontDeck && sampleAltM > deckTop - 600.0,
+      );
+      if (activeFrontDeck && clipmapSample.weight > 0.05 && stormSample.densityAdd <= 0.005) {
+        // Carve bold 350-1,100 m cumulonimbus cauliflower turrets on the occupied
+        // fine branch using crisp MIP-filtered cloudShapeTex (5.6x domain scale).
+        let cauliMip = clamp(log2(max(sampleDistance * 0.00008, 1.0)), 0.0, 1.4);
+        let shTurret = textureSampleLevel(
+          cloudShapeTex,
+          cloudNoiseSampler,
+          wrapCloudDensityDomain(densityCoordinates.shape * 5.6),
+          cauliMip,
+        );
+        localCauliFbm = shTurret.r * 0.50 + shTurret.g * 0.34 + shTurret.b * 0.16;
+        let skinW = mix(0.88, 0.16, smoothstep(0.16, 0.72, clipmapSample.density));
+        let turretCarve = (1.0 - smoothstep(0.28, 0.62, localCauliFbm)) * 0.58 * skinW * clipmapSample.weight;
+        macroSample.preErosion = clamp(remap(macroSample.preErosion, turretCarve, 1.0, 0.0, 1.0), 0.0, 1.0);
+      }
+      density = cloudDensityFromMacroClipmap(
+        macroSample,
+        erosionH,
+        clipmapSample.density,
+        clipmapSample.weight,
+        orbitalBlend,
+        activeFrontDeck,
+      );
+      if (activeFrontDeck) {
+        // Keep close/mid convective cold-front walls opaque and sculpted
+        // without hard density cliffs that introduce raymarch shell banding.
+        let coreBodyBoost = mix(1.04, 1.36, smoothstep(0.10, 0.56, clipmapSample.density));
+        density *= coreBodyBoost;
+      }
+//>>else
       density = cloudDensityFromMacro(macroSample, heightFraction);
+//>>endif
 //>>endif
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
         density = mix(density, primaryDensity.x, primaryDensity.y);
@@ -3258,7 +2636,7 @@ fn marchDeck(
 //>>endif
     } else {
       density = legacyCloudDensity(
-        samplePos, heightFraction, deckBottom, deckTop
+        samplePos, deckHeightFraction, deckBottom, deckTop
       );
     }
 //>>ifdef CLOUD_REGIONAL_CONDENSATE
@@ -3271,6 +2649,16 @@ fn marchDeck(
       density = mix(density, targetCondDensity, condSample.y);
     }
 //>>endif
+    if (stormSample.overrideWeight > 0.001) {
+      density = mix(density, stormSample.densityOverride, stormSample.overrideWeight);
+    }
+    density = max(density, stormSample.densityAdd);
+    // Nubis3 wispiness shear-feathering: high-wispiness upper decks & sheared edges
+    // soften dense cumulus puffs into lighter fibrous trails.
+    if (clipmapSample.weight > 0.05 && stormSample.densityAdd <= 0.005) {
+      let wispScale = mix(1.0, 1.0 - clipmapSample.wispiness * 0.28, clipmapSample.weight);
+      density = density * wispScale;
+    }
     var contributes = density > 0.001;
 //>>ifdef CLOUD_DENSITY_MOMENTS
     contributes = contributes || (distantDensity.blend > 0.0 && distantDensity.moments.x * distantDensity.densityFactor > 0.0);
@@ -3282,31 +2670,149 @@ fn marchDeck(
       let sunlight = cloudLocalSunlight(samplePos, sunDir);
       var lightOpticalDepth = 0.0;
       if (dot(sunlight, sunlight) > 0.0) {
+        if (orbitalBlend < 0.99) {
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+          let clipmapOwnsLighting =
+            activeFrontDeck &&
+            clipmapSample.weight > 0.72 &&
+            orbitalBlend < 0.35 &&
+            transmittance > 0.04 &&
+            stormSample.densityAdd <= 0.005;
+          if (!clipmapOwnsLighting) {
+//>>endif
 //>>ifdef CLOUD_CONTRIBUTION_LIGHTING
 //>>ifdef CLOUD_DENSITY_MOMENTS
-        let lightingWeight = 1.0;
+          let lightingWeight = 1.0;
 //>>else
-        let lightingWeight = cloudLightingBudgetWeight(density, curFineStep, transmittance, cosTheta);
+          let lightingWeight = cloudLightingBudgetWeight(density, curFineStep, transmittance, cosTheta);
 //>>endif
 //>>else
 //>>endif
 //>>ifdef CLOUD_DIRECTIONAL_LIGHTING
-        lightOpticalDepth = cloudDirectionalLight(
+          lightOpticalDepth = cloudDirectionalLight(
 //>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-          lightingWeight,
+            lightingWeight,
 //>>else
 //>>endif
-          heightFraction, deckBottom, deckTop, densityCoordinates, morphologyCoordinate);
+            deckHeightFraction, deckBottom, deckTop, densityCoordinates, morphologyCoordinate);
 //>>else
-        lightOpticalDepth = lightMarch(
+          lightOpticalDepth = lightMarch(
 //>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-          lightingWeight,
+            lightingWeight,
 //>>else
 //>>endif
-          samplePos, heightFraction, deckBottom, deckTop,
-          densityCoordinates, morphologyCoordinate,
-        );
+            samplePos, deckHeightFraction, deckBottom, deckTop,
+            densityCoordinates, morphologyCoordinate,
+          );
 //>>endif
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+          }
+          if (
+            clipmapSample.weight > 0.05 &&
+            orbitalBlend < 0.45 &&
+            transmittance > 0.04 &&
+            stormSample.densityAdd <= 0.005
+          ) {
+            let sunUpClip = dot(normalize(samplePos), sunDir);
+            let dClip1 = sampleCloudClipmapDensityFast(
+              sampleOffset + sunDir * 750.0,
+              sampleAltM + sunUpClip * 750.0,
+            );
+            let dClip2 = sampleCloudClipmapDensityFast(
+              sampleOffset + sunDir * 2400.0,
+              sampleAltM + sunUpClip * 2400.0,
+            );
+            // 3rd far clipmap tap (5.8 km) gives towering 12 km cold-front walls
+            // authentic multi-kilometer tower-on-tower self-shadowing.
+            let dClip3 = sampleCloudClipmapDensityFast(
+              sampleOffset + sunDir * 5800.0,
+              sampleAltM + sunUpClip * 5800.0,
+            );
+            // Subtract outer trilinear voxel skirt (0.18) so sun-facing turret
+            // skins stay luminous warm-white while shadowed leeward walls & canyons
+            // drop into deep cobalt-indigo occlusion.
+            let clipMacroTau = clamp(
+              (max(dClip1 - 0.18, 0.0) * 24.0 + max(dClip2 - 0.14, 0.0) * 82.0 + max(dClip3 - 0.12, 0.0) * 125.0)
+                * cloud.densityMultiplier * 0.21 * clipmapSample.weight,
+              0.0,
+              26.0,
+            );
+            var cauliSunTau = 0.0;
+            if (
+              usePlanetDensity &&
+              highPrecisionEnabled() &&
+              orbitalBlend < 0.35 &&
+              transmittance > 0.12 &&
+              density > 0.01
+            ) {
+              // Directional sun-slope + self-shadow across 2 MIP-filtered cauliflower
+              // taps at 5.6x domain scale (matching localCauliFbm exactly so fbm0 - localCauliFbm
+              // is a true directional finite-difference dome gradient with 0 extra fetches).
+              let sunMip = clamp(log2(max(sampleDistance * 0.00009, 1.0)), 0.0, select(2.2, 1.3, activeFrontDeck));
+              let shBase = densityCoordinates.shape * 5.6;
+              let shStep = sunShapePhasePerMeter * 5.6;
+              let st0 = textureSampleLevel(
+                cloudShapeTex,
+                cloudNoiseSampler,
+                wrapCloudDensityDomain(shBase + shStep * 190.0),
+                sunMip,
+              );
+              let st1 = textureSampleLevel(
+                cloudShapeTex,
+                cloudNoiseSampler,
+                wrapCloudDensityDomain(shBase + shStep * 880.0),
+                min(sunMip + 0.5, 3.0),
+              );
+              let fbm0 = st0.r * 0.50 + st0.g * 0.34 + st0.b * 0.16;
+              let fbm1 = st1.r * 0.50 + st1.g * 0.34 + st1.b * 0.16;
+              cauliDomeFacing = clamp(0.5 + (localCauliFbm - fbm0) * 4.2, 0.0, 1.0);
+              let slopeOcc0 = clamp((fbm0 - localCauliFbm) * 5.4, 0.0, 1.0);
+              let lobe1 = smoothstep(0.38, 0.76, fbm1) * smoothstep(0.08, 0.48, dClip1);
+              let occScale = (0.34 + 0.66 * max(clipmapSample.density, dClip1))
+                * max(cloud.densityMultiplier, 0.25) * clipmapSample.weight;
+              cauliSunTau = (slopeOcc0 * select(22.0, 26.0, activeFrontDeck) + lobe1 * select(18.0, 20.0, activeFrontDeck)) * occScale;
+            }
+            let fusedClipTau = cauliSunTau + clipMacroTau;
+            let aboveDeckW = select(
+              smoothstep(deckTop - 500.0, deckTop + 300.0, sampleAltM),
+              smoothstep(deckBottom, deckBottom + 1100.0, sampleAltM),
+              activeFrontDeck,
+            );
+            if (clipmapOwnsLighting) {
+              lightOpticalDepth = fusedClipTau;
+            } else {
+              lightOpticalDepth = mix(
+                max(lightOpticalDepth * 0.65, fusedClipTau * 0.75),
+                fusedClipTau,
+                aboveDeckW * 0.92,
+              );
+            }
+          }
+//>>endif
+        }
+        if (orbitalBlend > 0.001) {
+          let sunUp = max(dot(normalize(samplePos), sunDir), 0.08);
+          let deckThick = max(deckTop - deckBottom, 500.0);
+          let distToTop = min(max((1.0 - deckHeightFraction) * deckThick / max(sunUp, 0.22), 0.0), 1400.0);
+          let ridgeTau = orbitalRidgeOcc * (0.55 + 0.95 * (1.0 - sunUp)) * 34.0;
+          let orbitalOpticalDepth = density * (distToTop * 0.095 + min(curFineStep, 500.0) * 0.055) + ridgeTau;
+          lightOpticalDepth = mix(lightOpticalDepth, orbitalOpticalDepth, orbitalBlend);
+        }
+        if (stormSample.densityAdd > 0.005 || stormSample.overrideWeight > 0.05) {
+          // True 3D directional storm extinction (anvil-on-updraft & eyewall self-shadow)
+          // blended cleanly with analytic vertical fallback outside the extinction box.
+          let stormSunUp = max(dot(normalize(samplePos), sunDir), 0.16);
+          let stormRemaining = max((1.0 - heightFraction) * layerThickness, 0.0);
+          let altCurve = pow(max(1.0 - heightFraction, 0.0), 1.15);
+          let analyticStormTau = density * min(stormRemaining / stormSunUp, 14000.0) * (0.048 + 0.055 * altCurve);
+          let ext3d = sampleCloudStormExtinction(samplePos);
+          let stormOptical = mix(
+            analyticStormTau,
+            max(ext3d.x * 0.42, analyticStormTau * 0.28),
+            ext3d.y,
+          );
+          lightOpticalDepth = max(lightOpticalDepth, stormOptical);
+        }
       }
       // `powder` is the resolved tier's `powderStrength`, slot 172.
       // It was the literal 0.5 here while `CloudTierPreset.powderStrength`
@@ -3323,29 +2829,87 @@ fn marchDeck(
 //>>endif
       );
 
-      // Silver lining: enhanced scattering at cloud edges
+      // Directional optical-depth silver lining: bright forward-scattering rim
+      // around optically thin cloud edges facing the sun, instead of uniform flat glow.
+      let fwdRimCone = pow(max(cosTheta, 0.0), 8.0);
+      let opticalRim = exp(-lightOpticalDepth * effectiveAbsorption() * 1.45);
+      let densityRim = clamp(1.0 - density * 2.2, 0.12, 1.0);
       let silverLining = cloud.silverLiningIntensity
-                       * pow(clamp(1.0 - density * 3.0, 0.0, 1.0), 2.0);
+                       * (0.22 + 1.65 * fwdRimCone) * opticalRim * densityRim;
 
-      let scatteredLight = (msLight + silverLining) * cloud.sunIntensity;
+      // Nubis3 calibrated multi-scatter relief with soft-shoulder crown rolloff:
+      // blazing warm-ivory sunlit cauliflower crowns (~0.94-0.98) with modeled
+      // mid-lit slopes (0.58-0.82) and deep dramatic cobalt-indigo undersides (~0.18-0.32).
+      let effAbsBounce = effectiveAbsorption();
+      let bounceHeight = select(deckHeightFraction, heightFraction, activeFrontDeck);
+      let directSunLobe = exp(-lightOpticalDepth * effAbsBounce * select(1.95, 2.40, activeFrontDeck));
+      let multiScatterBleed = exp(-lightOpticalDepth * effAbsBounce * 0.42);
+      var cauliLobeRelief = 1.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      if (activeFrontDeck) {
+        let turretPeak = smoothstep(0.22, 0.74, localCauliFbm);
+        cauliLobeRelief = mix(0.32, 1.58, clamp(turretPeak * 0.46 + cauliDomeFacing * 0.66, 0.0, 1.0));
+      }
+//>>endif
+      let nubisPowderDarken = 1.0 - 0.36 * exp(-density * curFineStep * 0.055);
+      let rawDirectBounce = select(13.5, 14.5, activeFrontDeck) * directSunLobe * cauliLobeRelief * nubisPowderDarken;
+      let shapedDirectBounce = rawDirectBounce / (1.0 + rawDirectBounce * 0.068);
+      let sunlitBackscatterBounce = (1.0 - orbitalBlend)
+        * (shapedDirectBounce + select(0.56, 0.34, activeFrontDeck) * multiScatterBleed)
+        * (0.14 + 0.86 * smoothstep(0.05, 0.54, bounceHeight));
+      let scatteredLight = (msLight + silverLining + sunlitBackscatterBounce) * cloud.sunIntensity;
 
       // Height-based color gradient (darker base, brighter top)
 //>>ifdef CLOUD_WEATHER_VERTICAL
       var shadingHeight = macroSample.profileHeight;
       if (usePlanetDensity == false) {
-        shadingHeight = cloudRegionalProfile(samplePos, mix(deckBottom, deckTop, heightFraction),
+        shadingHeight = cloudRegionalProfile(samplePos, mix(deckBottom, deckTop, deckHeightFraction),
           makeWeatherChannels(1.0, 0.0, cloud.profileShape)).x;
       }
-      let cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, shadingHeight);
+      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, shadingHeight);
 //>>else
-      let cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, heightFraction);
+      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, bounceHeight);
 //>>endif
+      if (activeFrontDeck) {
+        var frontLobeContrast = 0.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+        frontLobeContrast = (localCauliFbm - 0.44) * 0.30 + (cauliDomeFacing - 0.5) * 0.44;
+//>>endif
+        let frontCol = mix(
+          vec3<f32>(0.11, 0.19, 0.37),
+          vec3<f32>(1.0, 0.992, 0.972),
+          clamp(smoothstep(0.05, 0.68, bounceHeight) * 0.24 + directSunLobe * 0.86 + frontLobeContrast, 0.0, 1.0),
+        );
+        cloudColor = mix(cloudColor, frontCol, 0.92);
+      }
+      // From orbit, top-down viewing observes sunlit upper cloud decks with
+      // sculpted 3D relief: cool sky-blue valley shadow on leeward slopes and
+      // crisp warm-white crests on sun-facing convective ridges.
+      let orbitalCrestMix = clamp(
+        smoothstep(0.08, 0.84, deckHeightFraction) * 0.46
+        + 0.54 * clamp(0.48 + orbitalRidgeFacing * 1.48 - orbitalRidgeOcc * 1.15, 0.0, 1.0),
+        0.0,
+        1.0,
+      );
+      let orbitalReliefColor = mix(
+        vec3<f32>(0.36, 0.49, 0.72),
+        vec3<f32>(1.0, 0.996, 0.988),
+        orbitalCrestMix,
+      );
+      cloudColor = mix(cloudColor, orbitalReliefColor, orbitalBlend * 0.88);
 
       // Accumulate. The view-ray extinction carries the same per-genus
       // profileExtinction the light march uses, so a genus that absorbs more is
       // also more opaque along the view ray: denser genera read consistently
       // darker and more opaque, thin genera wispier.
-      var sampleTransmittance = exp(-density * curFineStep * effectiveAbsorption());
+      // Two-regime wispy orbital extinction: thin outflow & open-cell marine decks
+      // stay gossamer translucent (alpha ~0.12..0.52) while frontal cores stay crisp.
+      let viewExtDensity = density * mix(
+        1.0,
+        mix(0.14, 0.64, clamp(density * 2.8, 0.0, 1.0)),
+        orbitalBlend * orbitalWispMask * 0.88,
+      );
+      var sampleTransmittance = exp(-viewExtDensity * curFineStep * effectiveAbsorption());
 //>>ifdef CLOUD_DENSITY_MOMENTS
       if (distantDensity.blend > 0.0) {
         // Correlated column moments retain clear area across fine intervals.
@@ -3464,13 +3028,72 @@ fn marchDeck(
         heightFraction,
         cosTheta
       );
-      weightedColor += (cloudColor * sunlight * scatteredLight +
-                       ambient * cloudLocalDaylight(samplePos, sunDir))
-                     * specialTint * sampleWeight;
+      // Nubis3 Dimensional-Profile volumetric crevice AO + vertical overhead AO + thin-edge inner scatter glow.
+      var dimAo = 1.0;
+      var innerEdgeGlow = 0.0;
+      if (clipmapSample.weight > 0.05) {
+        let dp = clamp(clipmapSample.density, 0.0, 1.0);
+        let vertAo = mix(0.46, 1.06, pow(clamp(bounceHeight, 0.0, 1.0), 0.72));
+        let coreAo = mix(0.48, 1.08, pow(clamp(1.0 - dp * 0.85, 0.0, 1.0), 0.72));
+        dimAo = mix(1.0, coreAo * vertAo, clipmapSample.weight);
+        innerEdgeGlow = smoothstep(0.34, 0.05, dp) * clipmapSample.weight
+          * pow(max(cosTheta, 0.0), 3.0) * opticalRim * 0.24 * cloud.sunIntensity;
+      }
+      let lightningRadiance = vec3<f32>(0.74, 0.86, 1.48) * stormSample.lightningGlow;
+      // Daylight-gated satellite cloud-top scattering in orbit: multi-scattered
+      // optically thick cloud tops reflect sunlit Lambertian radiance toward the
+      // spaceborne camera while smoothly crossing the sunset terminator to dark.
+      let localDaylight = cloudLocalDaylight(samplePos, sunDir);
+      let sampleSunDot = dot(normalize(samplePos), sunDir);
+      let sampleSunUp = max(sampleSunDot, 0.0);
+      let topRelief = mix(0.26, 1.48, deckHeightFraction)
+        * clamp(1.0 + 0.95 * orbitalRidgeFacing - 0.82 * orbitalRidgeOcc, 0.14, 2.25)
+        * exp(-lightOpticalDepth * effectiveAbsorption() * 0.38);
+      let orbitalDiffuseTop = orbitalBlend
+        * (0.22 + 1.55 * pow(sampleSunUp, 0.62))
+        * topRelief
+        * cloud.sunIntensity;
+      let orbitalTwilightW = orbitalBlend
+        * smoothstep(-0.06, 0.04, sampleSunDot)
+        * (1.0 - smoothstep(0.08, 0.24, sampleSunDot));
+      let orbitalTwilightGlow = vec3<f32>(0.68, 0.32, 0.16)
+        * orbitalTwilightW * topRelief * cloud.sunIntensity;
+      let orbitalSatelliteLift = mix(
+        1.0,
+        1.05,
+        orbitalBlend * smoothstep(0.05, 0.35, localDaylight),
+      );
+      // Subtle nocturnal starlight / moonlit airglow floor on orbital nightside
+      // clouds (eclipse-scaled via ambientIntensity, exposure-compensated so
+      // low exposure for sunIntensity=10 does not crush night clouds to black).
+      let nightHemisphereW =
+        (1.0 - smoothstep(-0.08, 0.04, sampleSunDot)) *
+        smoothstep(0.0, 0.5, orbitalBlend) *
+        clamp(cloud.ambientIntensity * 2.5, 0.0, 1.0);
+      let invCloudExp = 1.0 / max(cloud.exposure, 0.08);
+      let nocturnalAirglow =
+        vec3<f32>(0.092, 0.162, 0.315) * invCloudExp *
+        nightHemisphereW *
+        mix(0.75, 1.25, deckHeightFraction);
+      weightedColor += ((cloudColor * sunlight * (scatteredLight + innerEdgeGlow + orbitalDiffuseTop) +
+                       orbitalTwilightGlow +
+                       ambient * dimAo * localDaylight + nocturnalAirglow) * orbitalSatelliteLift
+                     * specialTint + lightningRadiance) * sampleWeight;
       transmittance *= sampleTransmittance;
     }
 
-    interval = min(interval + 1.0, f32(steps));
+    // Budget-safe uniform fine stepping: keeps 0.5-interval storm & active front
+    // resolution consistent across entry and interior (zero anvil stipple/banding).
+    let nextInterval = min(interval + fineStepFrac, f32(effectiveSteps));
+    let remainingIters = maxIter - guard;
+    let remainingSteps = i32(ceil(max(f32(effectiveSteps) - nextInterval, 0.0)));
+    let nearFrontFracNext = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
+    nextFineStepFrac = select(
+      select(1.0, nearFrontFracNext, activeFrontDeck && remainingIters > remainingSteps + 8),
+      0.5,
+      stormActiveDeck && remainingIters > remainingSteps + 8,
+    );
+    interval = nextInterval;
     processedInterval = interval;
     t = min(fineBoundary, tEnd);
     tProcessed = t;
@@ -3573,16 +3196,25 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
 //>>else
 
 //>>ifdef CLOUD_WEATHER_VERTICAL
-  let deckBottom = cloud.deckBoundsLow.x;
-  let deckTop = cloud.deckBoundsLow.y;
+  var deckBottom = cloud.deckBoundsLow.x;
+  var deckTop = cloud.deckBoundsLow.y;
 //>>else
-  let deckBottom = cloud.cloudLayerBottom;
-  let deckTop = cloud.cloudLayerTop;
+  var deckBottom = cloud.cloudLayerBottom;
+  var deckTop = cloud.cloudLayerTop;
 //>>endif
 
-  // The same oblate boundaries the visible march intersects. The map stays
-  // single-shell — the cast shadow tracks the primary cloud layer — so the deck
-  // bounds are that layer's.
+  // The same oblate boundaries the visible march intersects. Expand when tall
+  // storm stamps are active so Supercells and Hurricanes cast shadows cleanly.
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  if (cloudClipmap.flagsAndStorms.y > 0.5) {
+    if (cloudClipmap.flagsAndStorms.w > deckTop) {
+      deckTop = cloudClipmap.flagsAndStorms.w;
+    }
+    if (cloudClipmap.reserved0.x < deckBottom) {
+      deckBottom = cloudClipmap.reserved0.x;
+    }
+  }
+//>>endif
   let innerAxes = cloudShellAxes(deckBottom);
   let outerAxes = cloudShellAxes(deckTop);
   let innerInverseAxes = vec3<f32>(1.0) / innerAxes;
@@ -3642,6 +3274,38 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   }
 //>>endif
 //>>endif
+  // Fast 1-tap planetary synoptic shadow path when camera is in orbit (> 250 km)
+  // with weather map active and no active hero storm stamps.
+  if (cloudShadow.sunDirAndSteps.w <= 1.5 && cloud.weatherMapEnabled > 0.5) {
+    let tMid = 0.5 * (tStart + tEnd);
+    let sampleRelative = columnRelative + rayDir * tMid;
+    let shadowWorldPos = (sampleRelative - centerHigh) - centerLow;
+    let shUnit = normalize(shadowWorldPos);
+    let sunElevS = dot(shUnit, sunDir);
+    let sunGateS = smoothstep(0.03, 0.24, sunElevS);
+    if (sunGateS <= 0.001) {
+      return 0.0;
+    }
+    let wuvS = worldToWeatherUV(shadowWorldPos);
+//>>ifdef CLOUD_WEATHER_TRANSITION
+    let wsS = cloudWeatherTransitionSample(wuvS);
+//>>else
+    let wsS = textureSampleLevel(weatherTex, weatherSampler, wuvS, 0, 0.0);
+//>>endif
+    let effCovS = clamp(wsS.r * cloud.weatherStrength, 0.0, 1.0);
+    let synCovS = smoothstep(0.03, 0.94, effCovS);
+    let advPhaseS = vec3<f32>(cloud.windDirection.x, cloud.windDirection.y, 0.35)
+      * (cloud.windSpeed * cloud.time * 1.0e-5);
+    let fbmS = cloudOrbitalPlanetaryFbm(shUnit, advPhaseS);
+    let fbmShadowMask = smoothstep(1.0 - synCovS, min(1.0 - synCovS + 0.35, 1.0), fbmS)
+      * smoothstep(0.12, 0.48, synCovS);
+    let colThickS = min(tEnd - tStart, 3600.0);
+    // Output true density-length optical depth matching the non-orbital path
+    // so consumers applying exp(-tau * 0.04) render crisp 25-55% orbital drop-shadows.
+    let planetaryTau = fbmShadowMask * fbmShadowMask * (0.45 + 0.55 * wsS.g)
+      * colThickS * cloud.densityMultiplier * 0.036 * sunGateS;
+    return clamp(planetaryTau, 0.0, 90.0);
+  }
   let steps = max(2, i32(cloudShadow.sunDirAndSteps.w));
   let stepSize = (tEnd - tStart) / f32(steps);
   var opticalDepth: f32 = 0.0;
@@ -3653,7 +3317,7 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
         sampleRelative, centerHigh, centerLow,
         innerInverseAxes, outerInverseAxes
       );
-      opticalDepth += cloudDensityRelativeWithFootprint(
+      var baseD = cloudDensityRelativeWithFootprint(
         sampleRelative,
         centerHigh,
         centerLow,
@@ -3661,7 +3325,23 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
         deckBottom,
         deckTop,
         stepSize,
-      ) * stepSize;
+      );
+      let shadowWorldPos = cloud.cameraPosition + sampleRelative;
+      let shadowAltM = mix(deckBottom, deckTop, hf);
+      let shadowClip = sampleCloudClipmapOverlay(shadowWorldPos, shadowAltM);
+      if (shadowClip.weight > 0.001) {
+        let clipGateS = smoothstep(0.0, 0.06, shadowClip.density);
+        let clipTargetD = mix(baseD, shadowClip.density * cloud.densityMultiplier * 0.86, 0.42) * clipGateS;
+        baseD = mix(baseD, clipTargetD, shadowClip.weight);
+      }
+      let shadowStorm = evaluateCloudStormStamps(
+        shadowWorldPos,
+        hf,
+        deckBottom,
+        deckTop,
+      );
+      let combinedD = max(mix(baseD, shadowStorm.densityOverride, shadowStorm.overrideWeight), shadowStorm.densityAdd);
+      opticalDepth += combinedD * stepSize;
     } else {
       let samplePos = cloud.cameraPosition + sampleRelative;
       let hf = ellipsoidShellHeightFraction(

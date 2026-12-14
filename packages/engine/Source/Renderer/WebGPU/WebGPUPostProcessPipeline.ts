@@ -311,14 +311,52 @@ export class WebGPUPostProcessPipeline {
 
   _isDestroyed = false;
 
+  // True when the object handed to the constructor, which is the WebGPU
+  // context in the scene renderer, was created with `pruneFrustumSliceWork`.
+  // Only then may an enabled but inert sun stage stop holding the chain.
+  private readonly _pruneInertSunStages: boolean;
+
   constructor(timestampProvider?: WebGPUPassTimestampProvider) {
     this._timestampProvider = timestampProvider ?? null;
+    this._pruneInertSunStages =
+      (
+        timestampProvider as
+          { _options?: { pruneFrustumSliceWork?: boolean } } | undefined
+      )?._options?.pruneFrustumSliceWork === true;
   }
 
   /**
    * Whether any post-processing stages or effects are enabled.
    */
   get hasActiveStages(): boolean {
+    // The halo alone must be able to keep the chain alive: on a default scene
+    // with no other effect enabled it is the only stage between the scene
+    // framebuffer and the canvas that draws anything.
+    if (this._sunHaloEffect?.enabled) return true;
+    if (this._sunBloomEffect?.enabled) return true;
+    return this._hasNonSunActiveStages;
+  }
+
+  /**
+   * The answer the identity-blit decision and the renderer's chain bypass
+   * read. It equals `hasActiveStages` unless the context was created with
+   * `pruneFrustumSliceWork`; with that option an enabled sun stage counts
+   * only while it would draw something.
+   */
+  get hasNonInertActiveStages(): boolean {
+    if (!this._pruneInertSunStages) {
+      return this.hasActiveStages;
+    }
+    if (this._sunHaloEffect?.enabled && !this._sunHaloEffect.inert) {
+      return true;
+    }
+    if (this._sunBloomEffect?.enabled && !this._sunBloomEffect.inert) {
+      return true;
+    }
+    return this._hasNonSunActiveStages;
+  }
+
+  private get _hasNonSunActiveStages(): boolean {
     if (this._tonemapStage?.enabled) return true;
     if (this._colorGradingStage?.enabled) return true;
     if (this._fxaaStage?.enabled) return true;
@@ -328,11 +366,6 @@ export class WebGPUPostProcessPipeline {
     if (this._aoEffect?.enabled) return true;
     if (this._dofEffect?.enabled) return true;
     if (this._godRayEffect?.enabled) return true;
-    // The halo alone must be able to keep the chain alive: on a default scene
-    // with no other effect enabled it is the only stage between the scene
-    // framebuffer and the canvas that draws anything.
-    if (this._sunHaloEffect?.enabled) return true;
-    if (this._sunBloomEffect?.enabled) return true;
     if (this._heatShimmerEffect?.enabled) return true;
     if (this._coldOpticsEffect?.enabled) return true;
     if (this._aerialPerspectiveEffect?.enabled) return true;
@@ -805,7 +838,7 @@ export class WebGPUPostProcessPipeline {
       // pipeline is the ONLY path that copies it to the visible canvas.
       // Without this guard the canvas stays black when no effects are on.
       if (
-        !this.hasActiveStages &&
+        !this.hasNonInertActiveStages &&
         !this._autoExposure?.enabled &&
         (fg?.auxiliaryNodes.length ?? 0) === 0
       ) {

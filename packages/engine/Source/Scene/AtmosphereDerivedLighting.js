@@ -315,7 +315,12 @@ function applySceneAtmosphereDerivedLighting(scene, frameState) {
   }
   const sunDirectionWC = scene._context?.uniformState?.sunDirectionWC;
   const cameraPositionWC = scene.camera?.positionWC;
-  if (!defined(sunDirectionWC) || !defined(cameraPositionWC)) {
+  if (
+    !defined(sunDirectionWC) ||
+    !defined(cameraPositionWC) ||
+    Cartesian3.magnitudeSquared(sunDirectionWC) <= 1.0e-12 ||
+    Cartesian3.magnitudeSquared(cameraPositionWC) <= 1.0e-12
+  ) {
     return false;
   }
 

@@ -11,13 +11,21 @@
         <td><input type="checkbox" data-bind="checked: enabled" /></td>
       </tr>
       <tr>
+        <td>Google 3D Tiles</td>
+        <td><input type="checkbox" data-bind="checked: google3DTiles" /></td>
+      </tr>
+      <tr>
+        <td>3D Buildings (OSM)</td>
+        <td><input type="checkbox" data-bind="checked: osmBuildings" /></td>
+      </tr>
+      <tr>
         <td>Max Distance</td>
         <td>
           <input
             type="range"
-            min="10"
-            max="200"
-            step="1"
+            min="50"
+            max="2000"
+            step="10"
             data-bind="value: maxDistance, valueUpdate: 'input'"
           />
           <span data-bind="text: maxDistance"></span>

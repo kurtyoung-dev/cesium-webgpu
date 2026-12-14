@@ -176,6 +176,24 @@ export function updateAerialPerspectiveFrameData(
   fx.setSkyViewView(lut?.skyViewView ?? null);
   fx.setMultipleScatterView(lut?.multipleScatterView ?? null);
   fx.setUseMultiScatterLut(envMapMultiScatter);
+  const extLut = (
+    sceneAny?.context?.performanceManager as
+      | {
+          getAtmosphereExtendedLUTViews?: () => {
+            transmittanceWarpedView?: GPUTextureView | null;
+            multiScatterPsiView?: GPUTextureView | null;
+            hillaireStaticReady?: boolean;
+            hillaireSkyViewActive?: boolean;
+          } | null;
+        }
+      | undefined
+  )?.getAtmosphereExtendedLUTViews?.();
+  fx.setHillaireLutViews(
+    extLut?.transmittanceWarpedView ?? null,
+    extLut?.multiScatterPsiView ?? null,
+    extLut?.hillaireStaticReady === true &&
+      extLut?.hillaireSkyViewActive === true,
+  );
 
   // The opt-in froxel path bakes a 32³ volume and replaces the analytic
   // per-pixel march with one trilinear fetch. The default false gate retains

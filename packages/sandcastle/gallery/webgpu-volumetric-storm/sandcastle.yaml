@@ -1,0 +1,9 @@
+title: Volumetric Clouds & 3D Storm Formations
+description: Flight-sim volumetric 3D cloud deck with 3-ring toroidal clipmap, dedicated high-altitude Cirrus ice deck, golden-hour silver lining, global cloud shadows, and localized 3D storm formations (Supercell Anvil with internal volumetric lightning, Category 5 Hurricane, and EF-4 Tornado Vortex).
+labels:
+  - Atmosphere
+  - Clouds
+  - Weather
+  - Showcases
+  - WebGPU
+thumbnail: thumbnail.jpg

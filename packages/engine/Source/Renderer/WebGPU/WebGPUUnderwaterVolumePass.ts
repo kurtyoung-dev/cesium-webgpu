@@ -169,7 +169,12 @@ fn evaluateUnderwaterCompositeColor(uv: vec2<f32>) -> vec4<f32> {
     params.seaSurfaceRelCamY,
     sample.w
   );
-  return vec4<f32>(max(sample.xyz * mask, vec3<f32>(0.0)), 0.0);
+  // Amphibious waterline meniscus shimmer band across [0.05..0.75] m dive crossing.
+  let meniscusProximity = (1.0 - smoothstep(0.08, 0.75, params.submergedDepthM)) * smoothstep(0.05, 0.14, params.submergedDepthM);
+  let meniscusBand = exp(-abs(rayUp - 0.04) * 28.0) * meniscusProximity;
+  let meniscusRipple = 0.72 + 0.28 * sin(uv.x * 46.0 + params.uvOffsetX * 18.0) * cos(uv.y * 28.0 - params.uvOffsetY * 14.0);
+  let meniscusGlow = vec3<f32>(0.16, 0.56, 0.66) * (meniscusBand * meniscusRipple * max(params.sunIntensity, 0.2) * params.cloudTransmittance * 0.42);
+  return vec4<f32>(max(sample.xyz * mask + meniscusGlow, vec3<f32>(0.0)), 0.0);
 }
 
 @fragment

@@ -762,9 +762,10 @@ test("N3/H1 have no subject on this tree: the aerial reads no sky-view row, and 
   const reads = [...march.matchAll(/cloudSampleSkyViewLut\(([^)]*)\)/g)].map(
     (m) => m[1].replace(/\s+/g, " ").trim(),
   );
-  // The definition's own parameter list, then the up and down ambient reads
-  // (V exactly 1 and 0: edge rows, never a half texel).
-  assert.deepEqual(reads.slice(1).sort(), [
+  // The up and down ambient reads (V exactly 1 and 0: edge rows, never a half
+  // texel). The definition lives in CloudLightingAndTransport.wgsl; a typed
+  // parameter list (one with a `:`) is a definition, not a read, wherever it is.
+  assert.deepEqual(reads.filter((args) => !args.includes(":")).sort(), [
     "localUp, -localUp, sunDir",
     "localUp, localUp, sunDir",
   ]);

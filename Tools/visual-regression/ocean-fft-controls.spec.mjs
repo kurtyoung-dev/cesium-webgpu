@@ -202,15 +202,20 @@ test("GL-03a vertex wake is zero with 0 emitters and responds when an emitter is
   const zeroWake = evalWakesZero(vec(-35, 11, -20), 1.0);
   assert.equal(zeroWake.x, 0.0);
   assert.equal(zeroWake.y, 0.0);
+  // Open water: the shoreline term adds no offset and keeps full amplitude.
+  const vShore = vec4(0, 0, 0, 1);
   for (const [dispY, amp, drop] of [
     [1.7, 0.8, -0.002],
     [-0.4, 1.0, -3.5],
     [0.0, 0.25, 0.0],
   ]) {
+    const effAmp = evalBinding("vertexMain", "effAmp", { amp, vShore });
     const up = evalBinding("vertexMain", "up", {
       disp: vec4(0.3, dispY, -0.2, 0.1),
       wakeVertex: zeroWake,
       amp,
+      effAmp,
+      vShore,
       drop,
     });
     assert.ok(Math.abs(up - (dispY * amp + drop)) < 1e-12);
@@ -246,9 +251,15 @@ test("GL-03b hard-coded (85, 140) Kelvin scaffold is removed in favor of storage
 });
 
 test("GL-03c fragment foam combines advected persistentFoam, Jacobian folding, and wake foam", () => {
+  // The advected foam and the Jacobian fold both enter scaled by the basin
+  // fetch; the advected foam is first divided back by the foam strength.
   assert.match(
     wgslFunction("shadeOceanFragment"),
-    /let foam = composeOceanFragmentFoam\(\s*persistentFoam,\s*dispCenter,\s*wakeFragment\.y,/,
+    /let persistentFoamUnscaled = persistentFoam \/ max\(ocean\.foamStrength, 1\.0\);/,
+  );
+  assert.match(
+    wgslFunction("shadeOceanFragment"),
+    /let foam = composeOceanFragmentFoam\(\s*persistentFoamUnscaled \* basinFetch,\s*dispCenter \* vec4<f32>\(1\.0, 1\.0, 1\.0, basinFetch\),\s*wakeFragment\.y,/,
   );
   const fn = compileFunction(oceanSurfaceWgsl, "composeOceanFragmentFoam", {});
   const dc = vec4(0, 0, 0, 0.5);
@@ -407,10 +418,15 @@ test("GL-07e a pressure change moves the surge but does not regenerate the spect
 // The renderer is TypeScript with transitive imports Node cannot strip, so the
 // functions that own the pipeline lifecycle are lifted out of the shipped
 // source, stripped of types and run against a device whose creations reject.
+// They live in WebGPUOceanPipelineSetup.ts (requestOceanComputePipelines,
+// tryResolveOceanRenderPipeline); the per-frame guard stays in the renderer.
 
 const rendererTs = readEngine("Renderer/WebGPU/WebGPUOceanRenderer.ts");
 const lifecycleTs = readEngine("Renderer/WebGPU/WebGPUOceanLifecycle.ts");
-const oceanPipelineLifecycleSrc = `${lifecycleTs}\n${rendererTs}`;
+const pipelineSetupTs = readEngine(
+  "Renderer/WebGPU/WebGPUOceanPipelineSetup.ts",
+);
+const oceanPipelineLifecycleSrc = `${lifecycleTs}\n${pipelineSetupTs}`;
 
 /**
  * The full text of a top-level function declaration.
@@ -453,14 +469,14 @@ const { stripTypeScriptTypes } = await import("node:module");
 function compileLifecycle(src, fakeConsole) {
   const code = [
     "reportOceanPipelineFailure",
-    "requestComputePipelines",
-    "tryResolveRenderPipeline",
+    "requestOceanComputePipelines",
+    "tryResolveOceanRenderPipeline",
   ]
     .map((n) => extractTsFunction(src, n))
     .join("\n");
   const js = stripTypeScriptTypes(code);
   return vm.compileFunction(
-    `${js}\nreturn { requestComputePipelines, tryResolveRenderPipeline };`,
+    `${js}\nreturn { requestComputePipelines: requestOceanComputePipelines, tryResolveRenderPipeline: tryResolveOceanRenderPipeline };`,
     ["console"],
   )(fakeConsole);
 }
@@ -650,11 +666,12 @@ test("GL-05g the per-frame path stops on a terminal failure, and the dead flag i
   assert.ok(!rendererTs.includes("computePipelinesPending"));
   assert.ok(!rendererTs.includes("pipelineGeneration"));
   assert.ok(!lifecycleTs.includes("pipelineGeneration"));
+  assert.ok(!pipelineSetupTs.includes("pipelineGeneration"));
   const update = extractTsFunction(rendererTs, "updateWebGPUOcean");
   const guardRe =
     /if \(cache\.computePipelinesFailed \|\| draw\.renderPipelineFailed\) \{\s*(?:\/\/[^\n]*\n\s*)*return;\s*\}/;
   const guard = update.search(guardRe);
-  const resolve = update.indexOf("tryResolveRenderPipeline(");
+  const resolve = update.indexOf("tryResolveOceanRenderPipeline(");
   assert.ok(guard > 0 && guard < resolve, "the guard must precede the request");
 });
 

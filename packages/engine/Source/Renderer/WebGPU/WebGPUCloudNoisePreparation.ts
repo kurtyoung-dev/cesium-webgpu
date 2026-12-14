@@ -105,7 +105,7 @@ export class CloudNoisePreparation {
     const resources = buildCloudNoiseResources(
       this.device,
       128,
-      32,
+      64,
       perlinWorley,
       request.pipelines,
     );

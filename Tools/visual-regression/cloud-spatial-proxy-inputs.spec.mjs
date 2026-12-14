@@ -63,7 +63,8 @@ test("local noise leases retain the exact non-copyable full-mip value and PW epo
   assert(held);
   assert.equal(held.shape, first.noise.shapeTexture);
   assert.equal(held.shapeView.mipLevelCount, 8);
-  assert.equal(held.detailView.mipLevelCount, 6);
+  // The detail noise bakes at 64³: a full chain is seven levels.
+  assert.equal(held.detailView.mipLevelCount, 7);
   assert.equal(first.owner.retain(first.noise, true), null);
   let next;
   for (let i = 0; i < 20 && !next; i++) {

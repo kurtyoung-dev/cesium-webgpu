@@ -438,6 +438,7 @@ const TILE_LOOP_REAL = [
   // tier's deficit, and the central pipeline cache, as the renderer has them.
   "WebGPUGlobeSurfaceCameraUB.ts",
   "WebGPUGlobeSurfaceCameraBlocksUB.ts",
+  "WebGPUOceanWeatherCoupling.ts",
   "WebGPUGlobeSurfaceWaterUB.ts",
   "WebGPUCloudShadowFrame.ts",
   "WebGPURenderPipelineCache.ts",

@@ -120,6 +120,8 @@ function getRealGlobeUbPackers() {
     const realAllowlist = [
       "WebGPUGlobeSurfaceCameraUB.ts",
       "WebGPUGlobeSurfaceCameraBlocksUB.ts",
+      // The camera-blocks packer reads the storm lightning bounce (0 with no storm).
+      "WebGPUOceanWeatherCoupling.ts",
       "WebGPUGlobeSurfaceWaterUB.ts",
       "WebGPUGlobeSurfaceTileUB.ts",
       "WebGPUGlobeSurfaceTileBlocksUB.ts",
@@ -323,10 +325,13 @@ function buildOceanWorldLockEvaluator(wgslEnhanced) {
     "var waveN =",
     "euv",
   );
+  // The block stops before the hydro-flow read (binding 14); the probe binds
+  // the hydro locals at their values with no hydro source (header0.x = 0:
+  // flow inactive, zero current).
   const worldRepBlock = sliceBetween(
     body,
     "let worldRep1 =",
-    "if (showOceanWaves && waveIntensityFade > 1.0e-5)",
+    "let hydroFlowActive = hydroFlowBuffer.header0.x > 0.5;",
     "worldRep",
   );
   const stochasticBlock = sliceBetween(
@@ -362,6 +367,10 @@ function buildOceanWorldLockEvaluator(wgslEnhanced) {
   let waveN = baseWaveN;
   let waveTangentSlope = baseWaveN.xy;
   ${worldRepBlock}
+  let hydroFlowActive = false;
+  let hydroFlow = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  let hydroCosLatInv = 1.0;
+  let oceanCurrentShift = vec2<f32>(0.0, 0.0);
   let wRot1: f32 = 0.6;
   let wRot2: f32 = 0.6;
   ${stochasticBlock}

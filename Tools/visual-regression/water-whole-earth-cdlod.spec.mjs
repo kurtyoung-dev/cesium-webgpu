@@ -139,15 +139,16 @@ test("1. Whole-Earth [-180°, +180°] binary quadtree roots, horizon/frustum cul
 });
 
 function assertHalfAnglePrecisionOnSource(cdlodWgslSource) {
-  const evalHalfAngleWgsl = compileFunction(
-    stripComments(cdlodWgslSource),
-    "evaluateWgs84HalfAngleOffset",
-    {
-      __round: Math.fround,
-      __functions: WGSL_F32_TRIG,
-    },
-  );
-  return evalHalfAngleWgsl;
+  // `evaluateWgs84HalfAngleOffset` calls the shader's own helper
+  // `oceanExactSmallSin`; the evaluator runs one function at a time, so the
+  // helper is compiled from the same source and handed over like `sin`.
+  const source = stripComments(cdlodWgslSource);
+  const env = { __round: Math.fround, __functions: WGSL_F32_TRIG };
+  const oceanExactSmallSin = compileFunction(source, "oceanExactSmallSin", env);
+  return compileFunction(source, "evaluateWgs84HalfAngleOffset", {
+    ...env,
+    __functions: { ...WGSL_F32_TRIG, oceanExactSmallSin },
+  });
 }
 
 test("2. Curved WGS84 half-angle RTE reconstruction in OceanSurface.wgsl achieves < 1 mm error at sea level and 437 km ISS orbit", async () => {
@@ -475,7 +476,10 @@ test("4. Ship hull waterplane OBB wave exclusion (packOceanHullExclusions + Ocea
         cdlodLeaves.length,
         "CDLOD ocean draw command must emit one instance per active quadtree leaf",
       );
-      assert.equal(cmd.indexCount, 64 * 64 * 6);
+      assert.equal(
+        cmd.indexCount,
+        qtMod.CDLOD_GRID_QUADS * qtMod.CDLOD_GRID_QUADS * 6,
+      );
     }
   }
 });

@@ -373,6 +373,15 @@ const STANDALONE_COMPUTE = [
   },
   // The r8unorm shape sidecar's pack; its owner compiles the text as is.
   { module: "CloudShapeRedPack", owner: "WebGPUCloudSampledShape.ts" },
+  // The toroidal clipmap's compute kernels and its storm volumes, compiled as
+  // is by their owners and only while the clipmap option is on.
+  { module: "CloudClipmapUpdate", owner: "WebGPUCloudToroidalClipmap.ts" },
+  { module: "CloudClipmapSdf", owner: "WebGPUCloudToroidalClipmap.ts" },
+  {
+    module: "CloudStormExtinctionVolume",
+    owner: "WebGPUCloudStormExtinction.ts",
+  },
+  { module: "CloudStormNvdfBake", owner: "WebGPUCloudStormNvdf.ts" },
 ]
   .map((entry) => ({ ...entry, module: `${COMPUTE}/${entry.module}` }))
   .filter(({ module }) => exists(`${module}.wgsl`));

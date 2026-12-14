@@ -5,6 +5,7 @@ import * as Cesium from "cesium";
 // change.
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   contextOptions: { renderer: "webgpu" },
+  shouldAnimate: true,
 });
 
 const POINT_COUNT = 50000;
@@ -15,6 +16,7 @@ viewer.scene.primitives.add(collection);
 
 const material = new Cesium.BufferPointMaterial({
   color: Cesium.Color.fromCssColorString("#ffd700"),
+  size: 3.0,
 });
 
 // Distribute points across a 200km x 200km grid centered over SF
@@ -48,10 +50,10 @@ const toolbar = document.getElementById("toolbar");
 Cesium.knockout.applyBindings(viewModel, toolbar);
 
 viewer.camera.flyTo({
-  destination: Cesium.Cartesian3.fromDegrees(-122.4194, 37.7749, 200000),
+  destination: Cesium.Cartesian3.fromDegrees(-122.4194, 37.62, 110000),
   orientation: {
     heading: 0,
-    pitch: Cesium.Math.toRadians(-60),
+    pitch: Cesium.Math.toRadians(-45),
     roll: 0,
   },
   duration: 0,

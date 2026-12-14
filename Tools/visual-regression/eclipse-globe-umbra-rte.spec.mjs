@@ -2017,9 +2017,22 @@ test("private capture flushes staged UBO bytes before its mid-frame submit", () 
     "Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts",
   );
 
+  // The staged-UBO flush comes first. The upload ring flushed after it exists
+  // only under the frameUploadRing context option (the two checks below), so
+  // without the option the ring flush yields null and nothing more is submitted.
   assert.match(
     context,
-    /flushPendingUniformUploads\(\): void \{\s*this\._uniformAllocator\?\.flush\(\);\s*\}/,
+    /flushPendingUniformUploads\(\): void \{\s*this\._uniformAllocator\?\.flush\(\);\s*const uploadCmd =\s*this\._frameUploadRing\?\.flushToCommandBuffer\(\) \?\? null;\s*if \(uploadCmd && this\._device\) \{\s*this\._device\.queue\.submit\(\[uploadCmd\]\);\s*\}\s*\}/,
+  );
+  assert.match(
+    context,
+    /if \(this\._options\?\.frameUploadRing === true\) \{\s*if \(!this\._frameUploadRing && this\._device\) \{\s*this\._frameUploadRing = new WebGPUFrameUploadRing\(this\._device\);\s*\}/,
+    "the upload ring must be created only under the frameUploadRing option",
+  );
+  assert.equal(
+    context.split("new WebGPUFrameUploadRing(").length - 1,
+    1,
+    "the context must create the upload ring in one place, the gated one",
   );
   const uniformFlush = capture.indexOf("ctx.flushPendingUniformUploads?.()");
   const mipFlush = capture.indexOf(
@@ -2093,7 +2106,10 @@ test("uniform ring and retained capture snapshots cannot survive device teardown
   );
   assert.match(
     destroy,
-    /this\._pendingTextureMipJobs\.length = 0;\s*this\._pendingTextureMipJobKeys = new WeakMap\(\);\s*this\._isDestroyed = true;/,
+    // Between the detach and the terminal flag stands only the reset of the
+    // pre-frame command buffers under singleFrameSubmit: an array truncation,
+    // which cannot throw.
+    /this\._pendingTextureMipJobs\.length = 0;\s*this\._pendingTextureMipJobKeys = new WeakMap\(\);\s*if \(this\._options\?\.singleFrameSubmit === true\) \{\s*this\._pendingPreFrameCommandBuffers\.length = 0;\s*\}\s*this\._isDestroyed = true;/,
     "terminal state and pending mip ownership must detach before cleanup can throw",
   );
   assert.match(

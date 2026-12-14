@@ -1290,6 +1290,24 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   },
   {
     relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileFastPath.ts",
+    identifier: "enabled",
+    count: 3,
+    scope: "non-celestial-alias",
+    reason:
+      "the render-bundle tile packer, reached only under scene.useGlobeRenderBundles, repeats the tile packer's own reads: fog.enabled, and the globe's ClippingPlaneCollection.enabled and ClippingPolygonCollection.enabled, which their constructors default to true (a globe clips only when it carries a non-empty collection)",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileFastPath.ts",
+    identifier: "enableNightLights",
+    count: 1,
+    scope: "delegated-getter",
+    reason:
+      "the render-bundle tile packer, reached only under scene.useGlobeRenderBundles, reads the same delegated Globe flag as WebGPUGlobeSurfaceTileUB.ts by the same convention",
+  },
+  {
+    relativePath:
       "packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js",
     identifier: "enableNightLights",
     count: 1,

@@ -68,6 +68,7 @@ import {
  * @property {boolean} [cullWithChildrenBounds=true] Optimization option. Whether to cull tiles using the union of their children bounding volumes.
  * @property {boolean} [cullRequestsWhileMoving=true] Optimization option. Don't request tiles that will likely be unused when they come back because of the camera's movement. This optimization only applies to stationary tilesets.
  * @property {number} [cullRequestsWhileMovingMultiplier=60.0] Optimization option. Multiplier used in culling requests while moving. Larger is more aggressive culling, smaller less aggressive culling.
+ * @property {number} [processingTimeBudget] Optimization option. The time in milliseconds a frame may spend processing loaded tile content. When undefined, every tile in the processing queue is processed each frame, in queue order. See {@link Cesium3DTileset#processingTimeBudget}.
  * @property {boolean} [preloadWhenHidden=false] Preload tiles when <code>tileset.show</code> is <code>false</code>. Loads tiles as if the tileset is visible but does not render them.
  * @property {boolean} [preloadFlightDestinations=true] Optimization option. Preload tiles at the camera's flight destination while the camera is in flight.
  * @property {boolean} [preferLeaves=false] Optimization option. Prefer loading of leaves first.
@@ -219,6 +220,21 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
     this._memoryAdjustedScreenSpaceErrorViewMatrix = new Matrix4();
     this._vectorGeoJson = resolvedOptions.vectorGeoJson ?? false;
     this._featureLayers = new FeatureLayerCollection();
+
+    /**
+     * Optimization option. The time in milliseconds a frame may spend processing
+     * loaded tile content. When set, tiles whose model is already ready and
+     * shallower tiles are processed first, processing stops for the frame once
+     * the budget is spent (at least one tile is always processed) and another
+     * frame is requested for the rest. Until the initial tiles have loaded, the
+     * budget is at least 16 milliseconds. When undefined, every tile in the
+     * processing queue is processed each frame, in queue order, with no time
+     * limit. Applies to both renderers.
+     *
+     * @type {number|undefined}
+     * @default undefined
+     */
+    this.processingTimeBudget = resolvedOptions.processingTimeBudget;
   }
 
   /**

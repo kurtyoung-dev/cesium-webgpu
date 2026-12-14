@@ -44,6 +44,7 @@ import {
 } from "./WebGPUGlobeWaterAndMaterialBindGroups.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
 import type { GPUBufferSlice } from "./WebGPUSharedTypes.js";
+import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 
 export interface GlobeCaptureAndWireframeHost
   extends CameraUBHost, TileUBHost, WireframeHost, PipelineHost {
@@ -420,4 +421,35 @@ export function buildCaptureTileCommands(
       isSubsequentPass: false,
     },
   ];
+}
+
+/**
+ * The commands that draw one tile into a capture face: none before the
+ * renderer is initialized; otherwise under the current log-depth state.
+ */
+export function getOrCreateGlobeCaptureTileCommands(
+  this: GlobeCaptureAndWireframeHost & { _logDepthEnabled: boolean },
+  tile: Parameters<typeof buildCaptureTileCommands>[1],
+  surfaceTile: CesiumGlobeSurfaceTile,
+  tileProvider: CesiumGlobeTileProvider,
+  frameState: CesiumFrameState,
+  uniformState: CesiumUniformState,
+  faceFormat: GPUTextureFormat,
+): TileDrawDescriptor[] | null {
+  if (!this._isInitialized || !this._device) {
+    return null;
+  }
+  this._logDepthEnabled = isWebGPULogDepthActive(
+    frameState.context,
+    frameState,
+  );
+  return buildCaptureTileCommands(
+    this,
+    tile,
+    surfaceTile,
+    tileProvider,
+    frameState,
+    uniformState,
+    faceFormat,
+  );
 }

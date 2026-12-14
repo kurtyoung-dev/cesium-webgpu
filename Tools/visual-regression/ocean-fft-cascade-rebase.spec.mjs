@@ -207,7 +207,11 @@ function compileSurfaceLaw(wgslText, ocean, samples) {
     FoamMap: { kind: "foam" },
     DisplacementSampler: {},
     __functions: {
+      dpdx: () => vec2(0.002, 0.0),
+      dpdy: () => vec2(0.0, 0.002),
       textureSampleLevel: (texture, _sampler, uv, layer) =>
+        record(texture, uv, layer),
+      textureSampleGrad: (texture, _sampler, uv, layer) =>
         record(texture, uv, layer),
       textureSample: (texture, _sampler, uv, layer) =>
         record(texture, uv, layer),

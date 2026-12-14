@@ -124,6 +124,7 @@ interface FlowFieldLayerLike {
   show?: boolean;
   _particleCount?: number;
   _velocityImage?: ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+  _velocityRgbaBytes?: Uint8Array;
   _velocityWidth?: number;
   _velocityHeight?: number;
   _velocityReady?: boolean;
@@ -174,27 +175,50 @@ function uploadVelocityTexture(
   layer: FlowFieldLayerLike,
 ): void {
   const image = layer._velocityImage;
+  const rgbaBytes = layer._velocityRgbaBytes;
   const w = layer._velocityWidth ?? 0;
   const h = layer._velocityHeight ?? 0;
-  if (!image || w <= 0 || h <= 0) {
+  if ((!image && !rgbaBytes) || w <= 0 || h <= 0) {
     return;
   }
-  cache.velocityTexture?.destroy();
-  const tex = device.createTexture({
-    label: "FlowField velocity texture",
-    size: { width: w, height: h },
-    format: "rgba8unorm",
-    usage:
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_DST |
-      GPUTextureUsage.RENDER_ATTACHMENT,
-  });
-  device.queue.copyExternalImageToTexture(
-    { source: image, flipY: false },
-    { texture: tex },
-    { width: w, height: h },
-  );
-  cache.velocityTexture = tex;
+  const reuseExisting =
+    Boolean(rgbaBytes) &&
+    cache.velocityTexture !== null &&
+    cache.velocityTexture.width === w &&
+    cache.velocityTexture.height === h;
+  let tex = cache.velocityTexture;
+  if (!reuseExisting || !tex) {
+    cache.velocityTexture?.destroy();
+    tex = device.createTexture({
+      label: "FlowField velocity texture",
+      size: { width: w, height: h },
+      format: "rgba8unorm",
+      usage:
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    cache.velocityTexture = tex;
+    cache.computeBindGroups = [null, null];
+  }
+  if (rgbaBytes) {
+    device.queue.writeTexture(
+      { texture: tex },
+      rgbaBytes.buffer as ArrayBuffer,
+      {
+        offset: rgbaBytes.byteOffset,
+        bytesPerRow: w * 4,
+        rowsPerImage: h,
+      },
+      { width: w, height: h },
+    );
+  } else if (image) {
+    device.queue.copyExternalImageToTexture(
+      { source: image, flipY: false },
+      { texture: tex },
+      { width: w, height: h },
+    );
+  }
   if (!cache.velocitySampler) {
     cache.velocitySampler = device.createSampler({
       label: "FlowField velocity sampler",
@@ -205,8 +229,6 @@ function uploadVelocityTexture(
     });
   }
   cache.velocityImageVersion = layer._velocityVersion ?? 0;
-  // Buffers/bind groups that reference the texture must rebuild.
-  cache.computeBindGroups = [null, null];
 }
 
 /**
@@ -496,7 +518,7 @@ function updateWebGPUFlowField(
     layer.show === false ||
     count === 0 ||
     layer._velocityReady !== true ||
-    !layer._velocityImage
+    (!layer._velocityImage && !layer._velocityRgbaBytes)
   ) {
     return;
   }

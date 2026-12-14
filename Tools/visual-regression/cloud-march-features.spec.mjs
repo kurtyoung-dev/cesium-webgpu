@@ -68,6 +68,8 @@ const RECIPE_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchRecipe.ts";
 const PIPELINES_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchPipelines.ts";
+const CHECKERBOARD_PATH =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudCheckerboard.ts";
 const FIXTURE = path.join(here, "fixtures", "cloud-march-features-base.json");
 const CAPTURE = process.env.CLOUD_MARCH_FEATURES_CAPTURE === "1";
 const { ShaderDefineHi, ShaderDefineExt, ShaderDefineExt2, ShaderSourceId } =
@@ -1532,11 +1534,23 @@ async function selectedEmissionHarness(
     renderer,
     "    const emitReconstruction =",
   );
+  // The draw reads the checkerboard decision the composite makes right after
+  // the gate, the colour attachments now built by the checkerboard module and
+  // the clipmap group-1 bind; all three are cut from their sources.
+  const checkerboardGate = selectedEmissionStatement(
+    renderer,
+    "    const useCheckerboard =",
+    renderer.indexOf(gate),
+  );
   const draw = selectedEmissionBlock(
     renderer,
     "    if (!reusedPrimary) {",
     renderer.indexOf(gate),
   );
+  const drawHelpers = [
+    selectedEmissionBlock(renderer, "function bindCloudClipmapGroup1("),
+    currentHelper(CHECKERBOARD_PATH, "buildCloudMarchColorAttachments", {}),
+  ].join("\n");
   // The engine builds the mask and shadow pipelines only while they are
   // absent, so the slices keep those guards: a pipeline survives later frames
   // until the march selection invalidates it.
@@ -1570,6 +1584,8 @@ async function selectedEmissionHarness(
       renderer,
       "function cloudReconstructionVariantReady(",
     ) +
+    "\n" +
+    drawHelpers +
     String.raw`
 const Stage = { FRAGMENT: 2 };
 const makeBindGroupLayout = () => ({});
@@ -1592,6 +1608,7 @@ requestCloudMarchPipeline.frameCalls = {
     const { attempt, frameState } = unownedMarchFrame(context);
     const config = {}, cloudPreset = { tier: 2 }, data = cache.uniformData, packed = undefined, proceduralCloudsSource = "", marchPipeline = undefined, uploadedQualityFlags = 0, CLOUD_QUALITY_FLAGS_SLOT = 74, scalarZeroSourceFactory = undefined, attemptView = null;
     ${gate}
+    ${checkerboardGate}
     ${draw}
     return emitReconstruction;
   },

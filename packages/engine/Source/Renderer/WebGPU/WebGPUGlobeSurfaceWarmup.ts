@@ -120,8 +120,11 @@ export function withExpectedSceneTarget<T extends GlobeSceneTargetHost>(
     _sampleCount: state.sampleCount,
     _logDepthEnabled: state.logDepth,
     _enhancedOceanEnabled: state.enhancedOcean,
-    // The classic ocean has no underwater tier, on the host or on a view.
-    ...(state.enhancedOcean ? null : { _underwaterOpticsEnabled: false }),
+    // The classic ocean has no underwater tier, on the host or on a view;
+    // enhanced ocean prewarms directly with sea-lid discard enabled.
+    ...(state.enhancedOcean
+      ? { _allowGlobeDiscard: true }
+      : { _underwaterOpticsEnabled: false }),
   });
 }
 

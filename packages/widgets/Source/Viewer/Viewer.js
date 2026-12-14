@@ -531,6 +531,7 @@ function enableVRUI(viewer, enabled) {
  * @property {number} [maximumRenderTimeChange=0.0] If requestRenderMode is true, this value defines the maximum change in simulation time allowed before a render is requested. See {@link https://cesium.com/blog/2018/01/24/cesium-scene-rendering-performance/|Improving Performance with Explicit Rendering}.
  * @property {number} [depthPlaneEllipsoidOffset=0.0] Adjust the DepthPlane to address rendering artefacts below ellipsoid zero elevation.
  * @property {number} [msaaSamples=4] If provided, this value controls the rate of multisample antialiasing. Typical multisampling rates are 2, 4, and sometimes 8 samples per pixel. Higher sampling rates of MSAA may impact performance in exchange for improved visual quality. This value only applies to WebGL2 contexts that support multisample render targets. Set to 1 to disable MSAA.
+ * @property {boolean} [resizeOnObserver=false] If true, the viewer, its {@link CesiumWidget} and its {@link Timeline} check their size only when a <code>ResizeObserver</code>, a window <code>resize</code> event, a change of <code>window.devicePixelRatio</code> or a forced resize reports a change, instead of on every frame. A size change that none of these reports is not picked up until the next {@link Viewer#resize} call. Has no effect where <code>ResizeObserver</code> is unavailable. Applies to both renderers.
  */
 
 /**
@@ -748,6 +749,7 @@ class Viewer {
           maximumRenderTimeChange: options.maximumRenderTimeChange,
           depthPlaneEllipsoidOffset: options.depthPlaneEllipsoidOffset,
           msaaSamples: options.msaaSamples,
+          resizeOnObserver: options.resizeOnObserver,
           _preInitializedScene: options._preInitializedScene,
           _preInitializedCanvas: options._preInitializedCanvas,
           _preInitializedContext: options._preInitializedContext,
@@ -1026,7 +1028,9 @@ class Viewer {
         viewerContainer.appendChild(timelineContainer);
         timeline = ownViewerConstructionResource(
           construction,
-          new Timeline(timelineContainer, clock),
+          options.resizeOnObserver === true
+            ? new Timeline(timelineContainer, clock, { resizeOnObserver: true })
+            : new Timeline(timelineContainer, clock),
         );
         timeline.addEventListener("settime", onTimelineScrubfunction, false);
         construction.cleanups.push(function () {
@@ -1151,6 +1155,26 @@ class Viewer {
       this._eventHelper = eventHelper;
       this._lastWidth = 0;
       this._lastHeight = 0;
+      this._containerSizeDirty = true;
+      this._resizeObserver = undefined;
+      this._onWindowResize = undefined;
+      const resizeOnObserver = options.resizeOnObserver === true;
+      if (resizeOnObserver && typeof ResizeObserver !== "undefined") {
+        this._resizeObserver = new ResizeObserver(() => {
+          this._containerSizeDirty = true;
+        });
+        this._resizeObserver.observe(container);
+      }
+      if (
+        resizeOnObserver &&
+        typeof window !== "undefined" &&
+        defined(window.addEventListener)
+      ) {
+        this._onWindowResize = () => {
+          this._containerSizeDirty = true;
+        };
+        window.addEventListener("resize", this._onWindowResize, false);
+      }
       this._enableInfoOrSelection =
         defined(infoBox) || defined(selectionIndicator);
       this._selectedEntity = undefined;
@@ -1171,8 +1195,16 @@ class Viewer {
         this,
       );
 
-      // Prior to each render, check if anything needs to be resized.
-      eventHelper.add(scene.postUpdate, Viewer.prototype.resize, this);
+      // Prior to each render, check if anything needs to be resized. With
+      // resizeOnObserver the check runs only when a size change was reported,
+      // which avoids a synchronous layout on every frame.
+      eventHelper.add(
+        scene.postUpdate,
+        resizeOnObserver
+          ? Viewer.prototype._resizeIfNeeded
+          : Viewer.prototype.resize,
+        this,
+      );
 
       // We need to subscribe to the data sources and collections so that we can clear the
       // tracked object when it is removed from the scene.
@@ -1334,7 +1366,20 @@ class Viewer {
     return this._cesiumWidget.removeController(controller);
   }
 
+  _resizeIfNeeded() {
+    if (
+      !defined(this._resizeObserver) ||
+      this._containerSizeDirty ||
+      this._lastWidth === 0 ||
+      this._lastHeight === 0 ||
+      this._cesiumWidget._needsResizeCheck()
+    ) {
+      this.resize();
+    }
+  }
+
   resize() {
+    this._containerSizeDirty = false;
     const cesiumWidget = this._cesiumWidget;
     const container = this._container;
     const width = container.clientWidth;
@@ -1444,6 +1489,7 @@ class Viewer {
    * widget sizes and credit placement.
    */
   forceResize() {
+    this._containerSizeDirty = true;
     this._lastWidth = 0;
     this.resize();
   }
@@ -1485,6 +1531,18 @@ class Viewer {
 
     removeAllDataSourceCollectionChangedListeners(this);
     this._eventHelper.removeAll();
+    if (defined(this._resizeObserver)) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = undefined;
+    }
+    if (
+      defined(this._onWindowResize) &&
+      typeof window !== "undefined" &&
+      defined(window.removeEventListener)
+    ) {
+      window.removeEventListener("resize", this._onWindowResize, false);
+      this._onWindowResize = undefined;
+    }
 
     if (defined(this._geocoder)) {
       this._geocoder = this._geocoder.destroy();

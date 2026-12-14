@@ -117,9 +117,9 @@ const { Cartesian3, Cartographic, Ellipsoid, GeoidUndulationGrid } = B;
 const { HarmonicTideModel, JulianDate, Rectangle, TidalConstituents } = B;
 const { TideConstituentGrid, VerticalDatum } = B;
 
-function replaceOnce(source, from, to, label) {
+function replaceOnce(source, from, to, label, count = 1) {
   const parts = source.replaceAll("\r\n", "\n").split(from);
-  assert.equal(parts.length, 2, `anchor ${label}`);
+  assert.equal(parts.length, count + 1, `anchor ${label}`);
   return parts.join(to);
 }
 
@@ -305,18 +305,37 @@ function buildUnprunedReferenceOceanWgsl(src) {
       "halfExt <= 0.0",
     ],
     ["if (win <= 1.0e-4)", "if (false)"],
-    ["if (ocean.foamStrength > 0.0 && altitudeHandover > 1.0e-3)", "if (true)"],
+    // The near-field-only fetches (wake scroll field, wake, SWE) are
+    // unconditional in the reference.
+    [
+      "if (nearDetailActive) { wakeScroll = sampleWakeScrollField(relShoreOrigin, surfEast, surfNorth, detailFade); }",
+      "wakeScroll = sampleWakeScrollField(relShoreOrigin, surfEast, surfNorth, detailFade);",
+    ],
+    [
+      "if (nearDetailActive) { wakeRawFrag = evaluateVesselWakes(input.posRelEye, detailFade); sweFrag = sampleCoastalSweSurface(shoreEastM, shoreNorthM); }",
+      "wakeRawFrag = evaluateVesselWakes(input.posRelEye, detailFade); sweFrag = sampleCoastalSweSurface(shoreEastM, shoreNorthM);",
+    ],
+    // Two gates read this text: the persistent-foam fetch and the de-tile
+    // rotated-foam fetch; the reference opens both.
+    [
+      "if (ocean.foamStrength > 0.0 && altitudeHandover > 1.0e-3)",
+      "if (true)",
+      2,
+    ],
     [
       "if (nightGate > 1.0e-4 && oceanAtmo.celestialStarAndRain.x > 1.0e-4 && lunarVeil > 1.0e-4 && cloudTransmittance > 1.0e-4 && nightGate * oceanAtmo.celestialStarAndRain.x * lunarVeil * cloudTransmittance > 2.0e-6)",
       "if (true)",
     ],
     [
-      "if (ocean.foamStrength > 0.0 && detailFade > 1.0e-5 && altitudeHandover > 1.0e-3)",
+      "if (foamCandidate > 0.01 && ocean.foamStrength > 0.0 && detailFade > 1.0e-5 && altitudeHandover > 1.0e-3)",
       "if (true)",
     ],
     [`  ${g1} {\n    ${g2}`, `  ${g2}\n  ${g1} {`],
   ];
-  return swaps.reduce((acc, [a, b], i) => replaceOnce(acc, a, b, `u${i}`), src);
+  return swaps.reduce(
+    (acc, [a, b, count], i) => replaceOnce(acc, a, b, `u${i}`, count),
+    src,
+  );
 }
 
 function buildOceanShaderEvaluator(oceanWgsl) {
@@ -390,7 +409,7 @@ function buildOceanShaderEvaluator(oceanWgsl) {
     .split(",")
     .forEach((k) => (fns[k] = (...a) => swz(M.BUILTINS[k](...a))));
   const texList =
-    "Displacement,SlopeMap,FoamMap,CoastalSweSurface,UnderwaterGodRays,GlobeDepth,RefractionScene,CloudShadowMap,DisplacementSampler,WakeScrollField";
+    "Displacement,SlopeMap,FoamMap,CoastalSweSurface,UnderwaterGodRays,GlobeDepth,RefractionScene,CloudShadowMap,DisplacementSampler,WakeScrollField,FoamLaceLut,SkyCloudEnvProbe,OceanClampSampler";
   const texMap = Object.fromEntries(texList.split(",").map((n) => [n, n]));
   const ocean = parseWgslProps(
     `patchL:250;patchExtent:4000;waveFadeNear:2500;waveFadeFar:18000;foamStrength:1;detailScale:1;invRadius:${1 / 6378137};east:1,0,0;north:0,1,0;up:0,0,1;shallowColor:0.04,0.24,0.3;deepColor:0.008,0.045,0.11;uvOffset:0,0;anchorHigh:0,0,0;anchorLow:0,0,0;cascadeLengths:250,42,7,0;cascadeUvOffsets:0,0,0,0;bathymetry:9.5,1.2,0,0;refractionParams:1,1,1,256;vesselWakeParams:0,0,0,0;viewRow0:1,0,0,0.5;viewRow1:0,1,0,50000;viewRow2:0,0,1,1;celestialEnable:1;celestialRoughness:0.07;celestialSinAngularRadius:0.00465;celestialSunIntensity:2.2;celestialMoonSinAngularRadius:0.00452;celestialMoonIntensity:0.25;celestialMoonPhase:0;_p0:0.8;_p1:0.6`,
@@ -406,7 +425,30 @@ function buildOceanShaderEvaluator(oceanWgsl) {
   const camera = parseWgslProps(
     "encodedCameraHigh:0,0,0;encodedCameraLow:0,0,0;viewportSize:1920,1080;logDepthNearFar:0.1,10000000;logDepthFactor:1;_pad1:0",
   );
-  const state = { ...consts, ...texMap, camera, ocean, oceanAtmo };
+  // The toroidal hydro clipmap uniform, as a page with no hydro source packs
+  // it: `clipmapControl.x` below 0.25 is the shader's "no clipmap" branch.
+  const oceanToroidalClipmap = {
+    rings: [],
+    _reserved0: V4(0, 0, 0, 0),
+    clipmapControl: V4(0, 0, 0, 0),
+  };
+  // The surface flow buffer of a page with no flow source: `header0.x` below
+  // 0.5 is the shader's "flow inactive" branch.
+  const surfaceFlowBuffer = {
+    header0: V4(0, 0, 0, 0),
+    header1: V4(0, 0, 0, 0),
+    header2: V4(0, 0, 0, 0),
+    header3: V4(0, 0, 0, 0),
+  };
+  const state = {
+    ...consts,
+    ...texMap,
+    camera,
+    ocean,
+    oceanAtmo,
+    oceanToroidalClipmap,
+    surfaceFlowBuffer,
+  };
   state.__functions = fns;
   const skipS =
     "vertexMain,fragmentMain,fragmentMainMrt,evaluateVesselWakes,shadeOceanFragment";
@@ -415,7 +457,7 @@ function buildOceanShaderEvaluator(oceanWgsl) {
     const name = m[1];
     if (skip.has(name)) continue;
     const fn = compileWgslBlockFn(clean, name, state);
-    if (name === "evaluateFoamLace")
+    if (name === "sampleFoamLaceLut")
       fns[name] = (...a) => tap("foamLace", fn(...a));
     else if (name === "evaluateNocturnalStarGlint")
       fns[name] = (...a) => tap("starGlint", fn(...a));
@@ -661,7 +703,21 @@ function checkPrunedOceanShaderAndRadiance(oceanWgsl) {
       ev.state.camera._pad1 = pad1;
     }
     const [uv, posRelEye] = [V2(...nums(uvS)), V3(...nums(relS))];
-    const input = { position: V4(px, py, pz, 1 / zDiv), uv, posRelEye, fade };
+    // `v_disp` is the vertex stage's summed displacement: the three
+    // cascade layers the harness's Displacement sampler returns, added.
+    const v_disp = V4(
+      0.14 - 0.04 + 0.01,
+      0.62 + 0.18 + 0.06,
+      -0.09 + 0.03 - 0.02,
+      0.16,
+    );
+    const input = {
+      position: V4(px, py, pz, 1 / zDiv),
+      uv,
+      posRelEye,
+      fade,
+      v_disp,
+    };
     const outP = pruned.shadeOceanFragment(input);
     const outR = unpruned.shadeOceanFragment(input);
     const [cP, cR] = [pruned.counts, unpruned.counts];
@@ -673,9 +729,18 @@ function checkPrunedOceanShaderAndRadiance(oceanWgsl) {
       assert.equal(cR.godRays, 1);
     if (name === "openOceanSwellOutsideSwe")
       assert.ok(cR.sweTaps === 4 && cR.starGlint === 1);
+    // The foam-lace LUT is a near-field lookup (it is skipped beyond the
+    // near-detail range with or without the prunes), so at orbit the reference
+    // has foam fetches but no lace sample, and every near regime samples it once.
     if (orbital)
       assert.ok(
-        !cP.foamTaps && !cP.foamLace && cR.foamTaps >= 1 && cR.foamLace === 1,
+        !cP.foamTaps && !cP.foamLace && cR.foamTaps >= 1 && cR.foamLace === 0,
+        `${name}: pruned shader fetches no foam; reference fetches foam, no lace`,
+      );
+    else
+      assert.ok(
+        cP.foamLace === 1 && cR.foamLace === 1,
+        `${name}: the foam-lace LUT is sampled once in the near field`,
       );
     const [pL, rL] = [M.laneValues(outP.color), M.laneValues(outR.color)];
     const maxDiff = Math.max(...pL.map((v, i) => Math.abs(v - rL[i])));

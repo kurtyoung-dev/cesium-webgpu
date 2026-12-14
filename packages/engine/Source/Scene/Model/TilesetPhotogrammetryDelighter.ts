@@ -32,7 +32,10 @@ function pruneDelighterOwners(): void {
   }
 }
 const delitTextureSet = new WeakSet<object>();
+const delitModelSet = new WeakSet<object>();
 let sharedDelightProcessor: TaskProcessor | null = null;
+let lastDelightExtractTimeMs = -1e9;
+const DELIGHT_EXTRACT_MIN_INTERVAL_MS = 250.0;
 
 function getDelightTaskProcessor(): TaskProcessor | null {
   if (typeof Worker === "undefined") {
@@ -267,6 +270,7 @@ export function scheduleModelPhotogrammetryDelighting(
   }
   const m = model as {
     delightPhotogrammetry?: boolean;
+    delightPhotogrammetryThrottle?: boolean;
     _delitTextureCount?: number;
     _delightableTextures?: unknown[];
     _sceneGraph?: {
@@ -286,7 +290,16 @@ export function scheduleModelPhotogrammetryDelighting(
       };
     };
   };
+  // With model.delightPhotogrammetryThrottle, at most one texture is handed to
+  // the worker pool per call, extractions are spaced by
+  // DELIGHT_EXTRACT_MIN_INTERVAL_MS, a texture the pool cannot take yet is
+  // offered again later, and a model whose textures are all scheduled is
+  // skipped. Without it every texture not yet seen is offered in this call.
+  const throttled = m.delightPhotogrammetryThrottle === true;
   if (m.delightPhotogrammetry !== true) {
+    return 0;
+  }
+  if (throttled && delitModelSet.has(m)) {
     return 0;
   }
 
@@ -321,10 +334,32 @@ export function scheduleModelPhotogrammetryDelighting(
   }
 
   let scheduled = 0;
+  let remainingUnprocessed = 0;
   const processor = getDelightTaskProcessor();
+  const procState = processor as unknown as {
+    _activeTasks?: number;
+    _maximumActiveTasks?: number;
+  } | null;
   for (const texObj of textures) {
     if (delitTextureSet.has(texObj)) {
       continue;
+    }
+    if (throttled && processor) {
+      const active = procState?._activeTasks ?? 0;
+      const maxActive = procState?._maximumActiveTasks ?? 2;
+      const nowMs =
+        typeof performance !== "undefined" &&
+        typeof performance.now === "function"
+          ? performance.now()
+          : 0;
+      if (
+        active >= maxActive ||
+        scheduled >= 1 ||
+        nowMs - lastDelightExtractTimeMs < DELIGHT_EXTRACT_MIN_INTERVAL_MS
+      ) {
+        remainingUnprocessed++;
+        break;
+      }
     }
     const tRec = texObj as {
       _source?: unknown;
@@ -345,20 +380,36 @@ export function scheduleModelPhotogrammetryDelighting(
     if (!pixels) {
       continue;
     }
-    delitTextureSet.add(texObj);
-    scheduled++;
+    if (!throttled) {
+      delitTextureSet.add(texObj);
+      scheduled++;
+    }
     if (processor) {
-      Promise.resolve(
-        processor.scheduleTask(
-          {
-            width: pixels.width,
-            height: pixels.height,
-            buffer: pixels.rgba.buffer,
-            options,
-          },
-          [pixels.rgba.buffer],
-        ),
-      )
+      if (
+        throttled &&
+        typeof performance !== "undefined" &&
+        typeof performance.now === "function"
+      ) {
+        lastDelightExtractTimeMs = performance.now();
+      }
+      const taskPromise = processor.scheduleTask(
+        {
+          width: pixels.width,
+          height: pixels.height,
+          buffer: pixels.rgba.buffer,
+          options,
+        },
+        [pixels.rgba.buffer],
+      );
+      if (throttled) {
+        if (!taskPromise) {
+          remainingUnprocessed++;
+          break;
+        }
+        delitTextureSet.add(texObj);
+        scheduled++;
+      }
+      Promise.resolve(taskPromise)
         .then((res) => {
           const out = res as
             | { width?: number; height?: number; buffer?: ArrayBuffer }
@@ -377,6 +428,10 @@ export function scheduleModelPhotogrammetryDelighting(
           // Ignore worker shutdown race on model destruction.
         });
     } else {
+      if (throttled) {
+        delitTextureSet.add(texObj);
+        scheduled++;
+      }
       delightPhotogrammetryRgba8(
         pixels.rgba,
         pixels.width,
@@ -391,6 +446,9 @@ export function scheduleModelPhotogrammetryDelighting(
         pixels.rgba,
       );
     }
+  }
+  if (throttled && remainingUnprocessed === 0) {
+    delitModelSet.add(m);
   }
   return scheduled;
 }

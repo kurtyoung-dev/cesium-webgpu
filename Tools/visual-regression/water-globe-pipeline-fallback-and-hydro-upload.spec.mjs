@@ -1676,3 +1676,197 @@ nodeTest(
     );
   },
 );
+
+// Group 2 binding 14 is declared only by the enhanced-ocean shader. A page
+// with no enabled flow source and the enhanced ocean off binds the tip's own
+// vector placeholder there and creates no hydro-flow buffer.
+const GROUP2_ENTRY =
+  'export { resolveGlobeGroup2Resources } from "./WebGPUGlobeWaterAndMaterialBindGroups.js";';
+const HYDRO_FLOW_GATE_ANCHOR = [
+  "    host._enhancedOceanEnabled ||",
+  "    (hydroFlowSource?.enabled === true && !hydroFlowSource.isDestroyed())",
+  "      ? syncHydroFlowGpuBuffer(device, hydroFlowSource)",
+].join("\n");
+
+function importGroup2Graph(overrides = []) {
+  return bundle({
+    path: path.join(webgpuDir, "__globe-group2-binding14-spec.ts"),
+    source: GROUP2_ENTRY,
+    real: [
+      "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+      "WebGPUHydroFlowBuffer.ts",
+    ],
+    overrides,
+  });
+}
+
+function resolveBinding14(ns, { enhancedOcean, source }) {
+  const buffers = [];
+  const device = {
+    queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+    createBuffer(descriptor) {
+      const buffer = {
+        label: descriptor.label,
+        size: descriptor.size,
+        destroy() {},
+      };
+      buffers.push(buffer);
+      return buffer;
+    },
+    createBindGroup: (descriptor) => ({ ...descriptor }),
+    createSampler: () => ({}),
+  };
+  const ids = new WeakMap();
+  let nextId = 1;
+  const host = {
+    _device: device,
+    _placeholderView: { of: "placeholder view" },
+    _noWaterMaskView: { of: "no water mask view" },
+    _sampler: { of: "sampler" },
+    _placeholderMaterialUBO: null,
+    _placeholderVectorBuffer: null,
+    _cloudShadowView: null,
+    _cloudShadowSampler: null,
+    _toroidalClipmapEnabled: false,
+    _enhancedOceanEnabled: enhancedOcean,
+    _currentFrameState: null,
+    _bindGroupCache: {
+      idOf(object) {
+        if (!ids.has(object)) {
+          ids.set(object, nextId++);
+        }
+        return ids.get(object);
+      },
+    },
+    _diagShouldLog: () => false,
+  };
+  const hadUsage = "GPUBufferUsage" in globalThis;
+  if (!hadUsage) {
+    globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8, UNIFORM: 64 };
+  }
+  try {
+    const resolved = ns.resolveGlobeGroup2Resources(
+      host,
+      null,
+      { hydroFlowClipmap: source },
+      null,
+      null,
+      null,
+    );
+    return { host, buffers, resolved };
+  } finally {
+    if (!hadUsage) {
+      delete globalThis.GPUBufferUsage;
+    }
+  }
+}
+
+function hydroFlowSourceStub(enabled) {
+  return {
+    enabled,
+    version: 1,
+    gpuByteLength: 4096,
+    isDestroyed: () => false,
+    getGpuBufferBytes: () => new Uint8Array(4096),
+  };
+}
+
+function assertDefaultBinding14(ns) {
+  for (const source of [undefined, hydroFlowSourceStub(false)]) {
+    const { host, buffers, resolved } = resolveBinding14(ns, {
+      enhancedOcean: false,
+      source,
+    });
+    const labels = buffers.map((b) => b.label);
+    assert.deepEqual(
+      labels,
+      ["Globe material placeholder UBO", "Globe vector tile placeholder"],
+      `no flow source enabled and the enhanced ocean off: the only buffers ` +
+        `created are the tip's material placeholder UBO and vector tile ` +
+        `placeholder, and no HydroFlowClipmap buffer (got ${JSON.stringify(labels)})`,
+    );
+    assert.equal(resolved.kind, "standard");
+    assert.equal(
+      resolved.hydroFlowBuffer,
+      host._placeholderVectorBuffer,
+      "binding 14 holds the tip's vector tile placeholder",
+    );
+  }
+}
+
+function assertEnhancedOceanBinding14(ns) {
+  const { buffers, resolved } = resolveBinding14(ns, {
+    enhancedOcean: true,
+    source: undefined,
+  });
+  const hydro = buffers.filter((b) => /HydroFlowClipmap/.test(b.label));
+  assert.equal(
+    hydro.length,
+    1,
+    "enhanced ocean on: one HydroFlowClipmap disabled placeholder buffer",
+  );
+  assert.equal(hydro[0].label, "HydroFlowClipmap disabled placeholder (80 B)");
+  assert.equal(hydro[0].size, 80, "the enhanced-ocean shader needs 80 bytes");
+  assert.equal(resolved.hydroFlowBuffer, hydro[0]);
+}
+
+nodeTest(
+  "group 2 binding 14: no flow source and the enhanced ocean off bind the vector placeholder and create no hydro-flow buffer",
+  async () => {
+    const ns = await importGroup2Graph();
+    assertDefaultBinding14(ns);
+    assertEnhancedOceanBinding14(ns);
+
+    const { buffers, resolved } = resolveBinding14(ns, {
+      enhancedOcean: false,
+      source: hydroFlowSourceStub(true),
+    });
+    const shared = buffers.filter((b) =>
+      /^HydroFlowClipmap shared storage/.test(b.label),
+    );
+    assert.equal(
+      shared.length,
+      1,
+      "an enabled flow source with the enhanced ocean off still uploads the clipmap",
+    );
+    assert.equal(shared[0].size, 4096);
+    assert.equal(resolved.hydroFlowBuffer, shared[0]);
+  },
+);
+
+nodeTest(
+  "group 2 binding 14: the default-page gate and the enhanced-ocean arm are each load-bearing",
+  async () => {
+    const alwaysHydro = await importGroup2Graph([
+      swap(
+        "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+        HYDRO_FLOW_GATE_ANCHOR,
+        HYDRO_FLOW_GATE_ANCHOR.replace(
+          "    host._enhancedOceanEnabled ||",
+          "    true ||",
+        ),
+        "binding14-placeholder-unreachable",
+      ),
+    ]);
+    assert.throws(
+      () => assertDefaultBinding14(alwaysHydro),
+      assert.AssertionError,
+    );
+
+    const noEnhancedArm = await importGroup2Graph([
+      swap(
+        "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+        HYDRO_FLOW_GATE_ANCHOR,
+        HYDRO_FLOW_GATE_ANCHOR.replace(
+          "    host._enhancedOceanEnabled ||",
+          "    false ||",
+        ),
+        "binding14-enhanced-ocean-arm-unreachable",
+      ),
+    ]);
+    assert.throws(
+      () => assertEnhancedOceanBinding14(noEnhancedArm),
+      assert.AssertionError,
+    );
+  },
+);

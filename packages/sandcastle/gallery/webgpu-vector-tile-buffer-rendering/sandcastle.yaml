@@ -1,6 +1,6 @@
 legacyId: WebGPU Vector Tile Buffer Rendering.html
-title: WebGPU Vector Tile Buffer Rendering
-description: "Storage-buffer-backed vector primitive rendering. 50K points rendered through WebGPUBufferPointRenderer with single-draw GPU dispatch."
+title: WebGPU BufferPointCollection (50K Points)
+description: "Storage-buffer-backed point cloud rendering: 50K procedural BufferPointCollection points rendered through WebGPUBufferPointRenderer with single-draw GPU dispatch."
 labels:
   - WebGPU
   - Showcases

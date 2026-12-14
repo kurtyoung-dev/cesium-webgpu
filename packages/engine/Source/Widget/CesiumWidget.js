@@ -60,7 +60,9 @@ function startRenderLoop(widget) {
       try {
         const targetFrameRate = widget._targetFrameRate;
         if (!defined(targetFrameRate)) {
-          widget.resize();
+          if (!widget._resizeOnObserver || widget._needsResizeCheck()) {
+            widget.resize();
+          }
           widget.render();
           requestAnimationFrame(render);
         } else {
@@ -68,7 +70,9 @@ function startRenderLoop(widget) {
           const delta = frameTime - lastFrameTime;
 
           if (delta > interval) {
-            widget.resize();
+            if (!widget._resizeOnObserver || widget._needsResizeCheck()) {
+              widget.resize();
+            }
             widget.render();
             lastFrameTime = frameTime - (delta % interval);
           }
@@ -197,6 +201,12 @@ function destroyCesiumWidgetResources(widget) {
 
   runWidgetCleanupStep(function () {
     widget._eventHelper?.removeAll();
+  });
+  runWidgetCleanupStep(function () {
+    if (defined(widget._resizeObserver)) {
+      widget._resizeObserver.disconnect();
+      widget._resizeObserver = undefined;
+    }
   });
   runWidgetCleanupStep(function () {
     if (defined(dataSourceDisplay) && !dataSourceDisplay.isDestroyed?.()) {
@@ -361,6 +371,7 @@ function configureCameraFrustum(widget) {
  * @param {boolean} [options.requestRenderMode=false] If true, rendering a frame will only occur when needed as determined by changes within the scene. Enabling improves performance of the application, but requires using {@link Scene#requestRender} to render a new frame explicitly in this mode. This will be necessary in many cases after making changes to the scene in other parts of the API. See {@link https://cesium.com/blog/2018/01/24/cesium-scene-rendering-performance/|Improving Performance with Explicit Rendering}.
  * @param {number} [options.maximumRenderTimeChange=0.0] If requestRenderMode is true, this value defines the maximum change in simulation time allowed before a render is requested. See {@link https://cesium.com/blog/2018/01/24/cesium-scene-rendering-performance/|Improving Performance with Explicit Rendering}.
  * @param {number} [options.msaaSamples=4] If provided, this value controls the rate of multisample antialiasing. Typical multisampling rates are 2, 4, and sometimes 8 samples per pixel. Higher sampling rates of MSAA may impact performance in exchange for improved visual quality. This value only applies to WebGL2 contexts that support multisample render targets. Set to 1 to disable MSAA.
+ * @param {boolean} [options.resizeOnObserver=false] If true, the default render loop checks the canvas size only when a <code>ResizeObserver</code> on the canvas, a change of <code>window.devicePixelRatio</code> or a forced resize reports a change, instead of on every frame. A size change that none of these reports is not picked up until the next {@link CesiumWidget#resize} call. Has no effect where <code>ResizeObserver</code> is unavailable. Applies to both renderers.
  *
  * @exception {DeveloperError} Element with id "container" does not exist in the document.
  *
@@ -515,6 +526,15 @@ function CesiumWidget(container, options) {
     this._canvasClientWidth = 0;
     this._canvasClientHeight = 0;
     this._lastDevicePixelRatio = 0;
+    this._canvasSizeDirty = true;
+    this._resizeOnObserver = options.resizeOnObserver === true;
+    this._resizeObserver = undefined;
+    if (this._resizeOnObserver && typeof ResizeObserver !== "undefined") {
+      this._resizeObserver = new ResizeObserver(() => {
+        this._canvasSizeDirty = true;
+      });
+      this._resizeObserver.observe(canvas);
+    }
     this._creditViewport = creditViewport;
     this._canRender = false;
     this._renderLoopRunning = false;
@@ -1394,11 +1414,31 @@ CesiumWidget.prototype.destroy = function () {
 };
 
 /**
+ * Whether the canvas size has to be read again before the next frame. Always
+ * true unless <code>options.resizeOnObserver</code> was set and a
+ * <code>ResizeObserver</code> watches the canvas.
+ *
+ * @private
+ * @returns {boolean} true when {@link CesiumWidget#resize} has to run.
+ */
+CesiumWidget.prototype._needsResizeCheck = function () {
+  return (
+    !defined(this._resizeObserver) ||
+    this._forceResize ||
+    this._canvasSizeDirty ||
+    this._canvasClientWidth === 0 ||
+    this._canvasClientHeight === 0 ||
+    this._lastDevicePixelRatio !== window.devicePixelRatio
+  );
+};
+
+/**
  * Updates the canvas size, camera aspect ratio, and viewport size.
  * This function is called automatically as needed unless
  * <code>useDefaultRenderLoop</code> is set to false.
  */
 CesiumWidget.prototype.resize = function () {
+  this._canvasSizeDirty = false;
   const canvas = this._canvas;
   if (
     !this._forceResize &&

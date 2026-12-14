@@ -620,22 +620,33 @@ test("9. Phase 8 Open-Source Realism & Water-Type Close-Range Transparency: cell
     {},
   );
   assert.ok(
-    Math.abs(composeOceanSurfaceAlpha(0.1, 0.0, 1.0, false) - 0.28) < 1e-6,
-    "composeOceanSurfaceAlpha must preserve the 0.28 translucency floor when no refracted backdrop is valid",
+    Math.abs(composeOceanSurfaceAlpha(0.1, 0.0, 1.0, false) - 0.16) < 1e-6,
+    "composeOceanSurfaceAlpha must preserve the 0.16 translucency floor when no refracted backdrop is valid",
   );
   assert.ok(
     Math.abs(composeOceanSurfaceAlpha(0.45, 0.0, 0.9, true) - 0.9) < 1e-6,
     "composeOceanSurfaceAlpha must switch to edgeAlpha when refracted backdrop radiance is already composited into color",
   );
 
+  // The ocean surface descriptor is built in WebGPUOceanPipelineSetup.ts,
+  // which the renderer calls.
   const oceanRendererTs = fs.readFileSync(
     enginePath("Renderer/WebGPU/WebGPUOceanRenderer.ts"),
     "utf8",
   );
   assert.match(
     oceanRendererTs,
+    /buildOceanSurfacePipelineDescriptor,[\s\S]*?\} from "\.\/WebGPUOceanPipelineSetup\.js";/,
+    "WebGPUOceanRenderer.ts must build its surface pipeline through WebGPUOceanPipelineSetup.ts",
+  );
+  const oceanPipelineSetupTs = fs.readFileSync(
+    enginePath("Renderer/WebGPU/WebGPUOceanPipelineSetup.ts"),
+    "utf8",
+  );
+  assert.match(
+    oceanPipelineSetupTs,
     /makeSceneFBTargets\(sceneFormat,\s*\{\s*translucent:\s*true,\s*emitsGBuffer:\s*mrtActive,?\s*\}\)/,
-    "WebGPUOceanRenderer.ts must enable hardware alpha blending ({ translucent: true }) on the ocean surface pipeline",
+    "WebGPUOceanPipelineSetup.ts must enable hardware alpha blending ({ translucent: true }) on the ocean surface pipeline",
   );
 });
 

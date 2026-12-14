@@ -275,6 +275,7 @@ export const C12_29_S5_REPLACEMENT_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileFramePrep.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPURingBufferAllocator.ts",
   // The scene renderer: its host and every companion of its split, as

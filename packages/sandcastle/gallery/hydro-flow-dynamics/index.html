@@ -1,0 +1,321 @@
+<style>
+  @import url(../templates/bucket.css);
+
+  #hydroFlowPanel {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    width: 332px;
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    color-scheme: dark;
+    accent-color: #38bdf8;
+    background: rgba(11, 18, 30, 0.92);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    border-radius: 10px;
+    padding: 12px 14px;
+    color: #eef6ff;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.65);
+    z-index: 1000;
+  }
+  #hydroFlowPanel :where(button, input, select):focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+  }
+  #hydroFlowPanel .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  #hydroFlowPanel h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: #7dd3fc;
+    letter-spacing: 0.2px;
+  }
+  #hydroFlowPanel .subtitle {
+    margin: 0 0 8px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #b6cbe0;
+  }
+  #hydroFlowPanel fieldset {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 7px;
+    margin: 8px 0;
+    padding: 7px 9px 8px;
+  }
+  #hydroFlowPanel legend {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #7dd3fc;
+    padding: 0 5px;
+    font-weight: 700;
+  }
+  #hydroFlowPanel .btn-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+  #hydroFlowPanel button {
+    min-block-size: 28px;
+    padding: 5px 8px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 5px;
+    background: #172336;
+    color: #e2eefc;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background 0.14s ease,
+      border-color 0.14s ease;
+  }
+  #hydroFlowPanel button:hover {
+    background: #1f3554;
+    border-color: rgba(56, 189, 248, 0.65);
+  }
+  #hydroFlowPanel button[aria-pressed="true"] {
+    background: #0284c7;
+    border-color: #7dd3fc;
+    color: #ffffff;
+    box-shadow: 0 0 10px rgba(2, 132, 199, 0.45);
+  }
+  #hydroFlowPanel .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 5px 0;
+  }
+  #hydroFlowPanel label {
+    font-size: 11.5px;
+    color: #d6e4f2;
+  }
+  #hydroFlowPanel input[type="range"] {
+    width: 122px;
+  }
+  #hydroFlowPanel select {
+    background: #152132;
+    color: #eef6ff;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 4px;
+    padding: 3px 5px;
+    font-size: 11px;
+    max-width: 158px;
+  }
+  #hydroFlowPanel .readout {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11px;
+    color: #7dd3fc;
+    min-width: 52px;
+    text-align: right;
+  }
+  #hydroFlowPanel .telemetry-box {
+    margin-top: 6px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.2);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 1.5;
+    white-space: pre-line;
+    color: #bae6fd;
+  }
+  #hydroFlowPanel .telemetry-box strong {
+    color: #f8fafc;
+  }
+  #hydroFlowPanel .full-btn {
+    width: 100%;
+    margin-top: 5px;
+  }
+  #hydroFlowPanel.collapsed .panel-body {
+    display: none;
+  }
+  @supports not (accent-color: #38bdf8) {
+    #hydroFlowPanel input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: #1e293b;
+      height: 6px;
+      border-radius: 3px;
+    }
+    #hydroFlowPanel input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #38bdf8;
+      cursor: pointer;
+    }
+  }
+</style>
+<div id="cesiumContainer" class="fullSize"></div>
+<div id="loadingOverlay">
+  <h1>Loading Global Tides, Currents &amp; River Flow...</h1>
+</div>
+
+<aside id="hydroFlowPanel" aria-label="Global Hydro-Dynamics Controls">
+  <div class="panel-header">
+    <h2>Global Hydro-Dynamics</h2>
+    <button
+      id="togglePanelBtn"
+      type="button"
+      aria-expanded="true"
+      aria-controls="panelBody"
+    >
+      Hide
+    </button>
+  </div>
+  <div id="panelBody" class="panel-body">
+    <p class="subtitle">
+      Unified 2-ring streaming ocean currents, time-of-day harmonic tides, FFT
+      Doppler rip waves, and &lt; 2 km Vlachos river advection (288 KiB shared
+      GPU buffer).
+    </p>
+
+    <fieldset>
+      <legend>Global Showcase Views</legend>
+      <div class="btn-grid">
+        <button
+          id="presetGyres"
+          type="button"
+          data-preset="gyres"
+          aria-pressed="true"
+        >
+          Global Ocean Gyres
+        </button>
+        <button
+          id="presetGulfStream"
+          type="button"
+          data-preset="gulfStream"
+          aria-pressed="false"
+        >
+          Gulf Stream Rip Waves
+        </button>
+        <button
+          id="presetKuroshio"
+          type="button"
+          data-preset="kuroshio"
+          aria-pressed="false"
+        >
+          Kuroshio Current Jet
+        </button>
+        <button
+          id="presetFundy"
+          type="button"
+          data-preset="fundy"
+          aria-pressed="false"
+        >
+          Bay of Fundy Tides
+        </button>
+        <button
+          id="presetAmazon"
+          type="button"
+          data-preset="amazon"
+          aria-pressed="false"
+        >
+          Amazon Tidal River
+        </button>
+        <button
+          id="presetAgulhas"
+          type="button"
+          data-preset="agulhas"
+          aria-pressed="false"
+        >
+          Agulhas Retroflection
+        </button>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Flow, Tides &amp; Waves</legend>
+      <div class="row">
+        <label for="flowEnabledCb">Flow Advection (288 KiB)</label>
+        <input id="flowEnabledCb" type="checkbox" checked />
+      </div>
+      <div class="row">
+        <label for="streamlinesCb">Ocean Current Streamlines</label>
+        <input id="streamlinesCb" type="checkbox" checked />
+      </div>
+      <div class="row">
+        <label for="fftOceanCb">3-Cascade FFT Ocean (WebGPU)</label>
+        <input id="fftOceanCb" type="checkbox" />
+      </div>
+      <div class="row">
+        <label for="tidePhaseSlider">M2 Tide Phase (h)</label>
+        <input
+          id="tidePhaseSlider"
+          type="range"
+          min="0"
+          max="12.42"
+          step="0.05"
+          value="0.00"
+        />
+        <span id="tidePhaseVal" class="readout">0.00 h</span>
+      </div>
+      <button
+        id="playTideBtn"
+        type="button"
+        class="full-btn"
+        aria-pressed="false"
+      >
+        Play 1800x Tidal Reversal Cycle
+      </button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Wind-Current Coupling &amp; VRAM</legend>
+      <div class="row">
+        <label for="windSpeedSlider">Wind Speed</label>
+        <input
+          id="windSpeedSlider"
+          type="range"
+          min="1"
+          max="26"
+          step="0.5"
+          value="14.5"
+        />
+        <span id="windSpeedVal" class="readout">14.5 m/s</span>
+      </div>
+      <div class="row">
+        <label for="windDirSlider">Wind Bearing</label>
+        <input
+          id="windDirSlider"
+          type="range"
+          min="0"
+          max="360"
+          step="5"
+          value="225"
+        />
+        <span id="windDirVal" class="readout">225&deg;</span>
+      </div>
+      <button id="opposeCurrentBtn" type="button" class="full-btn">
+        Align Wind 180&deg; Opposite Current (Rip Waves)
+      </button>
+      <div class="row" style="margin-top: 7px">
+        <label for="clipmapQualitySelect">Toroidal Clipmap VRAM</label>
+        <select id="clipmapQualitySelect">
+          <option value="low">Low (256&sup2; / 2.5 MiB)</option>
+          <option value="medium" selected>Medium (512&sup2; / 10.0 MiB)</option>
+          <option value="high">High (896&sup2; / 30.6 MiB)</option>
+          <option value="ultra">Ultra (1024&sup2; / 40.0 MiB)</option>
+        </select>
+      </div>
+    </fieldset>
+
+    <div id="telemetryBox" class="telemetry-box" aria-live="polite">
+      Initializing hydro-flow clipmap...
+    </div>
+  </div>
+</aside>

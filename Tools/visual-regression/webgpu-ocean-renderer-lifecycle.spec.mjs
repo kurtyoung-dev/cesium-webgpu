@@ -21,10 +21,20 @@ const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
 
 // GPU buffers one ocean primitive holds on a device, whatever spdMipPyramid
 // says: the 26 of the per-level mip merge loop, plus the two downsample
-// parameter buffers and the Stockham layer-parameter buffer.
-const OCEAN_BUFFERS = 29;
+// parameter buffers and the Stockham layer-parameter buffer, plus the two the
+// delivered surface shader binds without a define (hydro flow, binding 16;
+// toroidal clipmap UBO, binding 17).
+const OCEAN_BUFFERS = 31;
 const OCEAN_BUFFERS_NOTE =
-  "29 live GPU buffers: the merge loop's 26, the two downsample parameter buffers and the Stockham layer-parameter buffer";
+  '31 live GPU buffers: the merge loop\'s 26, the two downsample parameter buffers, the Stockham layer-parameter buffer, "Ocean hydro-flow disabled placeholder (80 B)" and "Ocean toroidal clipmap UBO (192 B)"';
+
+// Textures one ocean primitive holds on a device: the 11 simulation textures,
+// plus the three the delivered surface shader binds without a define (toroidal
+// clipmap fallback, binding 18; foam-lace LUT, binding 19; sky probe fallback,
+// binding 20).
+const OCEAN_TEXTURES = 14;
+const OCEAN_TEXTURES_NOTE =
+  '14 live textures: the 11 simulation textures, plus "Ocean toroidal clipmap inactive fallback (1x1x10)", "Ocean cellular foam-lace LUT (128x128)" and "Ocean probe unbaked 1x1 rgba16float fallback"';
 
 // Shader modules and compute pipelines one ocean primitive creates on a
 // device, whatever spdMipPyramid says: MAIN's set plus the downsample module
@@ -337,7 +347,11 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     useLogDepth: false,
   });
   api.updateWebGPUOcean(prim, fs0);
-  assert.equal(h.log.liveTextures().length, 11, "11 live simulation textures");
+  assert.equal(
+    h.log.liveTextures().length,
+    OCEAN_TEXTURES,
+    OCEAN_TEXTURES_NOTE,
+  );
   assert.equal(h.log.liveBuffers().length, OCEAN_BUFFERS, OCEAN_BUFFERS_NOTE);
   assert.equal(
     h.pendingCompute.length,
@@ -388,8 +402,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   api.updateWebGPUOcean(prim, fs2);
   assert.equal(
     h.log.textures.length,
-    11,
-    "MSAA toggle must reuse its FFT textures",
+    OCEAN_TEXTURES,
+    `MSAA toggle must reuse its FFT textures (${OCEAN_TEXTURES_NOTE})`,
   );
   assert.equal(
     fs2.commandList.length,
@@ -470,7 +484,11 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     true,
     "drawn pipeline shader module must include LOG_DEPTH code when useLogDepth is true",
   );
-  assert.equal(h.log.textures.length, 11, "zero texture churn across toggles");
+  assert.equal(
+    h.log.textures.length,
+    OCEAN_TEXTURES,
+    `zero texture churn across toggles (${OCEAN_TEXTURES_NOTE})`,
+  );
   assert.equal(
     h.log.buffers.length,
     OCEAN_BUFFERS,
@@ -502,7 +520,7 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   const coldRenderGeneration =
     primInFlight._webgpuCache.renderPipelineGeneration;
   assert.equal(hInFlight.pendingRender.length, 1);
-  assert.equal(baseTextures, 11);
+  assert.equal(baseTextures, OCEAN_TEXTURES, OCEAN_TEXTURES_NOTE);
   assert.equal(baseBuffers, OCEAN_BUFFERS, OCEAN_BUFFERS_NOTE);
   assert.equal(baseBindGroups, OCEAN_BIND_GROUPS, OCEAN_BIND_GROUPS_NOTE);
 
@@ -526,8 +544,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   );
   assert.equal(
     hInFlight.log.liveTextures().length,
-    11,
-    "all 11 simulation GPUTextures remain live across 20 toggles",
+    OCEAN_TEXTURES,
+    `all ${OCEAN_TEXTURES} GPUTextures remain live across 20 toggles (${OCEAN_TEXTURES_NOTE})`,
   );
   assert.equal(
     hInFlight.log.buffers.length,
@@ -695,7 +713,7 @@ async function verifySteadyStateZeroChurn(api) {
 
 /**
  * Verify replacing the device on one persistent context and destroying its primitive
- * destroy all 11 `GPUTexture`s and 26 `GPUBuffer`s even when `.destroy()` throws on
+ * destroy all 14 `GPUTexture`s and 31 `GPUBuffer`s even when `.destroy()` throws on
  * a lost device.
  *
  * @param {object} api Loaded `WebGPUOceanRenderer` module.
@@ -719,7 +737,11 @@ async function verifyDeviceSwapAndTeardown(api) {
   const fs1 = frame(1);
   api.updateWebGPUOcean(prim, fs1);
   assert.equal(fs1.commandList.length, 1);
-  assert.equal(dev1.log.liveTextures().length, 11);
+  assert.equal(
+    dev1.log.liveTextures().length,
+    OCEAN_TEXTURES,
+    OCEAN_TEXTURES_NOTE,
+  );
   assert.equal(dev1.log.liveBuffers().length, OCEAN_BUFFERS);
 
   context.device = dev2.device;
@@ -730,14 +752,18 @@ async function verifyDeviceSwapAndTeardown(api) {
   assert.equal(
     dev1.log.liveTextures().length,
     0,
-    "device swap must destroy all 11 GPUTextures on the retired device before reallocating",
+    `device swap must destroy all ${OCEAN_TEXTURES} GPUTextures on the retired device before reallocating (${OCEAN_TEXTURES_NOTE})`,
   );
   assert.equal(
     dev1.log.liveBuffers().length,
     0,
     `device swap must destroy all ${OCEAN_BUFFERS} GPUBuffers on the retired device before reallocating`,
   );
-  assert.equal(dev2.log.liveTextures().length, 11);
+  assert.equal(
+    dev2.log.liveTextures().length,
+    OCEAN_TEXTURES,
+    OCEAN_TEXTURES_NOTE,
+  );
   assert.equal(dev2.log.liveBuffers().length, OCEAN_BUFFERS);
 
   await flushAsync();
@@ -877,7 +903,11 @@ test("replacing one context's device preserves the peer View's original surface 
   assert.equal(retired.destroyed, true);
   assert.equal(params.destroyed, false);
   assert.equal(surface.destroyed, false);
-  assert.equal(old.log.liveTextures().length, 11);
+  assert.equal(
+    old.log.liveTextures().length,
+    OCEAN_TEXTURES,
+    OCEAN_TEXTURES_NOTE,
+  );
   assert.equal(old.log.liveBuffers().length, OCEAN_BUFFERS);
   assert.equal(update(peer), peerDraw);
   assert.equal(peerDraw.bindGroupResolvers[0](), peerGroup);
@@ -885,7 +915,11 @@ test("replacing one context's device preserves the peer View's original surface 
   await flushAsync();
   const replacement = update(migrant);
   assert.notEqual(get(replacement.bindGroups[0], 2).texture, surface);
-  assert.equal(next.log.liveTextures().length, 11);
+  assert.equal(
+    next.log.liveTextures().length,
+    OCEAN_TEXTURES,
+    OCEAN_TEXTURES_NOTE,
+  );
   api.releaseOceanViewResources(peer.context, peer.view);
   assert.equal(old.log.liveTextures().length + old.log.liveBuffers().length, 0);
   assert.equal(update(migrant), replacement);
@@ -902,6 +936,9 @@ const RENDERER = "Renderer/WebGPU/WebGPUOceanRenderer.ts";
 const OWNERSHIP = "Renderer/WebGPU/WebGPUOceanOwnership.ts";
 const CHAIN = "Renderer/WebGPU/WebGPUOceanComputeChain.ts";
 const LIFECYCLE = "Renderer/WebGPU/WebGPUOceanLifecycle.ts";
+// The render-pipeline resolve and the surface descriptor (its shader defines)
+// are built here for the renderer.
+const PIPELINE_SETUP = "Renderer/WebGPU/WebGPUOceanPipelineSetup.ts";
 
 /**
  * Assert that a source mutation compiles cleanly, applies exactly once, and
@@ -956,7 +993,7 @@ test("MUTANT MB: guarding tryResolveRenderPipeline on computeGeneration instead 
   await assertMutantFailsWithAssertionError(
     "MB (superseded async render pipeline adopted)",
     mutation(
-      RENDERER,
+      PIPELINE_SETUP,
       "  const generation = cache.renderPipelineGeneration;\n  const resolved = (p: GPURenderPipeline): void => {\n    if (cache.renderPipelineGeneration !== generation) {",
       "  const generation = cache.computeGeneration;\n  const resolved = (p: GPURenderPipeline): void => {\n    if (cache.computeGeneration !== generation) {",
     ),
@@ -972,7 +1009,7 @@ test("MUTANT MD: omitting the outgoing context release on device replacement lea
       "    contextState = undefined;",
     ),
     verifyDeviceSwapAndTeardown,
-    /device swap must destroy all 11 GPUTextures/,
+    /device swap must destroy all 14 GPUTextures/,
   );
 });
 
@@ -1017,7 +1054,7 @@ test("MUTANT MJa: omitting ShaderDefine.LOG_DEPTH on OCEAN_SURFACE fails with As
   await assertMutantFailsWithAssertionError(
     "MJa (missing LOG_DEPTH define)",
     mutation(
-      RENDERER,
+      PIPELINE_SETUP,
       "    logDepthActive ? ShaderDefine.LOG_DEPTH : 0,",
       "    false && logDepthActive ? ShaderDefine.LOG_DEPTH : 0,",
     ),

@@ -38,6 +38,7 @@ import {
   type CloudShadowFrame,
 } from "./WebGPUCloudShadowFrame.js";
 import type { CloudSpatialOccupancy } from "./WebGPUCloudSpatialOccupancy.js";
+import type { WebGPUCloudToroidalClipmap } from "./WebGPUCloudToroidalClipmap.js";
 import type { CloudSpatialProxyRootBridge } from "./WebGPUCloudSpatialProxyRootBridge.js";
 import type {
   CloudTemporalHistorySample,
@@ -419,6 +420,16 @@ export interface CloudCache {
   selectedMarchFormat: GPUTextureFormat | null;
   selectedMarchDefinesHi: number;
   selectedMarchDefinesExt: number;
+  selectedMarchDefinesExt2?: number;
+  /** Whether this frame's config set `cloudToroidalClipmap`. */
+  toroidalClipmapRequested?: boolean;
+  /**
+   * The march's Ext2 bits for the opt-in features active this frame:
+   * `CLOUD_TOROIDAL_CLIPMAP` and `CLOUD_CHECKERBOARD_MARCH`. Zero without them.
+   */
+  marchOptionDefinesExt2?: number;
+  toroidalClipmap?: WebGPUCloudToroidalClipmap | null;
+  marchPipelineLayoutClipmap?: GPUPipelineLayout | null;
   typedWeather: CloudTypedWeather | null;
   spatialRootBridge: CloudSpatialProxyRootBridge | null;
   weatherMaterialsRequested: boolean;
@@ -494,6 +505,16 @@ export interface CloudCache {
   halfView: GPUTextureView | null;
   halfWidth: number;
   halfHeight: number;
+  quarterTexture?: GPUTexture | null;
+  quarterView?: GPUTextureView | null;
+  quarterWidth?: number;
+  quarterHeight?: number;
+  checkerboardActive?: boolean;
+  temporalCheckerboardPipeline?: GPURenderPipeline | null;
+  temporalCheckerboardBgl?: GPUBindGroupLayout | null;
+  temporalCheckerboardBindGroups?: [GPUBindGroup | null, GPUBindGroup | null];
+  temporalCheckerboardSourceView?: GPUTextureView | null;
+  temporalCheckerboardDepthView?: GPUTextureView | null;
   halfPipeline: GPURenderPipeline | null;
   upscalePipeline: GPURenderPipeline | null;
   upscalePipelineFormat?: GPUTextureFormat;
@@ -531,6 +552,7 @@ export interface CloudCache {
   temporalHistoryResetReasons: number;
   temporalHistoryResetCount: number;
   temporalHistoryAcceptedFrames: number;
+  temporalPrevCloudTimeSeconds?: number;
   lutPlaceholderTexture: GPUTexture | null;
   lutPlaceholderView: GPUTextureView | null;
   lutSampler: GPUSampler | null;
@@ -540,6 +562,8 @@ export interface CloudCache {
   shadowPlaceholderView: GPUTextureView | null;
   shadowSampler: GPUSampler | null;
   shadowPipeline: GPURenderPipeline | null;
+  shadowPipelinePending?: boolean;
+  shadowPipelineFailed?: boolean;
   shadowBindGroupLayout: GPUBindGroupLayout | null;
   shadowBindGroups: CloudShadowBindGroupCache;
   shadowUniformBuffer: GPUBuffer | null;
@@ -571,6 +595,15 @@ export interface CloudCache {
   shadowCascadeVP: Float32Array;
   shadowCascadeActive: boolean;
   shadowCascadeSize: number;
+  shadowLastRenderKey?: string;
+  shadowLastRenderTimeMs?: number;
+  shadowLastSnapSunDir?: [number, number, number];
+  shadowSnapEpoch?: number;
+  weatherDispatchedFrame?: number;
+  shadowRenderedFrame?: number;
+  shadowCascadeInitialized?: boolean;
+  shadowCascadeLastKeys?: [string, string, string];
+  shadowCascadeLastTimesMs?: [number, number, number];
   iblCoverage: number;
   iblDeckBottom: number;
   iblDeckTop: number;
@@ -585,6 +618,7 @@ export interface CloudCache {
   iblRevision: number;
   iblRevisionAdvectionX: number;
   iblRevisionAdvectionZ: number;
+  iblLastAdvectionBumpMs?: number;
   maskCaptureEnabled: boolean;
   primaryReuse: CloudPrimaryReuseResources | null;
   primaryReuseApplied: boolean;

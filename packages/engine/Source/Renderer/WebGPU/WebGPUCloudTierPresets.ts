@@ -182,7 +182,7 @@ export const CLOUD_OVERRIDE_MAX_LIGHT_STEPS = 8;
  * follow-up, gated on a capture.
  */
 export const CLOUD_TIER_PRESETS: CloudTierPreset[] = [
-  // Tier 0, baseline: the cloud pass does not run. Present for completeness.
+  // Tier 0, baseline: the cloud pass does not run.
   {
     tier: 0,
     primarySteps: 0,
@@ -195,16 +195,12 @@ export const CLOUD_TIER_PRESETS: CloudTierPreset[] = [
     lightSampleScale: 1.0,
     lightConeSampling: false,
     multiScatterOctaves: 0,
-    // Pinned to the pre-wiring literal until the per-tier values are tuned
-    // against a capture. The shader reads these three floats for the first time
-    // once its lighting consumer lands, so any value other than the old
-    // hard-coded powder 0.5 / zero floors would retune the image here.
     powderStrength: 0.5,
     isotropicFloor: 0,
     ambientFloor: 0,
     curlAmplitude: 0,
   },
-  // Tier 1, volumetric low.
+  // Tier 1, volumetric low (orbital / far).
   {
     tier: 1,
     primarySteps: 24,
@@ -217,16 +213,12 @@ export const CLOUD_TIER_PRESETS: CloudTierPreset[] = [
     lightSampleScale: 0.5,
     lightConeSampling: true,
     multiScatterOctaves: 2,
-    // Pinned to the pre-wiring literal until the per-tier values are tuned
-    // against a capture. The shader reads these three floats for the first time
-    // once its lighting consumer lands, so any value other than the old
-    // hard-coded powder 0.5 / zero floors would retune the image here.
     powderStrength: 0.5,
     isotropicFloor: 0,
     ambientFloor: 0,
     curlAmplitude: 0,
   },
-  // Tier 2, volumetric high.
+  // Tier 2, volumetric medium.
   {
     tier: 2,
     primarySteps: 48,
@@ -239,17 +231,12 @@ export const CLOUD_TIER_PRESETS: CloudTierPreset[] = [
     lightSampleScale: 0.5,
     lightConeSampling: true,
     multiScatterOctaves: 3,
-    // Pinned to the pre-wiring literal until the per-tier values are tuned
-    // against a capture. The shader reads these three floats for the first time
-    // once its lighting consumer lands, so any value other than the old
-    // hard-coded powder 0.5 / zero floors would retune the image here.
     powderStrength: 0.5,
     isotropicFloor: 0,
     ambientFloor: 0,
-    // Held at 0; curl is opted into through globe.cloudCurlAmplitude.
     curlAmplitude: 0,
   },
-  // Tier 3, cinematic.
+  // Tier 3, cinematic (explicit native full-res non-temporal capture tier).
   {
     tier: 3,
     primarySteps: 96,
@@ -260,27 +247,46 @@ export const CLOUD_TIER_PRESETS: CloudTierPreset[] = [
     temporalUpdateFraction: 0,
     jitterEnabled: true,
     lightSampleScale: 1.0,
-    // Cinematic keeps the straight N-step light march for full quality.
     lightConeSampling: false,
     multiScatterOctaves: 3,
-    // Pinned to the pre-wiring literal until the per-tier values are tuned
-    // against a capture. The shader reads these three floats for the first time
-    // once its lighting consumer lands, so any value other than the old
-    // hard-coded powder 0.5 / zero floors would retune the image here.
     powderStrength: 0.5,
     isotropicFloor: 0,
     ambientFloor: 0,
-    // Held at 0; curl is opted into through globe.cloudCurlAmplitude.
+    curlAmplitude: 0,
+  },
+  // Tier 4, interactive high (half-res + hardened temporal + 3x3 tent + cone light).
+  {
+    tier: 4,
+    primarySteps: 64,
+    lightSteps: 5,
+    noiseSource: CloudNoiseSource.BAKED,
+    renderResScale: 0.5,
+    temporalEnabled: true,
+    temporalUpdateFraction: 1 / 6,
+    jitterEnabled: true,
+    lightSampleScale: 0.75,
+    lightConeSampling: true,
+    multiScatterOctaves: 3,
+    powderStrength: 0.5,
+    isotropicFloor: 0,
+    ambientFloor: 0,
     curlAmplitude: 0,
   },
 ];
 
-/** Map the dial (+ "auto" altitude bands) to a tier index 1–3. */
+/**
+ * Map the dial (+ "auto" altitude bands) to a tier index 1–4. Tier 4, the
+ * half-resolution temporal tier, is selected only by its own name,
+ * `"interactive"`; "high" and the near altitude band select the cinematic tier.
+ */
 function resolveTier(inputs: CloudQualityInputs): number {
   const preset = inputs.preset ?? "auto";
   if (preset === "low") return 1;
   if (preset === "medium") return 2;
   if (preset === "high") return 3;
+  if (preset === "interactive") {
+    return 4;
+  }
   // auto / unknown → altitude bands. This is the ONLY spelling of the bands:
   // far = low, near = high, between = medium.
   if (inputs.cameraHeightMeters >= inputs.disableAltitudeMeters) return 1;
@@ -836,46 +842,29 @@ export function buildCloudQualityInputs(
   cameraHeightMeters: number,
 ): CloudQualityInputs {
   const clouds = config.atmosphericConditions?.clouds;
+  const flatConfig = config as CloudQualityConfigLike & {
+    volumetricEnableAltitude?: number;
+    volumetricDisableAltitude?: number;
+  };
   return {
     preset: config.cloudVolumetricQuality,
     rawCloudQuality: config.cloudQuality,
     cameraHeightMeters,
     enableAltitudeMeters:
-      clouds?.volumetricEnableAltitude ?? CLOUD_AUTO_ENABLE_ALTITUDE_METERS,
+      clouds?.volumetricEnableAltitude ??
+      flatConfig.volumetricEnableAltitude ??
+      CLOUD_AUTO_ENABLE_ALTITUDE_METERS,
     disableAltitudeMeters:
-      clouds?.volumetricDisableAltitude ?? CLOUD_AUTO_DISABLE_ALTITUDE_METERS,
+      clouds?.volumetricDisableAltitude ??
+      flatConfig.volumetricDisableAltitude ??
+      CLOUD_AUTO_DISABLE_ALTITUDE_METERS,
   };
 }
 
 /**
- * Whether the physical aerial LUT path is the DEFAULT for this frame, absent an
- * explicit `cloudAerialMode` — the dial either undeclared or left at the public
- * `"auto"` default, which are one state.
- *
- * Why the promotion exists: the heuristic aerial term is
- * `clamp(midDist / 60000, 0, 0.85)`, and above the band edge every pixel
- * is far past 60 km, so the heuristic is pinned at its 0.85 cap for the whole
- * frame — a flat haze wash instead of a range-correct path length. The finite
- * spectral air light (CloudAirLight.wgsl) integrates the camera-to-cloud path
- * with each node's own solar visibility, so it gives the correct term there,
- * night limb included, and it is the default.
- *
- * The band edge is `disableAltitudeMeters`, the same threshold `resolveTier`
- * uses, so the two cannot disagree about where "orbital" starts.
- *
- * This predicate keys on ALTITUDE ONLY, deliberately. An earlier form also
- * required a spatial tier of 2 or more; that inverts the pairing the campaign
- * plan's §2.3 asks for — a camera at 300 km should run cheap pixels with correct
- * physics, not the reverse — and under `"auto"` it was unreachable, because the
- * auto bands map "at or above the disable altitude" to tier 1. Lighting fidelity
- * is the L axis, which does not exist yet; whoever lands the S×L ladder maps this
- * predicate onto L, and this is the one function they have to change.
- *
- * This predicate is deliberately VISIBLE above the band edge: an `"auto"` frame
- * that asked for no mode takes the LUT path rather than the heuristic one.
- *
- * @param inputs The resolver inputs for this frame.
- * @returns {boolean} True when the physical path is the default.
+ * Whether the physical aerial LUT path is the default for this frame (`"auto"`).
+ * Above `disableAltitudeMeters` the heuristic 60 km cap pins to 0.85, so
+ * finite spectral air light (`CloudAirLight.wgsl`) is promoted automatically.
  */
 export function shouldDefaultPhysicalAerial(
   inputs: CloudQualityInputs,
@@ -962,7 +951,7 @@ export function buildCloudQualityBlock(
   // and the hand-tuned escape preset keeps exact midpoint sampling.
   const jitterBit =
     preset.jitterEnabled &&
-    (preset.tier >= 3 || (runtime.halfResActive && runtime.temporalActive))
+    (preset.tier === 3 || (runtime.halfResActive && runtime.temporalActive))
       ? CLOUD_QF_JITTER
       : 0;
   // Bit 10 selects the cone-sampled light march, which the lower tiers use. The

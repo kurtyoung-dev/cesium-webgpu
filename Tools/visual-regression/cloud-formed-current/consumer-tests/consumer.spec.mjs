@@ -432,13 +432,13 @@ test("ordinary detailed input pins reject active changes and an inert actual pre
   const inert = engine({
     mutations: {
       [p]: (source) => {
-        const site = 'return output.join("\\n");';
+        const site = 'const result = output.join("\\n");';
         assert.equal(
           source.split(site).length - 1,
           1,
           "actual preprocessor return site",
         );
-        return source.replace(site, "return source;");
+        return source.replace(site, "const result = source;");
       },
     },
   });

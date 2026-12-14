@@ -86,6 +86,7 @@ interface CollectionGpuState {
   renderPipelines: Map<string, GPURenderPipeline>;
   maxInstances: number;
   dirtyVersion: number;
+  uploadedRevision: number;
 }
 
 /** Coordinates GPU compute scatter and indirect draw buffer lifecycle. */
@@ -252,6 +253,7 @@ export class WebGPUVegetationScatterRenderer {
       renderPipelines: new Map(),
       maxInstances,
       dirtyVersion: 0,
+      uploadedRevision: -1,
     };
     this._collections.set(collection, state);
     return state;
@@ -348,11 +350,24 @@ export class WebGPUVegetationScatterRenderer {
     if (!collection.show) {
       return null;
     }
-    const state = this._ensureCollectionState(device, collection);
     const opts = collection.options;
-    const midLon = 0.5 * (opts.west + opts.east);
-    const midLat = 0.5 * (opts.south + opts.north);
-    const midEcef = Cartesian3.fromRadians(midLon, midLat, 0.0);
+    if (opts.globalStreaming === true && !collection.streamingStats.active) {
+      return null;
+    }
+    const state = this._ensureCollectionState(device, collection);
+    const west = opts.west ?? -2.138;
+    const south = opts.south ?? 0.659;
+    const east = opts.east ?? -2.137;
+    const north = opts.north ?? 0.66;
+    const midLon = 0.5 * (west + east);
+    const midLat = 0.5 * (south + north);
+    const midEcef = Cartesian3.fromRadians(
+      midLon,
+      midLat,
+      opts.globalStreaming === true
+        ? collection.streamingStats.meanElevationMeters
+        : 0.0,
+    );
     const rte = encodeRteHighLow(midEcef.x, midEcef.y, midEcef.z);
     const enu = computeGeodeticEnuFrame(midEcef.x, midEcef.y, midEcef.z);
 
@@ -360,73 +375,98 @@ export class WebGPUVegetationScatterRenderer {
     const rows = Math.max(1, Math.floor(opts.gridRows ?? 32));
     const dLonM = Math.max(
       1.0,
-      Math.abs(opts.east - opts.west) *
-        6378137.0 *
-        Math.max(0.1, Math.cos(midLat)),
+      Math.abs(east - west) * 6378137.0 * Math.max(0.1, Math.cos(midLat)),
     );
-    const dLatM = Math.max(1.0, Math.abs(opts.north - opts.south) * 6378137.0);
+    const dLatM = Math.max(1.0, Math.abs(north - south) * 6378137.0);
 
-    let minH = 4.0;
-    let maxH = 14.0;
-    if (opts.species && opts.species.length > 0) {
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (let i = 0; i < opts.species.length; i++) {
-        const sp = opts.species[i];
-        const sMin = sp.minHeightMeters ?? 4.0;
-        const sMax = sp.maxHeightMeters ?? 14.0;
-        if (sMin < lo) {
-          lo = sMin;
+    const cpuSynced =
+      opts.globalStreaming === true ? collection._cpuSyncedBuffer : null;
+    if (cpuSynced) {
+      if (state.uploadedRevision !== collection._contentRevision) {
+        const uploadCount = Math.min(
+          cpuSynced.instanceCount,
+          state.maxInstances,
+        );
+        if (uploadCount > 0) {
+          device.queue.writeBuffer(
+            state.instanceBuffer,
+            0,
+            cpuSynced.buffer,
+            0,
+            uploadCount * VEGETATION_INSTANCE_STRIDE_BYTES,
+          );
         }
-        if (sMax > hi) {
-          hi = sMax;
+        device.queue.writeBuffer(
+          state.indirectBuffer,
+          0,
+          new Uint32Array([state.indexCount, uploadCount, 0, 0, 0]),
+        );
+        state.uploadedRevision = collection._contentRevision;
+      }
+      state.dirtyVersion += 1;
+    } else {
+      let minH = 4.0;
+      let maxH = 14.0;
+      if (opts.species && opts.species.length > 0) {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (let i = 0; i < opts.species.length; i++) {
+          const sp = opts.species[i];
+          const sMin = sp.minHeightMeters ?? 4.0;
+          const sMax = sp.maxHeightMeters ?? 14.0;
+          if (sMin < lo) {
+            lo = sMin;
+          }
+          if (sMax > hi) {
+            hi = sMax;
+          }
+        }
+        if (Number.isFinite(lo)) {
+          minH = lo;
+        }
+        if (Number.isFinite(hi)) {
+          maxH = hi;
         }
       }
-      if (Number.isFinite(lo)) {
-        minH = lo;
-      }
-      if (Number.isFinite(hi)) {
-        maxH = hi;
-      }
+      const minScale = minH / 10.0;
+      const scaleSpan = Math.max(0.05, (maxH - minH) / 10.0);
+
+      const f = this._scatterUniformF32;
+      const u = this._scatterUniformU32;
+      f.fill(0);
+      f.set([rte.high[0], rte.high[1], rte.high[2], minScale], 0);
+      f.set([rte.low[0], rte.low[1], rte.low[2], scaleSpan], 4);
+      f.set([enu.east[0], enu.east[1], enu.east[2], 0], 8);
+      f.set([enu.north[0], enu.north[1], enu.north[2], 0], 12);
+      f.set([enu.up[0], enu.up[1], enu.up[2], 0], 16);
+      u[20] = cols >>> 0;
+      u[21] = rows >>> 0;
+      u[22] = (opts.seed ?? 1337) >>> 0;
+      u[23] = state.maxInstances >>> 0;
+      f[24] = dLonM;
+      f[25] = dLatM;
+      f[26] = 1.0;
+      f[27] = Math.max(1, opts.species?.length ?? 1);
+
+      device.queue.writeBuffer(
+        state.uniformBuffer,
+        0,
+        f as Float32Array<ArrayBuffer>,
+      );
+      const zeroIndirect = new Uint32Array([state.indexCount, 0, 0, 0, 0]);
+      device.queue.writeBuffer(state.indirectBuffer, 0, zeroIndirect);
+
+      const enc = device.createCommandEncoder({
+        label: "VegetationScatter encoder",
+      });
+      const pass = enc.beginComputePass({ label: "VegetationScatter pass" });
+      pass.setPipeline(state.computePipeline);
+      pass.setBindGroup(0, state.computeBindGroup);
+      pass.dispatchWorkgroups(Math.ceil((cols * rows) / 64), 1, 1);
+      pass.end();
+      device.queue.submit([enc.finish()]);
+      state.dirtyVersion += 1;
     }
-    const minScale = minH / 10.0;
-    const scaleSpan = Math.max(0.05, (maxH - minH) / 10.0);
-
-    const f = this._scatterUniformF32;
-    const u = this._scatterUniformU32;
-    f.fill(0);
-    f.set([rte.high[0], rte.high[1], rte.high[2], minScale], 0);
-    f.set([rte.low[0], rte.low[1], rte.low[2], scaleSpan], 4);
-    f.set([enu.east[0], enu.east[1], enu.east[2], 0], 8);
-    f.set([enu.north[0], enu.north[1], enu.north[2], 0], 12);
-    f.set([enu.up[0], enu.up[1], enu.up[2], 0], 16);
-    u[20] = cols >>> 0;
-    u[21] = rows >>> 0;
-    u[22] = (opts.seed ?? 1337) >>> 0;
-    u[23] = state.maxInstances >>> 0;
-    f[24] = dLonM;
-    f[25] = dLatM;
-    f[26] = 1.0;
-    f[27] = Math.max(1, opts.species?.length ?? 1);
-
-    device.queue.writeBuffer(
-      state.uniformBuffer,
-      0,
-      f as Float32Array<ArrayBuffer>,
-    );
-    const zeroIndirect = new Uint32Array([state.indexCount, 0, 0, 0, 0]);
-    device.queue.writeBuffer(state.indirectBuffer, 0, zeroIndirect);
-
-    const enc = device.createCommandEncoder({
-      label: "VegetationScatter encoder",
-    });
-    const pass = enc.beginComputePass({ label: "VegetationScatter pass" });
-    pass.setPipeline(state.computePipeline);
-    pass.setBindGroup(0, state.computeBindGroup);
-    pass.dispatchWorkgroups(Math.ceil((cols * rows) / 64), 1, 1);
-    pass.end();
-    device.queue.submit([enc.finish()]);
-    state.dirtyVersion += 1;
 
     const us = (
       context as { uniformState?: Record<string, unknown> } | undefined
@@ -472,7 +512,11 @@ export class WebGPUVegetationScatterRenderer {
       ],
       40,
     );
-    vf.set([650.0, 2200.0, 0.35, 0.2], 44);
+    const fadeEnd =
+      opts.globalStreaming === true
+        ? Math.max(2200.0, (opts.activeSpanMeters ?? 950.0) * 2.2)
+        : 2200.0;
+    vf.set([650.0, fadeEnd, 0.35, 0.2], 44);
     const nearPlane = Math.max(0.1, frameState?.camera?.frustum?.near ?? 1.0);
     const farPlane = Math.max(
       nearPlane + 1.0,

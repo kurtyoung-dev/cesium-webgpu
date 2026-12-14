@@ -97,7 +97,9 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>) {
 
   let depth = params._pad1;
   let dispersionTanh = select(1.0, tanh(min(kLen * depth, 20.0)), depth > 0.0);
-  let w = sqrt(max(params.gravity, 0.0) * kLen * dispersionTanh);
+  let wIntrinsic = sqrt(max(params.gravity, 0.0) * kLen * dispersionTanh);
+  // Anchor ocean/tidal current Doppler shift (m/s carried in _pad3 / _pad4).
+  let w = max(wIntrinsic + k.x * params._pad3 + k.y * params._pad4, 0.05);
 
   // h(k,t) — Hermitian complex height spectrum.
   let h = evolveMode(h0, h0MinusConj, w, params.time);

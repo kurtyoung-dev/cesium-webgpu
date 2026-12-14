@@ -944,12 +944,17 @@ test("4. BEHAVIOURAL MUTANTS: inverted EDT shoreline SDF, flipped harmonic phaso
     source: fs.readFileSync(qtPath, "utf8").replace(/\r\n/g, "\n"),
     realDir: path.join(ENGINE_SRC, "Core"),
     real: ["HarmonicTideModel.js"],
-    mutate: (t) =>
-      t.replace(
-        "const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;",
-        "const lerp = (a: number): number => a;",
-      ),
-    label: "M-W7A-3 corrupt O(N) T-junction midpoint lerp",
+    overrides: [
+      {
+        basename: "EllipsoidalOceanQuadtreeSeams.ts",
+        mutate: (t) =>
+          t.replace(
+            "const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;",
+            "const lerp = (a: number): number => a;",
+          ),
+        label: "M-W7A-3 corrupt O(N) T-junction midpoint lerp",
+      },
+    ],
   });
   assert.throws(
     () => {

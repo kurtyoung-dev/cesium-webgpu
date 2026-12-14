@@ -99,6 +99,8 @@ interface WaterCameraFrameCache {
   cartoLive: boolean;
   eyeLon: number;
   eyeLat: number;
+  oceanFftActive: boolean;
+  oceanFftCoreRadiusM: number;
   sweSwashRunupM: number;
   sweRollerFoam: number;
   lanes: WaterCameraLanes;
@@ -308,6 +310,13 @@ export function resolveWaterCameraLanes(
     typeof frameNumber === "number" &&
     Number.isFinite(frameNumber);
 
+  const oceanFftActive = frameState?.oceanFftActive === true;
+  const oceanFftCoreRadiusM =
+    typeof frameState?.oceanFftCoreRadiusM === "number" &&
+    Number.isFinite(frameState.oceanFftCoreRadiusM)
+      ? frameState.oceanFftCoreRadiusM
+      : 0.0;
+
   if (canCache) {
     const cached = frameCacheByHost.get(host);
     if (
@@ -320,6 +329,8 @@ export function resolveWaterCameraLanes(
       cached.cartoLive === cartoLive &&
       cached.eyeLon === eyeLon &&
       cached.eyeLat === eyeLat &&
+      cached.oceanFftActive === oceanFftActive &&
+      cached.oceanFftCoreRadiusM === oceanFftCoreRadiusM &&
       cached.sweSwashRunupM === sweSwashRunupM &&
       cached.sweRollerFoam === sweRollerFoam
     ) {
@@ -350,6 +361,8 @@ export function resolveWaterCameraLanes(
       cartoLive,
       eyeLon,
       eyeLat,
+      oceanFftActive,
+      oceanFftCoreRadiusM,
       sweSwashRunupM,
       sweRollerFoam,
       lanes,

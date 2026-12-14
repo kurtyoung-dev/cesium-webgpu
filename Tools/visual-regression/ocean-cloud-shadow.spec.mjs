@@ -282,12 +282,21 @@ test("FFT draw couples the selected publication's texture and RTE matrices acros
 });
 
 test("both actual ocean color arms attenuate only the direct Sun", () => {
+  // The sun arm carries the delivered glint retune (a LEAN damping term, a
+  // 1.18 gain and a filmic shoulder) and reaches the colour only as
+  // `sunFilmic`; the arm ends where the wake and swell foam begin.
   const start = shader.indexOf("if (ocean.celestialEnable > 0.0)");
-  const end = shader.indexOf("var cascadeFoamLace", start);
+  const end = shader.indexOf("var wakeRawFrag", start);
+  assert.ok(start >= 0 && end > start);
   const block = shader.slice(start, end);
   assert.ok(
     block.includes(
-      "sunContribution * (sunAniso * cloudTransmittance * macroAo.y)",
+      "let sunScaled = sunContribution * (sunAniso * leanExtraDamp * cloudTransmittance * macroAo.y * 1.18);",
+    ),
+  );
+  assert.ok(
+    block.includes(
+      "+ sunFilmic + moonContribution * (moonAniso * macroAo.y) + starGlint;",
     ),
   );
   assert.ok(
@@ -390,7 +399,7 @@ test("view release evicts only its published shadow and prevents late or disable
   const assignment = "cache.shadowPublicationFrame = pubFrame;";
   assert.equal(src.split(assignment).length, 2);
   const begin = src.lastIndexOf(
-    "\n        if (cache.shadowActive",
+    "\n      if (cache.shadowActive",
     src.indexOf(assignment),
   );
   const end = src.indexOf("stages.endStage(CloudCpuStage.SHADOW);", begin);
@@ -406,7 +415,7 @@ test("view release evicts only its published shadow and prevents late or disable
     "frameState",
     "frameView",
     "isViewFeatureResourcesCurrent",
-    src.slice(begin, end).replace(/\n\s*\}\n\s*\}\s*$/, ""),
+    src.slice(begin, end).replace(/\n\s*\}\s*$/, ""),
   );
   const cache = { shadowActive: true, shadowCascadeActive: false },
     context = { _cloudCache: cache };

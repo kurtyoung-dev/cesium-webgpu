@@ -1,0 +1,94 @@
+<style>
+  @import url(../templates/bucket.css);
+
+  #cloudPanel {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    width: 280px;
+    max-height: calc(100% - 130px);
+    overflow-y: auto;
+    padding: 10px 12px;
+    background: rgba(20, 24, 30, 0.88);
+    border: 1px solid rgba(158, 197, 255, 0.22);
+    border-radius: 6px;
+    color: #eef3fa;
+    font-family: sans-serif;
+    font-size: 12px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.52);
+  }
+  #cloudPanel h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 600;
+    color: #fff;
+  }
+  #cloudPanel .subtitle {
+    margin: 0 0 8px;
+    font-size: 11px;
+    color: #9ec5ff;
+    line-height: 1.3;
+  }
+  #cloudPanel .presets {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  #cloudPanel .presets button {
+    font-size: 11px;
+    padding: 5px 6px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 4px;
+    background: #2f5d8c;
+    color: #fff;
+    cursor: pointer;
+    text-align: center;
+  }
+  #cloudPanel .presets button:hover {
+    background: #3f76ad;
+  }
+  #cloudPanel .presets button.active {
+    background: #1f78c8;
+    border-color: #9ec5ff;
+    font-weight: 600;
+  }
+  #cloudPanel .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 4px 0;
+  }
+  #cloudPanel .row label {
+    flex: 1 1 auto;
+    margin-right: 6px;
+  }
+  #cloudPanel .row input[type="range"] {
+    width: 104px;
+  }
+  #cloudPanel .row select {
+    width: 104px;
+  }
+  #cloudPanel .row .val {
+    display: inline-block;
+    min-width: 36px;
+    text-align: right;
+    margin-left: 6px;
+    color: #cfe3ff;
+    font-variant-numeric: tabular-nums;
+  }
+  #cloudPanel .status {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 11px;
+    color: #c5d6ea;
+    line-height: 1.35;
+  }
+</style>
+<div id="cesiumContainer" class="fullSize"></div>
+<div id="loadingOverlay">
+  <h1>Loading...</h1>
+</div>
+<div id="cloudPanel"></div>
+<div id="toolbar"></div>

@@ -13,7 +13,8 @@ fn cloudToneMappedRadiance(
 //>>ifdef CLOUD_LINEAR_HDR
   let denom = max(opacity, 1.0e-6);
   let linearRaw = max(exposed / denom, vec3<f32>(0.0));
-  return select(vec3<f32>(0.0), linearRaw * 0.28, visible);
+  let softHdr = (linearRaw * 0.62) / (vec3<f32>(1.0) + linearRaw * 0.22);
+  return select(vec3<f32>(0.0), softHdr, visible);
 //>>else
   let denominator = select(vec3<f32>(1.0), exposed + vec3<f32>(opacity), visible);
   return select(vec3<f32>(0.0), exposed / denominator, visible);
@@ -135,6 +136,44 @@ fn integrateCloudView(
   }
   let msOctaves = i32((u32(cloud.qualityFlags) >> QF_OCTAVES_SHIFT) & 7u);
   var transmittance = 1.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  // Dedicated tight local Tornado sub-march (0 - 2.2 km) composited ahead of
+  // elevated decks so narrow 40-400 m vortex funnels never tunnel.
+  let tornadoDeck = marchTornadoVortices(
+    rayOrigin, rayDir, sceneDepth, marchSamplePhase,
+  );
+  if (tornadoDeck.alpha > 0.0) {
+//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
+    if (tornadoDeck.frontDistance >= 0.0) {
+      result.frontDistance = tornadoDeck.frontDistance;
+    }
+    result.weightedDistanceSum += transmittance * tornadoDeck.weightedDistanceSum;
+//>>endif
+    result.radiance += transmittance * tornadoDeck.alpha * tornadoDeck.hazed;
+    result.alpha += transmittance * tornadoDeck.alpha;
+    transmittance *= 1.0 - tornadoDeck.alpha;
+  }
+  // Evaluate high-altitude cirrus at most ONCE per pixel (never twice in two branches),
+  // then composite in front-to-back order relative to camera altitude.
+  let cirrusAboveCamera = cloud.cameraGeodeticHeight > cloudClipmap.cirrusParams.w;
+  var cirrusDeck: DeckResult;
+  cirrusDeck.hazed = vec3<f32>(0.0);
+  cirrusDeck.alpha = 0.0;
+//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
+  cirrusDeck.frontDistance = -1.0;
+  cirrusDeck.weightedDistanceSum = 0.0;
+//>>endif
+  if (cloudClipmap.cirrusParams.x > 0.005) {
+    cirrusDeck = marchCirrusDeck(
+      rayOrigin, rayDir, sceneDepth, centerHigh, centerLow, marchSamplePhase,
+    );
+  }
+  if (cirrusAboveCamera && cirrusDeck.alpha > 0.0) {
+    result.radiance += transmittance * cirrusDeck.alpha * cirrusDeck.hazed;
+    result.alpha += transmittance * cirrusDeck.alpha;
+    transmittance *= 1.0 - cirrusDeck.alpha;
+  }
+//>>endif
   for (var k = 0; k < deckCount; k++) {
     if (k >= 3 || transmittance < 0.005) { break; }
     let index = order[k];
@@ -154,6 +193,13 @@ fn integrateCloudView(
     result.alpha += transmittance * deck.alpha;
     transmittance *= 1.0 - deck.alpha;
   }
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  if (!cirrusAboveCamera && transmittance > 0.01 && cirrusDeck.alpha > 0.0) {
+    result.radiance += transmittance * cirrusDeck.alpha * cirrusDeck.hazed;
+    result.alpha += transmittance * cirrusDeck.alpha;
+    transmittance *= 1.0 - cirrusDeck.alpha;
+  }
+//>>endif
   return result;
 //>>endif
 //>>endif
@@ -185,17 +231,53 @@ fn fragmentMain(input: VertexOutput) -> CloudMarchOutput {
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 //>>endif
   var uv = input.uv;
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  // 2x2 Bayer quarter-res checkerboard march: aim each quarter-res fragment at
+  // the exact center of its assigned half-res pixel without BAYER4 double-jitter.
+  let cbSlot = u32(cloud.frameCounter) & 3u;
+  var cbOff = vec2<f32>(0.0, 0.0);
+  if (cbSlot == 1u) {
+    cbOff = vec2<f32>(1.0, 1.0);
+  } else if (cbSlot == 2u) {
+    cbOff = vec2<f32>(1.0, 0.0);
+  } else if (cbSlot == 3u) {
+    cbOff = vec2<f32>(0.0, 1.0);
+  }
+  let cbHalfPixel = floor(input.position.xy) * 2.0 + cbOff;
+  uv = clamp(
+    (cbHalfPixel + vec2<f32>(0.5)) / max(cloud.resolution, vec2<f32>(1.0)),
+    vec2<f32>(0.0),
+    vec2<f32>(1.0),
+  );
+  let phasePixel = cbHalfPixel;
+//>>else
   if (halfResEnabled()) {
     let index = u32(cloud.frameCounter) & 15u;
     let offset = vec2<f32>(BAYER4[index], BAYER4[(index + 5u) & 15u]) - 0.5;
     uv += offset / max(cloud.resolution, vec2<f32>(1.0));
   }
+//>>endif
   let sceneColor = textureSample(colorTex, texSampler, uv);
   let sceneDepth = loadCloudSceneDepth(uv);
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  // Decouple temporal jitter stride from the 2x2 Bayer cycle so all 4 subpixels
+  // inside a quarter-res quad share a coherent phase before advancing.
+  var raySamplePhase = 0.5;
+  if ((u32(cloud.qualityFlags) & QF_JITTER) != 0u) {
+    let cbFrame = select(
+      0.0,
+      floor(cloud.frameCounter * 0.25),
+      (u32(cloud.qualityFlags) & QF_TEMPORAL) != 0u,
+    );
+    raySamplePhase = interleavedGradientNoise(phasePixel, cbFrame);
+  }
+//>>else
+  let raySamplePhase = cloudRaySamplePhase(input.position.xy);
+//>>endif
   let view = integrateCloudView(
     cloud.cameraPosition, getWorldRay(uv), sceneDepth,
     -cloud.encodedCameraHigh, -cloud.encodedCameraLow,
-    cloudRaySamplePhase(input.position.xy),
+    raySamplePhase,
   );
   var color = vec4<f32>(view.radiance, view.alpha);
   if (!halfResEnabled()) {

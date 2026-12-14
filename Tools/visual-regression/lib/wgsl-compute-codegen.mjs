@@ -21,8 +21,8 @@
 // a local or a workgroup-array element, unknown identifiers, calls outside the
 // builtin set (`f32/u32/i32` casts, `vecN<T>` including an element-wise
 // conversion from another `vecN`, `cos sin sqrt abs floor fract` on f32,
-// `exp` on f32 or an f32 vector, `pow`, `min`/`max` on scalars, `clamp`/`mix`
-// on f32 scalars, `dot`/`length` on f32 vectors, `select`,
+// `exp` on f32 or an f32 vector, `pow`, `min`/`max` on scalars, `clamp`/`mix`/
+// `smoothstep` on f32 scalars, `dot`/`length` on f32 vectors, `select`,
 // `textureDimensions` (level 0), `textureLoad`, `textureStore`,
 // `workgroupBarrier`), type mismatches, non-bool conditions, workgroup arrays
 // of other element types, uniforms whose members are not scalars or vectors of
@@ -742,6 +742,20 @@ class Generator {
               : `H.mix(${x}, ${y}, ${z})`,
           type: "f32",
         };
+      }
+      case "smoothstep": {
+        const parts = args();
+        if (parts.length !== 3 || parts.some((p) => vecInfo(p.type))) {
+          throw new Error("wgsl-compute-codegen: smoothstep signature");
+        }
+        const type = concretize(
+          unify(unify(parts[0].type, parts[1].type), parts[2].type),
+        );
+        if (type !== "f32") {
+          throw new Error(`wgsl-compute-codegen: smoothstep on ${type}`);
+        }
+        const [lo, hi, x] = parts.map((p) => convert(p.code, p.type, "f32"));
+        return { code: `H.smoothstep(${lo}, ${hi}, ${x})`, type: "f32" };
       }
       case "exp": {
         const [a] = args();

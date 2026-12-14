@@ -37,7 +37,9 @@ struct CameraUniforms {
   //   3.0 = Forward-Z hyperbolic (near = 0, far = 1)
   depthMode: f32,
   cameraUp: vec3<f32>,
-  _pad1: f32,
+  // 1.0 selects the storm rain look: thin streaks fading with distance and
+  // distant virga ribbons. 0.0 draws the default rain streaks.
+  stormLook: f32,
   // .x = frustum near, .y = frustum far for log-depth reversal.
   depthNearFar: vec3<f32>,
   maxLifetime: f32,
@@ -147,6 +149,9 @@ fn vertexMain(
   var quadHeight = p.size;
   var coverageScale = 1.0;
 
+  let isVirga = cam.weatherType == 0u && p.size < 0.0;
+  let absSize = abs(p.size);
+
   switch (cam.weatherType) {
     case 0u: {
       if (projectedSpeed > 0.0001) {
@@ -155,12 +160,27 @@ fn vertexMain(
         axisUp = cam.cameraRight * along.x + cam.cameraUp * along.y;
         axisRight = cam.cameraRight * across.x + cam.cameraUp * across.y;
       }
-      let worldWidth = max(p.size * 0.16, 0.05);
-      let foreshorten = clamp(projectedSpeed / max(length(p.velocity), 0.0001), 0.18, 1.0);
-      let worldHeight = max(p.size * 1.85 * foreshorten, max(projectedSpeed, velPerpLen) * 0.095);
-      quadWidth = max(worldWidth, 2.8 * metersPerPixel);
-      quadHeight = max(worldHeight, 11.0 * metersPerPixel * foreshorten);
-      coverageScale = clamp(worldWidth / max(quadWidth, 1.0e-4), 0.36, 1.0);
+      if (isVirga) {
+        // Distant wind-slanted translucent rain-virga curtain ribbon (180..1,250 m).
+        quadWidth = max(absSize * 12.0, 6.0);
+        quadHeight = max(absSize * 85.0, 48.0);
+        coverageScale = 0.16;
+      } else if (cam.stormLook < 0.5) {
+        let worldWidth = max(p.size * 0.16, 0.05);
+        let foreshorten = clamp(projectedSpeed / max(length(p.velocity), 0.0001), 0.18, 1.0);
+        let worldHeight = max(p.size * 1.85 * foreshorten, max(projectedSpeed, velPerpLen) * 0.095);
+        quadWidth = max(worldWidth, 2.8 * metersPerPixel);
+        quadHeight = max(worldHeight, 11.0 * metersPerPixel * foreshorten);
+        coverageScale = clamp(worldWidth / max(quadWidth, 1.0e-4), 0.36, 1.0);
+      } else {
+        let worldWidth = max(absSize * 0.08, 0.018);
+        let foreshorten = clamp(projectedSpeed / max(length(p.velocity), 0.0001), 0.18, 1.0);
+        let worldHeight = max(absSize * 1.85 * foreshorten, max(projectedSpeed, velPerpLen) * 0.09);
+        let minRainPx = mix(11.0, 4.0, smoothstep(24.0, 180.0, centerClip.w));
+        quadWidth = max(worldWidth, 0.85 * metersPerPixel);
+        quadHeight = max(worldHeight, minRainPx * metersPerPixel * foreshorten);
+        coverageScale = clamp(worldWidth / max(quadWidth, 1.0e-4), 0.04, 1.0);
+      }
     }
     case 1u: {
       let worldDiam = max(p.size * 0.32, 0.12);
@@ -203,7 +223,10 @@ fn vertexMain(
   let fadeIn = smoothstep(0.0, 0.08, lifeFraction);
   let fadeOut = smoothstep(0.0, 0.15, 1.0 - lifeFraction);
   let nearLensFade = smoothstep(0.6, 3.0, centerClip.w);
-  output.alpha = fadeIn * fadeOut * nearLensFade * coverageScale * cam.particleAlpha;
+  let rainNearFarFade = smoothstep(220.0, 26.0, centerClip.w);
+  let virgaFade = smoothstep(140.0, 260.0, centerClip.w) * smoothstep(1450.0, 650.0, centerClip.w);
+  let rainFarFade = select(1.0, select(rainNearFarFade, virgaFade, isVirga), cam.weatherType == 0u && cam.stormLook > 0.5);
+  output.alpha = fadeIn * fadeOut * nearLensFade * rainFarFade * coverageScale * cam.particleAlpha;
 
   output.weatherType = f32(cam.weatherType);
   return output;
@@ -258,12 +281,20 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 
   switch (weatherType) {
     case 0u: {
-      // Rain: anti-aliased motion-blurred silver-blue streak
       let dx = abs(uv.x - 0.5) * 2.0;
-      let streakX = 1.0 - smoothstep(0.0, 0.95, dx);
-      let streakY = smoothstep(0.0, 0.22, uv.y) * (1.0 - smoothstep(0.52, 1.0, uv.y));
-      let streak = streakX * streakY;
-      color = vec4<f32>(0.86, 0.91, 0.98, streak * input.alpha * 0.92);
+      if (cam.stormLook > 0.5) {
+        // Storm rain: fine atmospheric motion-blurred streak (subdued translucent mist)
+        let streakX = 1.0 - smoothstep(0.0, 0.92, dx);
+        let streakY = smoothstep(0.0, 0.24, uv.y) * (1.0 - smoothstep(0.56, 1.0, uv.y));
+        let streak = streakX * streakY;
+        color = vec4<f32>(0.80, 0.86, 0.92, streak * input.alpha * 0.32);
+      } else {
+        // Rain: anti-aliased motion-blurred silver-blue streak
+        let streakX = 1.0 - smoothstep(0.0, 0.95, dx);
+        let streakY = smoothstep(0.0, 0.22, uv.y) * (1.0 - smoothstep(0.52, 1.0, uv.y));
+        let streak = streakX * streakY;
+        color = vec4<f32>(0.86, 0.91, 0.98, streak * input.alpha * 0.92);
+      }
     }
     case 1u: {
       // Snow: soft bright circular snowflake

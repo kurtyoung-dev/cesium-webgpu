@@ -208,6 +208,12 @@ fn marchDeck(
       0.0,
     );
     var base: f32 = 0.0;
+    let sampleAltM = mix(deckBottom, deckTop, heightFraction);
+    let deckHeightFraction = clamp(
+      (sampleAltM - deckBottom) / max(deckTop - deckBottom, 1.0),
+      0.0,
+      1.0,
+    );
     {
       {
         let relativeNoise = rayNoisePerMeter * sampleDistance;
@@ -232,7 +238,7 @@ fn marchDeck(
         samplePos,
         densityCoordinates,
         morphologyCoordinate,
-        heightFraction,
+        deckHeightFraction,
         deckBottom,
         deckTop,
         // The pixel footprint, clamped to the fine interval: from orbit the pixel
@@ -268,7 +274,7 @@ fn marchDeck(
     // the full density is 0.
     if (base <= 0.0001) {
       emptyRun = emptyRun + 1;
-      if (emptyRun >= 2 && t - tStart >= layerThickness * 2.0) {
+      if (emptyRun >= 2 && t - tStart >= layerThickness * 0.5) {
         fine = false;
         emptyRun = 0;
       }
@@ -305,7 +311,7 @@ fn marchDeck(
       var lightOpticalDepth = 0.0;
       if (dot(sunlight, sunlight) > 0.0) {
         lightOpticalDepth = lightMarch(
-          samplePos, heightFraction, deckBottom, deckTop,
+          samplePos, deckHeightFraction, deckBottom, deckTop,
           densityCoordinates, morphologyCoordinate,
         );
       }
@@ -320,14 +326,35 @@ fn marchDeck(
         lightOpticalDepth, cosTheta, cloud.powderStrength, msOctaves,
       );
 
-      // Silver lining: enhanced scattering at cloud edges
+      // The sunlit terms below are the general march's (marchDeck in
+      // ProceduralClouds.wgsl) with no active front deck, so the two marches
+      // light the same sample the same way.
+      // Directional optical-depth silver lining: bright forward-scattering rim
+      // around optically thin cloud edges facing the sun.
+      let fwdRimCone = pow(max(cosTheta, 0.0), 8.0);
+      let opticalRim = exp(-lightOpticalDepth * effectiveAbsorption() * 1.45);
+      let densityRim = clamp(1.0 - density * 2.2, 0.12, 1.0);
       let silverLining = cloud.silverLiningIntensity
-                       * pow(clamp(1.0 - density * 3.0, 0.0, 1.0), 2.0);
+                       * (0.22 + 1.65 * fwdRimCone) * opticalRim * densityRim;
 
-      let scatteredLight = (msLight + silverLining) * cloud.sunIntensity;
+      // Multi-scatter relief: a direct sun lobe with a soft shoulder, a broad
+      // multi-scatter bleed, and a powder darkening of thin samples, faded out
+      // across the orbital altitudes.
+      let orbitalBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+      let effAbsBounce = effectiveAbsorption();
+      let bounceHeight = deckHeightFraction;
+      let directSunLobe = exp(-lightOpticalDepth * effAbsBounce * 1.95);
+      let multiScatterBleed = exp(-lightOpticalDepth * effAbsBounce * 0.42);
+      let nubisPowderDarken = 1.0 - 0.36 * exp(-density * curFineStep * 0.055);
+      let rawDirectBounce = 13.5 * directSunLobe * nubisPowderDarken;
+      let shapedDirectBounce = rawDirectBounce / (1.0 + rawDirectBounce * 0.068);
+      let sunlitBackscatterBounce = (1.0 - orbitalBlend)
+        * (shapedDirectBounce + 0.56 * multiScatterBleed)
+        * (0.14 + 0.86 * smoothstep(0.05, 0.54, bounceHeight));
+      let scatteredLight = (msLight + silverLining + sunlitBackscatterBounce) * cloud.sunIntensity;
 
       // Height-based color gradient (darker base, brighter top)
-      let cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, heightFraction);
+      let cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, bounceHeight);
 
       // Accumulate. The view-ray extinction carries the same per-genus
       // profileExtinction the light march uses, so a genus that absorbs more is

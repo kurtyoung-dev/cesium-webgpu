@@ -1010,6 +1010,20 @@ function buildVolumetricFog() {
     // low grid). False resolves "auto" to the low grid unless the visual
     // performance target service is enabled.
     autoQualityFromDeviceLimits: false,
+    // Opt-in crepuscular cloud god rays: altitude-gates hi-fi cloud shadows to
+    // below cloudLayerTop, confines crepuscular haze strictly below
+    // cloudLayerBottom so depthless clouds above are never veiled/darkened, and
+    // sharpens sunlit-vs-shadowed volumetric shafts + in-cloud camera vapor.
+    cloudGodRays: false,
+    // Opt-in lean froxel resolve, on WebGPU. When true, the temporal resolve
+    // clamps the reprojected history against the six face neighbours of each
+    // froxel instead of all twenty-six, a quarter of the texture fetches, and
+    // the integrate pass skips slices whose optical depth is at most 1e-5.
+    // The clamp is looser along the diagonals and very thin fog loses a
+    // fraction of a percent of in-scatter. False reads every neighbour and
+    // integrates every slice. Read only while `temporal` is true for the
+    // clamp; the slice skip applies whenever fog runs.
+    leanTemporalResolve: false,
   };
 }
 

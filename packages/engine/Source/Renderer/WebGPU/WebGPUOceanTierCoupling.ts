@@ -29,6 +29,9 @@ const MAX_HYDRO_DEPTH_M = 5000.0;
 export interface OceanTierPrimitiveView {
   readonly enableTierCoupling?: boolean;
   readonly _cdlodEnabled?: boolean;
+  readonly wholeEarthCdlod?: boolean;
+  readonly _wholeEarthCdlod?: boolean;
+  readonly _effectiveWholeEarthCdlod?: boolean;
   readonly _planarOceanEnabled?: boolean;
   readonly _enhancedOceanEnabled?: boolean;
   readonly _shallowSweEnabled?: boolean;
@@ -40,6 +43,21 @@ export interface OceanTierPrimitiveView {
   readonly _windDirZ?: number;
   readonly _foamStrength?: number;
   readonly _celestialResolvedRoughness?: number;
+  readonly _synopticState?: {
+    readonly pressureHpa?: number;
+    readonly pressureGradientHpaPer100Km?: number;
+    readonly stormSurgeMeters?: number;
+    readonly cloudCoverage?: number;
+    readonly precipitationRate?: number;
+    readonly gustVariance?: number;
+    readonly effectiveDirectionalSpreadExponent?: number;
+    readonly gustFoamMultiplier?: number;
+    readonly jonswapFetchMeters?: number;
+    readonly jonswapGamma?: number;
+    readonly smallWaveMultiplier?: number;
+    readonly rainSurfaceRoughnessBoost?: number;
+    readonly cloudTransmittance?: number;
+  };
   readonly hydrographyTile?: HydrographyPyramidTile | null;
   _windSpeedMutable?: number;
   _activeWaterTierId?: number;
@@ -92,7 +110,11 @@ export function applyOceanTierCoupling(
 
   const tier = resolveActiveWaterTier({
     eyeHeightMeters,
-    cdlodEnabled: primitive._cdlodEnabled === true,
+    cdlodEnabled:
+      primitive._cdlodEnabled === true ||
+      primitive._effectiveWholeEarthCdlod === true ||
+      primitive._wholeEarthCdlod === true ||
+      primitive.wholeEarthCdlod === true,
     planarOceanEnabled: primitive._planarOceanEnabled === true,
     enhancedOceanEnabled: primitive._enhancedOceanEnabled !== false,
     shallowSweActive: primitive._shallowSweEnabled === true,
@@ -123,6 +145,7 @@ export function applyOceanTierCoupling(
   const wx = primitive._windDirX ?? 1.0;
   const wz = primitive._windDirZ ?? 0.0;
   const wspd = Math.max(0.0, primitive._windSpeed ?? 6.0);
+  const syn = primitive._synopticState;
   const state = coupleSynopticWindAndBathymetry({
     longitudeRad: camCarto?.longitude ?? 0.0,
     latitudeRad: camCarto?.latitude ?? 0.0,
@@ -138,19 +161,20 @@ export function applyOceanTierCoupling(
       windHeadingRad: Math.atan2(wz, wx),
       windDirX: wx,
       windDirZ: wz,
-      pressureHpa: 1013.25,
-      pressureGradientHpaPer100Km: 0.0,
-      stormSurgeMeters: 0.0,
-      cloudCoverage: 0.0,
-      precipitationRate: 0.0,
-      gustVariance: 0.0,
-      effectiveDirectionalSpreadExponent: 2.0,
-      gustFoamMultiplier: 1.0,
-      jonswapFetchMeters: 80000.0,
-      jonswapGamma: 3.3,
-      smallWaveMultiplier: 1.0,
-      rainSurfaceRoughnessBoost: 0.0,
-      cloudTransmittance: 1.0,
+      pressureHpa: syn?.pressureHpa ?? 1013.25,
+      pressureGradientHpaPer100Km: syn?.pressureGradientHpaPer100Km ?? 0.0,
+      stormSurgeMeters: syn?.stormSurgeMeters ?? 0.0,
+      cloudCoverage: syn?.cloudCoverage ?? 0.0,
+      precipitationRate: syn?.precipitationRate ?? 0.0,
+      gustVariance: syn?.gustVariance ?? 0.0,
+      effectiveDirectionalSpreadExponent:
+        syn?.effectiveDirectionalSpreadExponent ?? 2.0,
+      gustFoamMultiplier: syn?.gustFoamMultiplier ?? 1.0,
+      jonswapFetchMeters: syn?.jonswapFetchMeters ?? 80000.0,
+      jonswapGamma: syn?.jonswapGamma ?? 3.3,
+      smallWaveMultiplier: syn?.smallWaveMultiplier ?? 1.0,
+      rainSurfaceRoughnessBoost: syn?.rainSurfaceRoughnessBoost ?? 0.0,
+      cloudTransmittance: syn?.cloudTransmittance ?? 1.0,
     },
   });
   primitive._unifiedWaveState = state;
@@ -167,4 +191,47 @@ export function applyOceanTierCoupling(
     coupled: true,
     bypassHeuristicWaterMask,
   };
+}
+
+/**
+ * Packs `enableTierCoupling` GPU reflection weights into `ocean.cascadeLengths.w`.
+ * Returns `fallbackCascadeCount` (+3) untouched when coupling is disabled so
+ * default draws stay byte-identical; when enabled, encodes a negative sentinel
+ * `-(1 + round(envW*100)*0.0099 + round(ssrW*100)*2)` decoded in `OceanSurface.wgsl`.
+ */
+export function packOceanTierCouplingUniform(
+  primitive: OceanTierPrimitiveView,
+  fallbackCascadeCount: number,
+): number {
+  if (primitive.enableTierCoupling !== true) {
+    return fallbackCascadeCount;
+  }
+  const envW = Math.max(0.0, Math.min(1.0, primitive._envMapWeight ?? 0.5));
+  const ssrW = Math.max(0.0, Math.min(1.0, primitive._ssrWeight ?? 0.5));
+  return -(
+    1.0 +
+    Math.round(envW * 100.0) * 0.0099 +
+    Math.round(ssrW * 100.0) * 2.0
+  );
+}
+
+/**
+ * Decodes `packOceanTierCouplingUniform` identically to `OceanSurface.wgsl`.
+ */
+export function decodeOceanTierCouplingUniform(lane: number): {
+  active: boolean;
+  ssrWeight: number;
+  envMapWeight: number;
+} {
+  if (!(lane < -0.5)) {
+    return { active: false, ssrWeight: 0.0, envMapWeight: 0.0 };
+  }
+  const packed = -lane - 1.0;
+  const ssrBucket = Math.floor(packed * 0.5);
+  const ssrWeight = Math.max(0.0, Math.min(1.0, ssrBucket * 0.01));
+  const envMapWeight = Math.max(
+    0.0,
+    Math.min(1.0, (packed - ssrBucket * 2.0) / 0.99),
+  );
+  return { active: true, ssrWeight, envMapWeight };
 }

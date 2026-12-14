@@ -66,11 +66,11 @@ globe.defaultCloudCollection.volumetric.cloudCoverage = 0.4;
 globe.defaultCloudCollection.volumetric.cloudDensity = 0.4;
 
 const viewModel = {
-  fogEnabled: false,
-  cloudsEnabled: false,
-  cloudCoverage: 0.4,
-  fogDensity: 1.5,
-  fogMaxKm: 30,
+  fogEnabled: true,
+  cloudsEnabled: true,
+  cloudCoverage: 0.48,
+  fogDensity: 0.9,
+  fogMaxKm: 45,
   sunElev: 25,
 };
 Cesium.knockout.track(viewModel);
@@ -79,8 +79,12 @@ Cesium.knockout.applyBindings(viewModel, toolbar);
 
 function syncFog() {
   ac.volumetricFog.enabled = viewModel.fogEnabled;
-  ac.volumetricFog.density = parseFloat(viewModel.fogDensity);
+  // VolumetricFog.wgsl consumes extinction directly in m^-1; scale the UI
+  // slider (0.1..4.0) by 1e-4 m^-1 so valley haze sits around 2.5-100 km visibility.
+  ac.volumetricFog.density = parseFloat(viewModel.fogDensity) * 1.0e-4;
   ac.volumetricFog.maxDistance = parseFloat(viewModel.fogMaxKm) * 1000;
+  ac.volumetricFog.iblAmbient = true;
+  ac.volumetricFog.ambientStrength = 0.22;
 }
 function syncClouds() {
   // Aliases since Batch 43 — both setters route to the same

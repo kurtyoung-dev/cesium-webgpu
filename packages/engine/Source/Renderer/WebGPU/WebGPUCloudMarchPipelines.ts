@@ -2,7 +2,11 @@ import {
   fixedCloudQualitySource,
   reserveCloudMarchUpgrade,
 } from "./WebGPUCloudScalarZeroMarch.js";
-import { ShaderDefineHi, ShaderSourceId } from "./WebGPUShaderDefines.js";
+import {
+  ShaderDefineExt2,
+  ShaderDefineHi,
+  ShaderSourceId,
+} from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import type { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";
 import type { CloudMarchRecipe } from "./WebGPUCloudMarchRecipe.js";
@@ -28,6 +32,8 @@ interface CloudMarchPipelineState<Owner extends object> {
   marchModules: WebGPUShaderModuleCache | null;
   marchPipelines: Map<string, GPURenderPipeline | null>;
   marchPipelineLayout: GPUPipelineLayout | null;
+  marchPipelineLayoutClipmap?: GPUPipelineLayout | null;
+  toroidalClipmap?: { readonly bindGroupLayout: GPUBindGroupLayout } | null;
   marchRequestGuard: WebGPUPipelineRequestGuard<Owner>;
   marchPipelineTimings?: Map<string, number>;
 }
@@ -97,13 +103,29 @@ export function prepareCloudMarchVariant<
   );
   let ready = cache.marchPipelines.get(key) ?? null;
   if (!cache.marchPipelines.has(key)) {
-    cache.marchPipelineLayout ??= device.createPipelineLayout({
-      label: "ProceduralClouds pipeline layout",
-      bindGroupLayouts: [cache.bindGroupLayout],
-    });
+    const usesClipmapGroup1 =
+      Boolean(cache.toroidalClipmap?.bindGroupLayout) &&
+      (definesExt2 & ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !== 0;
+    let pipelineLayout: GPUPipelineLayout;
+    if (usesClipmapGroup1) {
+      cache.marchPipelineLayoutClipmap ??= device.createPipelineLayout({
+        label: "ProceduralClouds clipmap pipeline layout",
+        bindGroupLayouts: [
+          cache.bindGroupLayout,
+          cache.toroidalClipmap!.bindGroupLayout,
+        ],
+      });
+      pipelineLayout = cache.marchPipelineLayoutClipmap;
+    } else {
+      cache.marchPipelineLayout ??= device.createPipelineLayout({
+        label: "ProceduralClouds pipeline layout",
+        bindGroupLayouts: [cache.bindGroupLayout],
+      });
+      pipelineLayout = cache.marchPipelineLayout;
+    }
     const descriptor = {
       name: `ProceduralClouds ${key}`,
-      layout: cache.marchPipelineLayout,
+      layout: pipelineLayout,
       vertex: {
         module: fixedFragment?.vertex ?? module,
         entryPoint: "vertexMain",

@@ -14,6 +14,7 @@ import type WebGPUModelPipelineCache from "./WebGPUModelPipelineCache.js";
 import {
   CAMERA_LOG_FACTOR_FLOAT,
   CAMERA_LOG_NEAR_FLOAT,
+  isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
   packCameraLogDepthLanes,
 } from "./WebGPULogDepth.js";
@@ -677,11 +678,21 @@ export function emitWebGPUModelPrimitiveDerivedAndEdges(
       }
       const sceneSampleCount = context._msaaSamples ?? 1;
       const sceneColorFormat = context._sceneColorFormat ?? "bgra8unorm";
+      // The scene-framebuffer edge pipeline writes logarithmic depth only for
+      // a context created with `modelEdgeLogDepth`.
+      const sceneLogDepthActive =
+        (context as unknown as { _options?: { modelEdgeLogDepth?: boolean } })
+          ._options?.modelEdgeLogDepth === true &&
+        isWebGPULogDepthActive(
+          context as unknown as Parameters<typeof isWebGPULogDepthActive>[0],
+          frameState,
+        );
       ensureEdgeEmitterPipeline(
         cache.edgeEmitterCache,
         device,
         sceneColorFormat,
         sceneSampleCount,
+        sceneLogDepthActive,
       );
 
       // Build per-primitive edge buffers lazily. If the primitive's
@@ -812,12 +823,24 @@ export function emitWebGPUModelPrimitiveDerivedAndEdges(
         // `a_edgeColor`. The fallback is therefore the model's base color,
         // not black, because WebGL's EdgeVisibilityStageFS keeps the
         // surface fragment color when no per-edge override is authored.
-        const mc = model.color;
+        const explicitEdgeColor = (
+          model as {
+            _edgeColor?: {
+              red?: number;
+              green?: number;
+              blue?: number;
+              alpha?: number;
+            };
+          }
+        )._edgeColor;
+        const mc = explicitEdgeColor ?? model.color;
         const edgeColor = {
           r: mc?.red ?? 1.0,
           g: mc?.green ?? 1.0,
           b: mc?.blue ?? 1.0,
-          a: mc?.alpha ?? 1.0,
+          a: defined(explicitEdgeColor)
+            ? -(explicitEdgeColor?.alpha ?? 1.0) - 1.0
+            : (mc?.alpha ?? 1.0),
         };
 
         // Viewport for NDC→pixel offset math in the wide-line VS.
@@ -919,6 +942,11 @@ export function emitWebGPUModelPrimitiveDerivedAndEdges(
           edgeCmd._edgeMrtPipeline = cache.edgeEmitterCache.pipeline;
           edgeCmd._edgeSceneFBPipeline =
             cache.edgeEmitterCache.pipelineSingleTarget;
+          if (defined(frameState)) {
+            (
+              frameState as { edgeVisibilityRequested?: boolean }
+            ).edgeVisibilityRequested = true;
+          }
         }
         commandList.push(edgeCmd);
 

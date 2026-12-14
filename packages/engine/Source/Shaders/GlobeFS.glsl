@@ -161,6 +161,58 @@ uniform sampler2D u_oceanNormalMap;
 // whatever the frame rate happened to be, left a paused clock churning, and
 // gave two pages that had rendered different numbers of frames different seas.
 uniform float u_oceanWaveSeconds;
+#ifdef HYDRO_FLOW_ADVECTION
+uniform sampler2D u_hydroFlowClipmap;
+uniform vec4 u_hydroFlowLocalRect;
+uniform vec4 u_hydroFlowControl;
+
+vec4 sampleHydroFlowClipmap(vec2 lonLatRad)
+{
+    if (u_hydroFlowControl.x < 0.5)
+    {
+        return vec4(0.0);
+    }
+    float ring1Frac = clamp(u_hydroFlowControl.y, 0.1, 0.6);
+    float ring0Frac = 1.0 - ring1Frac;
+    float lonWrap = lonLatRad.x - floor((lonLatRad.x + 3.14159265) / 6.28318531) * 6.28318531;
+    vec2 uv0 = vec2(
+        clamp((lonWrap + 3.14159265) / 6.28318531, 0.002, 0.998),
+        clamp((clamp(lonLatRad.y, -1.57079633, 1.57079633) + 1.57079633) / 3.14159265, 0.004, 0.996) * ring0Frac
+    );
+    vec4 raw0 = texture(u_hydroFlowClipmap, uv0);
+    vec4 flow0 = vec4(
+        (raw0.xy - 0.5) * 8.0,
+        (raw0.z - 0.5) * 16.0,
+        raw0.w
+    );
+    if (u_hydroFlowLocalRect.z <= 0.0 || u_hydroFlowLocalRect.w <= 0.0)
+    {
+        return flow0;
+    }
+    float dLon = lonLatRad.x - u_hydroFlowLocalRect.x;
+    dLon = dLon - floor(dLon / 6.28318531 + 0.5) * 6.28318531;
+    float lx = dLon * u_hydroFlowLocalRect.z;
+    float ly = (lonLatRad.y - u_hydroFlowLocalRect.y) * u_hydroFlowLocalRect.w;
+    if (lx <= 0.0 || lx >= 1.0 || ly <= 0.0 || ly >= 1.0)
+    {
+        return flow0;
+    }
+    float edgeDist = min(min(lx, 1.0 - lx), min(ly, 1.0 - ly));
+    float blend1 = smoothstep(0.0, 0.15, edgeDist);
+    float r1ScaleX = ring1Frac > 0.4 ? 0.5 : 0.25;
+    vec2 uv1 = vec2(
+        clamp(lx, 0.01, 0.99) * r1ScaleX,
+        ring0Frac + clamp(ly, 0.01, 0.99) * ring1Frac
+    );
+    vec4 raw1 = texture(u_hydroFlowClipmap, uv1);
+    vec4 flow1 = vec4(
+        (raw1.xy - 0.5) * 8.0,
+        (raw1.z - 0.5) * 16.0,
+        raw1.w
+    );
+    return mix(flow0, flow1, blend1);
+}
+#endif
 #endif
 
 #if defined(ENABLE_DAYNIGHT_SHADING) || defined(GROUND_ATMOSPHERE)
@@ -1213,6 +1265,21 @@ void main()
     waterMaskTextureCoordinates.y = 1.0 - waterMaskTextureCoordinates.y;
 
     float mask = texture(u_waterMask, waterMaskTextureCoordinates).r;
+#ifdef HYDRO_FLOW_ADVECTION
+    if (u_hydroFlowControl.x > 0.5)
+    {
+        vec3 hydroDirMC = normalize(v_positionMC);
+        vec2 hydroLonLat = vec2(atan(hydroDirMC.y, hydroDirMC.x), asin(clamp(hydroDirMC.z, -1.0, 1.0)));
+        vec4 hydroFlowCoast = sampleHydroFlowClipmap(hydroLonLat);
+#if defined(APPLY_MATERIAL) || defined(APPLY_TERRAIN_PBR_SYNTHESIS)
+        float tidalHeightGate = 1.0 - smoothstep(1.5, 3.0, v_height);
+#else
+        float tidalHeightGate = 1.0;
+#endif
+        float tidalCoastGate = smoothstep(0.42, 0.62, mask) * tidalHeightGate;
+        mask = clamp(mask + clamp(hydroFlowCoast.z * 0.045, -0.14, 0.14) * tidalCoastGate, 0.0, 1.0);
+    }
+#endif
 
     #ifdef SHOW_REFLECTIVE_OCEAN
     // Screen-space anti-aliased coast coverage. The water mask is a
@@ -2015,6 +2082,25 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
     }
     else
     {
+#ifdef HYDRO_FLOW_ADVECTION
+        // Each wave layer samples at the tile's own coordinates, carried along
+        // the current first while the clipmap is enabled; the seconds come from
+        // the one wave clock, so the layers and the flow cannot drift. The
+        // coordinates are restored before the near-field block reads them.
+        vec2 flowFreeTextureCoordinates = textureCoordinates;
+        vec2 flowUvShift = vec2(0.0);
+        if (u_hydroFlowControl.x > 0.5)
+        {
+            vec3 dirMC = normalize(v_positionMC);
+            vec2 hydroLonLat = vec2(atan(dirMC.y, dirMC.x), asin(clamp(dirMC.z, -1.0, 1.0)));
+            vec4 flowVal = sampleHydroFlowClipmap(hydroLonLat);
+            float cosLatInv = 1.0 / max(cos(hydroLonLat.y), 0.2);
+            float flowSeconds = waveClockFrames / oceanWaveNominalFramesPerSecond;
+            flowUvShift = vec2(flowVal.x * cosLatInv, flowVal.y) * (flowSeconds * u_hydroFlowControl.z * 0.00012);
+        }
+        textureCoordinates = flowFreeTextureCoordinates - flowUvShift;
+
+#endif
         // high altitude waves
         float time = waveClockFrames * oceanAnimationSpeedHighAltitude;
         vec4 noise = czm_getWaterNoise(u_oceanNormalMap, textureCoordinates * oceanFrequencyHighAltitude, time, 0.0);
@@ -2022,9 +2108,43 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
 
         // low altitude waves
         time = waveClockFrames * oceanAnimationSpeedLowAltitude;
+#ifdef HYDRO_FLOW_ADVECTION
+        textureCoordinates = flowFreeTextureCoordinates - flowUvShift * 1.4;
+#endif
         noise = czm_getWaterNoise(u_oceanNormalMap, textureCoordinates * oceanFrequencyLowAltitude, time, 0.0);
         vec3 normalTangentSpaceLowAltitude = vec3(noise.xy, noise.z * oceanOneOverAmplitudeLowAltitude);
 
+#ifdef HYDRO_FLOW_ADVECTION
+        textureCoordinates = flowFreeTextureCoordinates;
+        // Near-field (< 2 km) variance-preserving dual-phase Vlachos advection on
+        // rivers/estuaries using RGBA-promoted u_waterMask (B/A downstream tangent).
+        if (u_hydroFlowControl.x > 0.5 && positionToEyeECLength < 2000.0)
+        {
+            vec2 wmUv = v_textureCoordinates.xy * u_waterMaskTranslationAndScale.zw + u_waterMaskTranslationAndScale.xy;
+            wmUv.y = 1.0 - wmUv.y;
+            vec4 wmRaw = texture(u_waterMask, wmUv);
+            float wmByteG = floor(wmRaw.g * 255.0 + 0.5);
+            float wmCode = mod(wmByteG, 16.0);
+            if (wmRaw.a < 0.99 && abs(wmCode - 9.0) < 0.5)
+            {
+                vec2 rawDir = vec2(wmRaw.b * 2.0 - 1.0, (wmRaw.a * 255.0 - 125.0) * 0.0080645);
+                vec2 riverDir = length(rawDir) > 0.05 ? normalize(rawDir) : vec2(0.7071, 0.7071);
+                float speedClass = floor(wmByteG / 16.0) / 15.0;
+                vec2 vel = riverDir * mix(0.4, 3.4, speedClass) * u_hydroFlowControl.w;
+                float cyc = (waveClockFrames / oceanWaveNominalFramesPerSecond) * 0.55;
+                float p0 = fract(cyc);
+                float p1 = fract(cyc + 0.5);
+                float tb = abs(2.0 * p0 - 1.0);
+                float vp = inversesqrt(max(tb * tb + (1.0 - tb) * (1.0 - tb), 0.25));
+                vec2 rUv = textureCoordinates * oceanFrequencyLowAltitude;
+                vec2 n0 = texture(u_oceanNormalMap, rUv - vel * (p0 * 0.08)).xy * 2.0 - 1.0;
+                vec2 n1 = texture(u_oceanNormalMap, rUv - vel * (p1 * 0.08) + vec2(0.37, 0.61)).xy * 2.0 - 1.0;
+                float nearFade = 1.0 - smoothstep(1200.0, 2000.0, positionToEyeECLength);
+                normalTangentSpaceLowAltitude.xy = mix(normalTangentSpaceLowAltitude.xy, mix(n0, n1, tb) * vp, nearFade * 0.8);
+            }
+        }
+
+#endif
         // (1) Footprint-fade each layer's perturbation (xy) toward flat as its
         // repeat nears the Nyquist limit — mirrors the WGSL per-octave weight
         // fade. `* 1.0` (weight 1) is a no-op, so the near/mid field is

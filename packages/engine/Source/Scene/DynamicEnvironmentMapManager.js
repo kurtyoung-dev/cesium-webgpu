@@ -52,6 +52,7 @@ import ConvolveSpecularMapVS from "../Shaders/ConvolveSpecularMapVS.js";
  * @property {number} [saturation=1.0] The saturation of the light emitted from the environment. 1.0 uses the unmodified emitted environment color. Less than 1.0 reduces the saturation while greater than 1.0 increases it.
  * @property {Color} [groundColor=DynamicEnvironmentMapManager.AVERAGE_EARTH_GROUND_COLOR] Solid color used to represent the ground.
  * @property {number} [groundAlbedo=0.31] The percentage of light reflected from the ground. The average earth albedo is 0.31.
+ * @property {boolean} [sunRefreshPacing=false] WebGPU only. If true, a small move of the sun re-creates the environment map at most once every 350 milliseconds. Ignored on WebGL.
  * @property {DynamicEnvironmentMapManager.ReflectionProxy} [reflectionProxy] WebGPU only. Opt-in bounding proxy (box or sphere) for Lagarde parallax-corrected localized reflections. Default <code>undefined</code> (raw infinitely-distant cube).
  */
 
@@ -221,6 +222,18 @@ class DynamicEnvironmentMapManager {
      * @default 0.31
      */
     this.groundAlbedo = options.groundAlbedo ?? 0.31;
+
+    /**
+     * Opt-in pacing (WebGPU only) of the refresh a moving sun triggers. When
+     * <code>true</code>, a sun move of less than about 10 degrees re-creates
+     * the environment map at most once every 350 milliseconds, which keeps a
+     * fast clock from refreshing it every other frame; a larger jump refreshes
+     * at once. When <code>false</code>, every sun move past the refresh
+     * threshold refreshes. Ignored on WebGL.
+     * @type {boolean}
+     * @default false
+     */
+    this.sunRefreshPacing = options.sunRefreshPacing ?? false;
 
     /**
      * Opt-in flag (WebGPU only) that, when paired with the context option

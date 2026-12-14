@@ -156,6 +156,44 @@ class SkyAtmosphere {
     this.lutExtendedScattering = false;
 
     /**
+     * Selects the paced re-bake policy of the WebGPU atmosphere tables. When
+     * <code>true</code>, a moving sun re-bakes the sun tables at most once
+     * every 100 milliseconds and only after it has turned about 1.8 degrees;
+     * the moon tables re-bake at most once every 250 milliseconds, after
+     * about 2.6 degrees, and not in bright daylight where the camera-relative
+     * sun elevation is tracked; a change of that elevation re-bakes after
+     * 0.012 instead of 0.002; and the elevation is tracked for an FFT ocean
+     * and for {@link SkyAtmosphere#useScatteringLut} as well as for
+     * volumetric clouds. When <code>false</code>, the tables re-bake as soon
+     * as the sun or the moon has turned about 0.8 degrees, with no time
+     * limit, and the camera-relative elevation is tracked only with
+     * volumetric clouds. Read every frame. A no-op in WebGL, which has no
+     * tables.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.lutRebakePacing = false;
+
+    /**
+     * Opt-in bake of the sky tables by the method of Hillaire (2020), on
+     * WebGPU. Read only while {@link SkyAtmosphere#useScatteringLut} and
+     * {@link SkyAtmosphere#multipleScattering} are both <code>true</code>.
+     * When <code>true</code>, a warped transmittance table and a 32 x 32
+     * multiple-scattering table are baked once per change of the medium, and
+     * the sky view is integrated in 32 steps that look both up. When
+     * <code>false</code>, those two settings bake the single-scattering
+     * tables and chain the multiple-scattering and irradiance passes after
+     * them. A no-op in WebGL, which has no tables.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.hillaireLut = false;
+
+    /**
      * Sums a second analytic moon-light scattering march into the inline
      * (parity) ray-march path so moonglow appears on a moonlit night sky. The
      * previous dual-light path only summed the moon inside the gated inscatter-

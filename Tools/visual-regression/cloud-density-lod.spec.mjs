@@ -40,6 +40,9 @@ const cloudSource = [
   "CloudDirectionalLighting.wgsl",
   "CloudLightMarch.wgsl",
   "CloudViewIntegration.wgsl",
+  "CloudGeometryENU.wgsl",
+  "CloudFieldAndStamps.wgsl",
+  "CloudLightingAndTransport.wgsl",
 ]
   .map((name) =>
     fs.readFileSync(

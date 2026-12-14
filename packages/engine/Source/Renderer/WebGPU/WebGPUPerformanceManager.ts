@@ -22,6 +22,7 @@
 
 // Compute shader sources (auto-generated from .wgsl files)
 import AtmosphereLUTSource from "../../Shaders/WebGPU/Compute/AtmosphereLUT.js";
+import AtmosphereHillaireLUTSource from "../../Shaders/WebGPU/Compute/AtmosphereHillaireLUT.js";
 import PointCloudSortSource from "../../Shaders/WebGPU/Compute/PointCloudSort.js";
 import PointCloudLODSource from "../../Shaders/WebGPU/Compute/PointCloudLOD.js";
 import GPUSortKeysSource from "../../Shaders/WebGPU/Compute/GPUSortKeys.js";
@@ -44,9 +45,13 @@ import {
   ensureAtmosphereLUTResources as ensureAtmosphereLUTResourcesHelper,
   dispatchAtmosphereLUT as dispatchAtmosphereLUTHelper,
   dispatchAtmosphereExtendedLUT as dispatchAtmosphereExtendedLUTHelper,
+  dispatchAtmosphereHillaireLUT as dispatchAtmosphereHillaireLUTHelper,
   destroyAtmosphereLUTResources,
 } from "./WebGPUAtmosphereLUT.js";
-import type { AtmosphereLUTResources } from "./WebGPUAtmosphereLUT.js";
+import type {
+  AtmosphereLUTResources,
+  AtmosphereHillaireLUTParams,
+} from "./WebGPUAtmosphereLUT.js";
 import type {
   ReadbackOptions,
   StagingUploadOptions,
@@ -209,7 +214,9 @@ export const ComputeTaskType = Object.freeze({
   NORMAL_FROM_DEPTH: 8,
   // Phase 8a Slice 2d — multisampled-depth variant.
   NORMAL_FROM_DEPTH_MSAA: 9,
-  COUNT: 10,
+  // Hillaire (2020) warped transmittance, 32x32 Psi_ms and fast sky view.
+  ATMOSPHERE_HILLAIRE_LUT: 10,
+  COUNT: 11,
 } as const);
 
 export type ComputeTaskTypeValue = (typeof ComputeTaskType)[keyof Omit<
@@ -362,6 +369,7 @@ export class WebGPUPerformanceManager {
   // rates and the LUTs are expensive enough that recomputing both
   // every frame is wasteful.
   private _atmosphereLUTDirty: boolean = true;
+  private _atmosphereSkyViewDispatched: boolean = false;
   private _moonAtmosphereLUTDirty: boolean = true;
   private _computeDispatches: number = 0;
 
@@ -775,6 +783,8 @@ export class WebGPUPerformanceManager {
     switch (taskType) {
       case ComputeTaskType.ATMOSPHERE_LUT:
         return preprocess(AtmosphereLUTSource, 0 as ShaderDefineLoMask);
+      case ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT:
+        return preprocess(AtmosphereHillaireLUTSource, 0 as ShaderDefineLoMask);
       case ComputeTaskType.POINT_CLOUD_SORT:
         return PointCloudSortSource;
       case ComputeTaskType.POINT_CLOUD_LOD:
@@ -898,8 +908,33 @@ export class WebGPUPerformanceManager {
     // Sun-relative sky-view LUT, surfaced so the
     // sky renderer can bind it for the opt-in `useScatteringLut` fast-path.
     skyViewView: GPUTextureView;
+    // Null until the Hillaire bake is first requested.
+    transmittanceWarpedView: GPUTextureView | null;
+    multiScatterPsiView: GPUTextureView | null;
   } | null {
     return ensureAtmosphereLUTResourcesHelper(this, device);
+  }
+
+  /**
+   * Hillaire (2020) fast atmosphere LUT bake: bakes warped
+   * transmittance + 32x32 Psi_ms once per medium-parameter change, then
+   * dispatches fast LUT-lookup `computeSkyViewHillaire`.
+   */
+  dispatchAtmosphereHillaireLUT(
+    encoder: GPUCommandEncoder,
+    device: GPUDevice,
+    params: AtmosphereHillaireLUTParams,
+  ): boolean {
+    const ok = dispatchAtmosphereHillaireLUTHelper(
+      this,
+      encoder,
+      device,
+      params,
+    );
+    if (ok) {
+      this._atmosphereSkyViewDispatched = true;
+    }
+    return ok;
   }
 
   /**
@@ -925,6 +960,11 @@ export class WebGPUPerformanceManager {
     multipleScatterView: GPUTextureView;
     irradianceView: GPUTextureView;
     skyViewView: GPUTextureView;
+    skyViewReady: boolean;
+    transmittanceWarpedView: GPUTextureView | null;
+    multiScatterPsiView: GPUTextureView | null;
+    hillaireStaticReady: boolean;
+    hillaireSkyViewActive: boolean;
   } | null {
     const lut = this._atmosphereLutResources;
     if (!lut) {
@@ -934,6 +974,11 @@ export class WebGPUPerformanceManager {
       multipleScatterView: lut.multipleScatterView,
       irradianceView: lut.irradianceView,
       skyViewView: lut.skyViewView,
+      skyViewReady: this._atmosphereSkyViewDispatched === true,
+      transmittanceWarpedView: lut.transmittanceWarpedView,
+      multiScatterPsiView: lut.multiScatterPsiView,
+      hillaireStaticReady: lut.hillaireStaticReady === true,
+      hillaireSkyViewActive: lut.hillaireSkyViewActive === true,
     };
   }
 
@@ -1005,7 +1050,17 @@ export class WebGPUPerformanceManager {
     },
     target: "sun" | "moon" = "sun",
   ): boolean {
-    return dispatchAtmosphereLUTHelper(this, encoder, device, params, target);
+    const ok = dispatchAtmosphereLUTHelper(
+      this,
+      encoder,
+      device,
+      params,
+      target,
+    );
+    if (ok && target === "sun") {
+      this._atmosphereSkyViewDispatched = true;
+    }
+    return ok;
   }
 
   /**
@@ -1651,6 +1706,7 @@ export class WebGPUPerformanceManager {
         return "js";
 
       case ComputeTaskType.ATMOSPHERE_LUT:
+      case ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT:
         // Always GPU when available — ray marching is massively parallel
         return hasCompute ? "gpu" : "js";
 
@@ -1706,6 +1762,8 @@ export class WebGPUPerformanceManager {
         return "frustumCull";
       case ComputeTaskType.ATMOSPHERE_LUT:
         return "atmosphereLUT";
+      case ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT:
+        return "atmosphereHillaireLUT";
       case ComputeTaskType.POINT_CLOUD_SORT:
         return "pointCloudSort";
       case ComputeTaskType.POINT_CLOUD_LOD:

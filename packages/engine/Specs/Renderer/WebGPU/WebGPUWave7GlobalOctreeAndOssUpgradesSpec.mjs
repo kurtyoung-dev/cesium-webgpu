@@ -9,6 +9,7 @@ import {
   mkLaneTmp,
   removeLaneTmp,
 } from "../../../../../Tools/lib/lane-tmp.mjs";
+import { composeRendererTemplate } from "../../../../../Tools/visual-regression/lib/engine-shader-source.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../../..");
@@ -427,11 +428,11 @@ describe("Wave 7: Global Planetary Octree & OSS MIT Upgrades", () => {
       preprocess(readWgsl("Environment/CloudUpscale.wgsl"), 0),
     );
 
-    const cloudChunks =
-      "CloudDensityDomain CloudMarchSampling CloudSolarLighting CloudAerialTransport CloudAirLight CloudDensityFormation CloudDensityMoments CloudMaterialFlow CloudWeatherTransition CloudWeatherMaterial CloudWeatherVertical CloudPopulationWeather CloudPopulationLighting CloudPopulationMarch CloudSpatialOccupancy CloudWeatherVolumeBounds CloudDensityCache CloudPrimaryDensity CloudLightingBudget CloudDeepShadow CloudDirectionalLighting CloudRayEllipsoid CloudRealizedPreviewDensity CloudRealizedPreviewView CloudRealizedPreviewShadow ProceduralClouds CloudLightMarch CloudDeckResolve CloudViewIntegration"
-        .split(" ")
-        .map((name) => readWgsl(`Environment/${name}.wgsl`))
-        .join("\n");
+    // The march exactly as the renderer composes it (its own template).
+    const cloudChunks = composeRendererTemplate(
+      "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+      "PROCEDURAL_CLOUDS_SOURCE",
+    );
 
     assertValid(
       "ProceduralClouds (CLOUD_SINGLE_DECK_FULL + CLOUD_REVERSE_Z_DEPTH)",
@@ -1186,8 +1187,8 @@ describe("Wave 7: Global Planetary Octree & OSS MIT Upgrades", () => {
       "Scene/EllipsoidalOceanQuadtree.ts",
       (s) =>
         s.replace(
-          "if (Array.isArray(wasmLeaves)) {\n        this._activeLeaves = wasmLeaves;\n        this._leafOctree = null;",
-          "if (Array.isArray(wasmLeaves)) {\n        this._activeLeaves = wasmLeaves;\n        if (false) { this._leafOctree = null; }",
+          "        this._activeLeaves = wasmLeaves;\n        this._leafOctree = null;",
+          "        this._activeLeaves = wasmLeaves;\n        if (false) { this._leafOctree = null; }",
         ),
     );
     const backing8 = new mutOceanQtMod.EllipsoidalOceanQuadtree({

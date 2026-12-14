@@ -82,35 +82,51 @@ export class SunHaloEffect implements PostProcessEffect {
   //   tint     = colour.rgb, intensity
   //   viewport = height, 0, 0, 0
   private _uniformData = new Float32Array(12);
+  private _uniformDirty = true;
 
   /**
-   * Push this frame's resolved halo state. Cheap — one uniform-buffer write.
-   * `intensity === 0` leaves the pass arithmetically inert (`+ 0.0` per
-   * channel); the pipeline skips the pass entirely in that case, so a
-   * disabled halo costs nothing at all.
+   * Push this frame's resolved halo state. Skips GPU writes when inert or
+   * unchanged so offscreen-sun / static views pay zero writeBuffer traffic.
    */
   setFrameState(state: SunHaloFrameState): void {
     const d = this._uniformData;
-    d[0] = state.centerX;
-    d[1] = state.centerY;
-    // Guard the two divisors the shader performs. A zero `limbPx` or
-    // `coreRadii` would produce Inf/NaN across the whole frame — the
-    // classic screen-space-effect wipeout — so clamp to a positive floor
-    // here rather than branching per fragment. `SunHaloAppearance` already
-    // refuses to publish `visible` unless both are finite and positive; this
-    // is the second line of defence, at the only place that writes the GPU.
-    d[2] = state.limbPx > 0.0 ? state.limbPx : 1.0;
-    d[3] = state.coreRadii > 0.0 ? state.coreRadii : 1.0;
-    d[4] = state.colorR;
-    d[5] = state.colorG;
-    d[6] = state.colorB;
-    d[7] = state.intensity;
-    d[8] = this._height;
-    d[9] = 0.0;
-    d[10] = 0.0;
-    d[11] = 0.0;
-    if (this._device && this._uniforms) {
+    const next0 = state.centerX;
+    const next1 = state.centerY;
+    const next2 = state.limbPx > 0.0 ? state.limbPx : 1.0;
+    const next3 = state.coreRadii > 0.0 ? state.coreRadii : 1.0;
+    const next4 = state.colorR;
+    const next5 = state.colorG;
+    const next6 = state.colorB;
+    const next7 = state.intensity;
+    const next8 = this._height;
+    if (
+      d[0] !== next0 ||
+      d[1] !== next1 ||
+      d[2] !== next2 ||
+      d[3] !== next3 ||
+      d[4] !== next4 ||
+      d[5] !== next5 ||
+      d[6] !== next6 ||
+      d[7] !== next7 ||
+      d[8] !== next8
+    ) {
+      d[0] = next0;
+      d[1] = next1;
+      d[2] = next2;
+      d[3] = next3;
+      d[4] = next4;
+      d[5] = next5;
+      d[6] = next6;
+      d[7] = next7;
+      d[8] = next8;
+      d[9] = 0.0;
+      d[10] = 0.0;
+      d[11] = 0.0;
+      this._uniformDirty = true;
+    }
+    if (this._device && this._uniforms && this._uniformDirty && next7 > 0.0) {
       this._device.queue.writeBuffer(this._uniforms, 0, d);
+      this._uniformDirty = false;
     }
   }
 
@@ -162,6 +178,7 @@ export class SunHaloEffect implements PostProcessEffect {
       "SunHalo-Uniforms",
       this._uniformData,
     );
+    this._uniformDirty = false;
   }
 
   resize(width: number, height: number): void {

@@ -11,6 +11,12 @@ const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
   animation: false,
 });
 
+// Solar noon at (0°, 0°) so the styled-line model is sunlit rather than dark.
+window.viewer = viewer;
+viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+  "2026-06-21T12:00:00Z",
+);
+
 const statusEl = document.getElementById("status");
 const featureIdEl = document.getElementById("featureIdInput");
 const applyBtn = document.getElementById("applyHighlight");
@@ -31,6 +37,7 @@ try {
   modelPrimitive = await Cesium.Model.fromGltfAsync({
     url: modelUrl,
     modelMatrix: modelMatrix,
+    edgeDisplayMode: Cesium.EdgeDisplayMode.SURFACES_AND_EDGES,
   });
   viewer.scene.primitives.add(modelPrimitive);
 
@@ -50,8 +57,10 @@ try {
     );
     camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 
-    // Default edge styling: yellow + 2px solid so the gating contrast
-    // is visible.
+    // Default edge styling: 2px solid so the gating contrast is visible.
+    modelPrimitive._edgeColor = new Cesium.Color(1.0, 0.8, 0.0, 1.0);
+    modelPrimitive._edgeLineWidth = 2;
+    modelPrimitive._edgeLinePattern = 0xffff;
     if ("edgeColor" in modelPrimitive) {
       modelPrimitive.edgeColor = new Cesium.Color(1.0, 0.8, 0.0, 1.0);
     }

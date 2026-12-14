@@ -49,30 +49,33 @@ import {
   type CloudRealizationOverride,
   type CloudTierPreset,
 } from "./WebGPUCloudTierPresets.js";
-import { WebGPUProceduralWeatherMapCompute } from "./WebGPUProceduralWeatherMapCompute.js";
-
-const proceduralWeatherComputeByDevice = new WeakMap<
-  GPUDevice,
-  WebGPUProceduralWeatherMapCompute
->();
+import {
+  dispatchProceduralWeatherGpu,
+  shouldUseGpuSynopticWeather,
+  warmProceduralWeatherGpu,
+  type ProceduralWeatherGpuDispatchOptions,
+  type ProceduralWeatherGpuStatus,
+} from "./WebGPUProceduralWeatherMapCompute.js";
 
 /**
- * Generates the global procedural weather texture on GPU compute when the
- * target texture carries `STORAGE_BINDING`, keeping CPU `buildProceduralWeatherMapAsync`
- * as the automatic fallback for parity/WebGL2 paths.
+ * Generates or evolves the global synoptic weather texture on GPU compute when
+ * the target texture carries `STORAGE_BINDING`, keeping CPU
+ * `buildProceduralWeatherMapAsync` as fallback for WebGL2/mock paths.
  */
 export function tryGenerateProceduralWeatherGpu(
   device: GPUDevice,
   targetTexture: GPUTexture,
   width: number = WEATHER_TEX_W,
   height: number = WEATHER_TEX_H,
-): boolean {
-  let baker = proceduralWeatherComputeByDevice.get(device);
-  if (!baker) {
-    baker = new WebGPUProceduralWeatherMapCompute(device);
-    proceduralWeatherComputeByDevice.set(device, baker);
-  }
-  return baker.generateIntoTexture(targetTexture, width, height);
+  options?: ProceduralWeatherGpuDispatchOptions,
+): ProceduralWeatherGpuStatus {
+  return dispatchProceduralWeatherGpu(
+    device,
+    targetTexture,
+    width,
+    height,
+    options,
+  );
 }
 
 export function resolveCloudTimeSeconds(
@@ -169,12 +172,15 @@ export function publishCloudIblCoverage(
   const advectionZ = quantWindY * advectionMeters;
   const advectionDeltaX = advectionX - cache.iblRevisionAdvectionX;
   const advectionDeltaZ = advectionZ - cache.iblRevisionAdvectionZ;
+  const iblNowMs =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
   const advectionMoved =
     contributesIbl &&
     !(
       advectionDeltaX * advectionDeltaX + advectionDeltaZ * advectionDeltaZ <
-      64.0 * 64.0
-    );
+      Math.max(64.0 * 64.0, quantWindSpeed * 4.0 * (quantWindSpeed * 4.0))
+    ) &&
+    iblNowMs - (cache.iblLastAdvectionBumpMs ?? -1e9) >= 500.0;
 
   // Publish the real (snapped) march params unconditionally so a clear-flag
   // toggle never leaves a stale deck.
@@ -195,6 +201,9 @@ export function publishCloudIblCoverage(
     if (contributesIbl) {
       cache.iblRevisionAdvectionX = advectionX;
       cache.iblRevisionAdvectionZ = advectionZ;
+      if (advectionMoved) {
+        cache.iblLastAdvectionBumpMs = iblNowMs;
+      }
     } else {
       cache.iblRevisionAdvectionX = Number.NaN;
       cache.iblRevisionAdvectionZ = Number.NaN;
@@ -272,6 +281,10 @@ export function maybePrefetchCloudWeatherDuringNoiseCompile(
   if (!(density > 0.0) || !(coverage > 0.0)) {
     return;
   }
+  if (shouldUseGpuSynopticWeather(config)) {
+    warmProceduralWeatherGpu(context._device);
+    return;
+  }
   const provider = config.weatherProvider as
     | {
         getPackedPublication?: (w: number, h: number) => unknown;
@@ -336,7 +349,7 @@ export function cloudWeatherMapBound(
   return (
     providerBytes !== null ||
     cache.proceduralWeatherBytes !== null ||
-    cache.weatherView !== null
+    (cache.weatherView !== null && cache.weatherContentVersion !== -2)
   );
 }
 
@@ -353,6 +366,7 @@ export function ensureWeatherView(
   providerContentVersion = providerVersion,
   providerVertical?: PackedWeatherVertical,
   providerPopulations?: PackedWeatherCloudLayers,
+  synopticOptions?: ProceduralWeatherGpuDispatchOptions,
 ): GPUTextureView {
   verifyCloudMutationLease(cache, lease);
   if (!cache.weatherFallbackView) {
@@ -374,6 +388,94 @@ export function ensureWeatherView(
   }
   if (!enabled) {
     return cache.weatherFallbackView;
+  }
+  if (
+    providerBytes === null &&
+    !providerPreparing &&
+    !cache.proceduralWeatherBytes &&
+    synopticOptions !== undefined
+  ) {
+    // Only under `cloudSynopticEvolution`: the packer builds the synoptic
+    // options for that switch alone.
+    const canTryGpuWeather =
+      typeof tryGenerateProceduralWeatherGpu === "function" &&
+      typeof GPUTextureUsage !== "undefined" &&
+      typeof GPUTextureUsage.STORAGE_BINDING === "number" &&
+      typeof (device as unknown as { createComputePipeline?: unknown })
+        .createComputePipeline === "function";
+    if (canTryGpuWeather) {
+      // Fast GPU compute path: generate & evolve global synoptic weather fronts
+      // directly on GPU without stalling on CPU generation.
+      if (!cache.weatherTexture || cache.weatherTextureLayers !== 1) {
+        if (cache.weatherTexture) {
+          destroyCloudGpuResource(
+            context,
+            cache.weatherTexture,
+            "Cloud weather texture",
+          );
+        }
+        const tex = device.createTexture({
+          size: {
+            width: WEATHER_TEX_W,
+            height: WEATHER_TEX_H,
+            depthOrArrayLayers: 1,
+          },
+          format: "rgba8unorm",
+          usage:
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.COPY_DST |
+            GPUTextureUsage.STORAGE_BINDING,
+          dimension: "2d",
+          label: "WeatherMap",
+        });
+        cache.weatherTexture = tex;
+        cache.weatherTextureLayers = 1;
+        cache.weatherVertical = undefined;
+        cache.weatherPopulations = undefined;
+        cache.weatherView = tex.createView({ dimension: "2d-array" });
+        cache.weatherProviderVersion = -2;
+        cache.weatherContentVersion = -2;
+        cache.weatherProviderBytes = null;
+      }
+      const gpuStatus = tryGenerateProceduralWeatherGpu(
+        device,
+        cache.weatherTexture,
+        WEATHER_TEX_W,
+        WEATHER_TEX_H,
+        synopticOptions,
+      );
+      if (gpuStatus === "dispatched") {
+        if (typeof synopticOptions?.frameNumber === "number") {
+          cache.weatherDispatchedFrame = synopticOptions.frameNumber;
+        }
+        cache.weatherContentVersion =
+          cache.weatherContentVersion > 0 ? cache.weatherContentVersion + 1 : 1;
+        cache.weatherProviderVersion = -1;
+        cache.observability.weatherLiveBytes =
+          WEATHER_TEX_W * WEATHER_TEX_H * 4;
+        return cache.weatherView!;
+      }
+      if (gpuStatus === "cached" && cache.weatherView) {
+        cache.observability.weatherCacheHits++;
+        cache.observability.weatherLiveBytes =
+          WEATHER_TEX_W * WEATHER_TEX_H * 4;
+        return cache.weatherView;
+      }
+      if (gpuStatus === "pending") {
+        cache.observability.weatherCacheMisses++;
+        return cache.weatherContentVersion > 0 && cache.weatherView
+          ? cache.weatherView
+          : cache.weatherFallbackView;
+      }
+    }
+    requestCloudWeatherPreparation(context, cache);
+    cache.observability.weatherLiveBytes = cache.weatherTexture
+      ? WEATHER_TEX_W * WEATHER_TEX_H * 4 * cache.weatherTextureLayers
+      : 0;
+    cache.observability.weatherCacheMisses++;
+    return cache.weatherContentVersion !== -2 && cache.weatherView
+      ? cache.weatherView
+      : cache.weatherFallbackView;
   }
   if (
     providerBytes === null &&
@@ -483,12 +585,16 @@ export function ensureWeatherView(
           { ...size, depthOrArrayLayers: 9 },
         );
       }
+      const hadPriorWeather = cache.weatherContentVersion >= 0;
       cache.weatherPopulations = populations;
       cache.weatherVertical = vertical;
       cache.weatherContentVersion = providerContentVersion;
       cache.weatherProviderBytes = providerBytes;
       cache.weatherFlow = providerFlow;
-      cache.temporalHistoryPendingResetReasons |= CLOUD_TEMPORAL_RESET_RESOURCE;
+      if (!hadPriorWeather) {
+        cache.temporalHistoryPendingResetReasons |=
+          CLOUD_TEMPORAL_RESET_RESOURCE;
+      }
     }
   } else if (!sameContent) {
     device.queue.writeTexture(dst, cache.proceduralWeatherBytes!, layout, size);

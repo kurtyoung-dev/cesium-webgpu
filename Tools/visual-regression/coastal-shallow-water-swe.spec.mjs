@@ -117,13 +117,13 @@ function makeRendererMutation(fileSuffix, from, to, label) {
 }
 
 function packWgslSweParams(c = {}) {
-  const buf = new ArrayBuffer(80);
+  const buf = new ArrayBuffer(96);
   const u = new Uint32Array(buf, 0, 4);
   u[0] = c.gridSize ?? 32;
   u[1] = c.spongeWidth ?? 16;
   u[2] = c.reflectiveWalls ?? 1;
   u[3] = c.hasSwell ?? 0;
-  const f = new Float32Array(buf, 16, 16);
+  const f = new Float32Array(buf, 16, 20);
   f[0] = c.dt ?? 0.025;
   f[1] = c.cellSizeM ?? 1.0;
   f[2] = c.gravity ?? 9.81;
@@ -140,6 +140,10 @@ function packWgslSweParams(c = {}) {
   f[13] = c.swellDirX ?? 1.0;
   f[14] = c.swellDirY ?? 0.0;
   f[15] = c.swellPhase ?? 0.0;
+  f[16] = c.inflowU ?? 0.0;
+  f[17] = c.inflowV ?? 0.0;
+  f[18] = 0.0;
+  f[19] = 0.0;
   return new Uint8Array(buf);
 }
 
@@ -444,7 +448,7 @@ async function assertSweRendererIntegration({ transform } = {}) {
       return fsObj;
     };
 
-    // 1. MQ-14 Default-off: 0 SWE resources/dispatches, 11 airborne textures + 29 buffers, od[63] === 0.0.
+    // 1. MQ-14 Default-off: 0 SWE resources/dispatches, 14 airborne textures + 31 buffers, od[63] === 0.0.
     // The 29 include one 48-byte step buffer per slope/displacement mip level
     // (1..8): the per-level merge path is the default mip pyramid
     // (`spdMipPyramid` is off by default), and its buffers stay resident.
@@ -459,8 +463,16 @@ async function assertSweRendererIntegration({ transform } = {}) {
     assert.equal(log.textures.filter(isSweObj).length, 0);
     assert.equal(log.buffers.filter(isSweObj).length, 0);
     assert.equal(shaderModules.length, 9);
-    assert.equal(log.liveTextures().length, 11);
-    assert.equal(log.liveBuffers().length, 29);
+    assert.equal(
+      log.liveTextures().length,
+      14,
+      '14 live textures: the 11 simulation textures, plus "Ocean toroidal clipmap inactive fallback (1x1x10)", "Ocean cellular foam-lace LUT (128x128)" and "Ocean probe unbaked 1x1 rgba16float fallback"',
+    );
+    assert.equal(
+      log.liveBuffers().length,
+      31,
+      '31 live GPU buffers: the merge loop\'s 26, the two downsample parameter buffers, the Stockham layer-parameter buffer, "Ocean hydro-flow disabled placeholder (80 B)" and "Ocean toroidal clipmap UBO (192 B)"',
+    );
     assert.equal(
       log
         .liveBuffers()
@@ -897,4 +909,54 @@ test("Suite 5: 6 adversarial inertness mutants (M1..M6) across WaterShallowSwe.w
     "M6b",
   );
   assert.throws(() => assertShaderSweCoupling(WGSL_SURFACE, m6b), ERR);
+});
+
+// A clipmap that is not ocean-only (a page that sets only `hydroClipmapUrl`)
+// bakes the tip's coast: the SDF radius its feature gives (none here) and no
+// wet-side EDT. The ocean-only clipmap keeps its delivered radius ladder.
+async function bakeJobRadii(options, feature) {
+  const { ToroidalHydroClipmap } =
+    await import("../../packages/engine/Source/Scene/ToroidalHydroClipmap.ts");
+  const clipmap = new ToroidalHydroClipmap({
+    ringSizeTexels: 32,
+    ringCount: 3,
+    maxStripUploadsPerFrame: 64,
+    gpuComputeBake: true,
+    ...options,
+  });
+  clipmap.setFeatureProvider(() => ({ oceanDefault: true, ...feature }));
+  clipmap.updateForCamera(0.1, 0.2, undefined, {
+    context: { isWebGPU: true },
+  });
+  const jobs = clipmap.drainGpuBakeJobs(64);
+  clipmap.destroy();
+  assert.ok(jobs.length >= 3, "every ring queues GPU bake jobs");
+  const byRing = new Map();
+  for (const job of jobs) {
+    const seen = byRing.get(job.ringIndex);
+    const entry = [job.params.sdfRadiusTexels, job.params.wetSideCoastEdt];
+    if (seen) {
+      assert.deepEqual(entry, seen, `ring ${job.ringIndex} bakes one way`);
+    }
+    byRing.set(job.ringIndex, entry);
+  }
+  return [...byRing.entries()].sort((a, b) => a[0] - b[0]);
+}
+
+test("Suite 6: A clipmap that is not ocean-only bakes the coast its feature gives (no default SDF radius, no wet-side EDT), as the tip does; the ocean-only clipmap keeps the 12 / 12 / 10 ladder and the wet-side EDT", async () => {
+  assert.deepEqual(await bakeJobRadii({}, {}), [
+    [0, [undefined, false]],
+    [1, [undefined, false]],
+    [2, [undefined, false]],
+  ]);
+  assert.deepEqual(await bakeJobRadii({}, { sdfRadiusTexels: 3 }), [
+    [0, [3, false]],
+    [1, [3, false]],
+    [2, [3, false]],
+  ]);
+  assert.deepEqual(await bakeJobRadii({ oceanOnly: true }, {}), [
+    [0, [12, true]],
+    [1, [12, true]],
+    [2, [10, true]],
+  ]);
 });

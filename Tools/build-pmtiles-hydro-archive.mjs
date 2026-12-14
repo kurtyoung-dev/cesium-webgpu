@@ -15,6 +15,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 
 import * as PM from "../packages/engine/Source/Core/PMTilesHydroCodec.ts";
+import {
+  decodeFlowCurrentsTile,
+  decodeTideHarmonicsBundle,
+  encodeFlowCurrentsTile,
+  encodeTideHarmonicsBundle,
+} from "../packages/engine/Source/Core/HydroFlowTileCodec.ts";
 import { rasterizeWaterMaskTile } from "../packages/engine/Source/Core/rasterizeWaterMaskTileKernel.ts";
 
 const MODULE_DIR = import.meta.url.startsWith("file:")
@@ -28,6 +34,12 @@ const STRAHLER_W = [8, 10, 16, 28, 48, 85, 160, 310, 620, 1250, 2400];
 const mkSrc = (id, title, citation, license, url) =>
   Object.freeze({ id, title, citation, license, url });
 export const HYDRO_PMTILES_SCHEMA = "cesium-hydro-pmtiles-v1";
+export const FLOW_CURRENTS_PMTILES_SCHEMA = "cesium-flow-currents-pmtiles-v1";
+export const TIDE_HARMONICS_PMTILES_SCHEMA = "cesium-tide-harmonics-pmtiles-v1";
+export const DEFAULT_FLOW_CURRENTS_CREDIT_HTML =
+  "NOAA RTOFS / NASA OSCAR Global Ocean Surface Currents (Public Domain)";
+export const DEFAULT_TIDE_HARMONICS_CREDIT_HTML =
+  "EOT20 Global Ocean Tide Model (Hart-Davis et al., 2021, DGFI-TUM, CC-BY 4.0)";
 const H_TITLE = "HydroSHEDS (HydroLAKES / HydroRIVERS)";
 const H_CIT =
   "Lehner & Grill (2013), Hydrological Processes 27(15), 2171-2186.";
@@ -204,6 +216,46 @@ function parsePolyRad(rings) {
   };
 }
 
+export function computeRiverSpeedNibble(props = {}, strahlerOrder = 5) {
+  const q = Number(props.DIS_AV_CMS ?? props.dis_av_cms ?? 0) || 0;
+  const slope = Number(props.SLOPE ?? props.slope ?? 0) || 0;
+  let speedMps =
+    q > 0
+      ? 0.35 + Math.log10(1.0 + q) * 0.42
+      : 0.35 + clamp(strahlerOrder, 1, 10) * 0.16;
+  if (slope > 0) {
+    speedMps += clamp(Math.sqrt(slope) * 4.5, 0.0, 1.8);
+  }
+  return clamp(Math.round((clamp(speedMps, 0.2, 4.0) / 4.0) * 15.0), 1, 15);
+}
+
+export function orientRiverCoordsDownhill(coordsRad, elevGrid) {
+  if (!elevGrid || !coordsRad || coordsRad.length < 4) {
+    return coordsRad;
+  }
+  const n = coordsRad.length >> 1;
+  const z0 = sampleGebco(
+    elevGrid,
+    coordsRad[0] * RAD_TO_DEG,
+    coordsRad[1] * RAD_TO_DEG,
+  );
+  const z1 = sampleGebco(
+    elevGrid,
+    coordsRad[(n - 1) * 2] * RAD_TO_DEG,
+    coordsRad[(n - 1) * 2 + 1] * RAD_TO_DEG,
+  );
+  if (Number.isFinite(z0) && Number.isFinite(z1) && z0 + 0.5 < z1) {
+    const rev = new Float32Array(coordsRad.length);
+    for (let i = 0; i < n; i++) {
+      const s = (n - 1 - i) * 2;
+      rev[i * 2] = coordsRad[s];
+      rev[i * 2 + 1] = coordsRad[s + 1];
+    }
+    return rev;
+  }
+  return coordsRad;
+}
+
 export function normalizeHydroFeature(feature, opts = {}) {
   const geom = feature?.geometry;
   if (!geom || typeof geom.type !== "string") return [];
@@ -238,6 +290,7 @@ export function normalizeHydroFeature(feature, opts = {}) {
         coords: p.coords,
         widthMeters,
         strahlerOrder,
+        speedNibble: computeRiverSpeedNibble(props, strahlerOrder),
       };
       out.push(Object.assign(rv, { waterTypeCode: 9, opticalClass: opt, box }));
     }
@@ -472,7 +525,14 @@ function bakeSingleTile(rect, sz, rivers, polygons, gebco, gebcoBox) {
   for (const rv of rivers) {
     if (!hitsBox(rect, rv.box)) continue;
     const minW = rv.strahlerOrder >= 6 ? texLatM * 0.75 : rv.widthMeters;
-    tRiv.push({ ...rv, widthMeters: Math.max(rv.widthMeters, minW) });
+    const orientedCoords = gebco
+      ? orientRiverCoordsDownhill(rv.coords, gebco)
+      : rv.coords;
+    tRiv.push({
+      ...rv,
+      coords: orientedCoords,
+      widthMeters: Math.max(rv.widthMeters, minW),
+    });
   }
   const tPoly = polygons.filter((pg) => hitsBox(rect, pg.box));
   const maxD = tPoly.reduce(
@@ -625,6 +685,285 @@ export async function compileHydroPMTilesArchive(opts = {}) {
   const tiles = rawTiles.map(({ z, x, y, tileId }) => ({ z, x, y, tileId }));
   return { archiveBytes, jsonMetadata, featureCounts, tiles };
 }
+
+function sampleGridField(grid, arr, sliceIndex, lonDeg, latDeg) {
+  const { westDeg: w, southDeg: s, eastDeg: e, northDeg: n, cols, rows } = grid;
+  if (lonDeg < w || lonDeg > e || latDeg < s || latDeg > n) return 0;
+  const fx =
+    clamp((lonDeg - w) / Math.max(1e-12, e - w), 0, 1) * Math.max(0, cols - 1);
+  const fy =
+    clamp((n - latDeg) / Math.max(1e-12, n - s), 0, 1) * Math.max(0, rows - 1);
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(cols - 1, x0 + 1);
+  const y1 = Math.min(rows - 1, y0 + 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const base = sliceIndex * cols * rows;
+  const v00 = arr[base + y0 * cols + x0] ?? 0;
+  const v10 = arr[base + y0 * cols + x1] ?? 0;
+  const v01 = arr[base + y1 * cols + x0] ?? 0;
+  const v11 = arr[base + y1 * cols + x1] ?? 0;
+  return (
+    (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty
+  );
+}
+
+/**
+ * Compiles global or regional ocean surface current fields (RTOFS/OSCAR) into
+ * an untracked Hilbert-indexed PMTiles v3 archive (`PMTilesTileType.FLOW_CURRENTS`).
+ */
+export async function compileFlowCurrentsPMTilesArchive(opts = {}) {
+  const {
+    currentsGrid,
+    minZoom = 0,
+    maxZoom = 2,
+    tileSize = 32,
+    compression = "gzip",
+    boundsDeg: explicitBounds,
+    creditHtml = DEFAULT_FLOW_CURRENTS_CREDIT_HTML,
+    outPath = null,
+    repoRoot = REPO_ROOT,
+    allowTrackedOutput = false,
+  } = opts;
+  if (outPath != null) {
+    assertUntrackedOutputPath(outPath, { repoRoot, allowTrackedOutput });
+  }
+  if (!currentsGrid || !(currentsGrid.cols > 0) || !(currentsGrid.rows > 0)) {
+    throw new Error("currentsGrid with positive cols and rows is required.");
+  }
+  const sliceCount = Math.max(1, (currentsGrid.sliceCount ?? 1) | 0);
+  const boundsDeg = explicitBounds ?? [
+    currentsGrid.westDeg,
+    currentsGrid.southDeg,
+    currentsGrid.eastDeg,
+    currentsGrid.northDeg,
+  ];
+  const rawTiles = [];
+  const seen = new Set();
+
+  for (let z = minZoom; z <= maxZoom; z++) {
+    const dim = 2 ** z;
+    const x0 = clamp(
+      Math.floor(((boundsDeg[0] + 180) / 360) * dim),
+      0,
+      dim - 1,
+    );
+    const x1 = clamp(
+      Math.floor(
+        ((Math.max(boundsDeg[0], boundsDeg[2] - 1e-9) + 180) / 360) * dim,
+      ),
+      0,
+      dim - 1,
+    );
+    const y0 = clamp(Math.floor(((90 - boundsDeg[3]) / 180) * dim), 0, dim - 1);
+    const y1 = clamp(
+      Math.floor(
+        ((90 - Math.min(boundsDeg[3], boundsDeg[1] + 1e-9)) / 180) * dim,
+      ),
+      0,
+      dim - 1,
+    );
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const tileId = PM.zxyToTileId(z, x, y);
+        if (seen.has(tileId)) continue;
+        const westD = -180 + (x / dim) * 360;
+        const eastD = -180 + ((x + 1) / dim) * 360;
+        const northD = 90 - (y / dim) * 180;
+        const southD = 90 - ((y + 1) / dim) * 180;
+        const plane = tileSize * tileSize;
+        const uMps = new Float32Array(plane * sliceCount);
+        const vMps = new Float32Array(plane * sliceCount);
+        const turbulence = new Float32Array(plane * sliceCount);
+        const tidalWeight = new Float32Array(plane * sliceCount);
+
+        for (let s = 0; s < sliceCount; s++) {
+          const base = s * plane;
+          for (let r = 0; r < tileSize; r++) {
+            const latD = northD - ((r + 0.5) / tileSize) * (northD - southD);
+            for (let c = 0; c < tileSize; c++) {
+              const lonD = westD + ((c + 0.5) / tileSize) * (eastD - westD);
+              const k = base + r * tileSize + c;
+              uMps[k] = sampleGridField(
+                currentsGrid,
+                currentsGrid.uMps,
+                s,
+                lonD,
+                latD,
+              );
+              vMps[k] = sampleGridField(
+                currentsGrid,
+                currentsGrid.vMps,
+                s,
+                lonD,
+                latD,
+              );
+              turbulence[k] = currentsGrid.turbulence
+                ? sampleGridField(
+                    currentsGrid,
+                    currentsGrid.turbulence,
+                    s,
+                    lonD,
+                    latD,
+                  )
+                : Math.min(1, Math.hypot(uMps[k], vMps[k]) * 0.45);
+              tidalWeight[k] = currentsGrid.tidalWeight
+                ? sampleGridField(
+                    currentsGrid,
+                    currentsGrid.tidalWeight,
+                    s,
+                    lonD,
+                    latD,
+                  )
+                : 1.0;
+            }
+          }
+        }
+        const data = encodeFlowCurrentsTile({
+          width: tileSize,
+          height: tileSize,
+          sliceCount,
+          uMps,
+          vMps,
+          turbulence,
+          tidalWeight,
+        });
+        seen.add(tileId);
+        rawTiles.push({ z, x, y, tileId, data });
+      }
+    }
+  }
+
+  rawTiles.sort((a, b) => a.tileId - b.tileId);
+  const comp =
+    compression === "none"
+      ? PM.PMTilesCompression.NONE
+      : PM.PMTilesCompression.GZIP;
+  const jsonMetadata = {
+    schema: FLOW_CURRENTS_PMTILES_SCHEMA,
+    name: "cesium-ocean-currents",
+    creditHtml,
+    attribution: creditHtml,
+    tileSize,
+    sliceCount,
+    minZoom,
+    maxZoom,
+    boundsDeg,
+    populatedTiles: rawTiles.length,
+  };
+  const archiveBytes = PM.buildPMTilesArchive({
+    tiles: rawTiles,
+    minZoom,
+    maxZoom,
+    tileType: PM.PMTilesTileType.FLOW_CURRENTS,
+    internalCompression: comp,
+    tileCompression: comp,
+    boundsDeg,
+    centerDeg: [
+      minZoom,
+      (boundsDeg[0] + boundsDeg[2]) * 0.5,
+      (boundsDeg[1] + boundsDeg[3]) * 0.5,
+    ],
+    jsonMetadata,
+  });
+
+  if (outPath != null) {
+    const outFile = assertUntrackedOutputPath(outPath, {
+      repoRoot,
+      allowTrackedOutput,
+    });
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, archiveBytes);
+  }
+  return {
+    archiveBytes,
+    jsonMetadata,
+    tiles: rawTiles.map(({ z, x, y, tileId }) => ({ z, x, y, tileId })),
+  };
+}
+
+/**
+ * Compiles tiled `"TUV1"` tidal harmonic bundles (elevation + optional east/north
+ * barotropic tidal current `TCG1` payloads) into an untracked PMTiles v3 archive
+ * (`PMTilesTileType.TIDE_HARMONICS_TCG1`).
+ */
+export async function compileTideHarmonicsPMTilesArchive(opts = {}) {
+  const {
+    tiles: tileInputs = [],
+    minZoom = 0,
+    maxZoom = 0,
+    compression = "gzip",
+    boundsDeg = [-180, -90, 180, 90],
+    creditHtml = DEFAULT_TIDE_HARMONICS_CREDIT_HTML,
+    outPath = null,
+    repoRoot = REPO_ROOT,
+    allowTrackedOutput = false,
+  } = opts;
+  if (outPath != null) {
+    assertUntrackedOutputPath(outPath, { repoRoot, allowTrackedOutput });
+  }
+  const rawTiles = tileInputs.map((t) => {
+    const data = encodeTideHarmonicsBundle({
+      elevationTcg1: t.elevationTcg1 ?? null,
+      currentUTcg1: t.currentUTcg1 ?? null,
+      currentVTcg1: t.currentVTcg1 ?? null,
+    });
+    return {
+      z: t.z,
+      x: t.x,
+      y: t.y,
+      tileId: PM.zxyToTileId(t.z, t.x, t.y),
+      data,
+    };
+  });
+  rawTiles.sort((a, b) => a.tileId - b.tileId);
+  const comp =
+    compression === "none"
+      ? PM.PMTilesCompression.NONE
+      : PM.PMTilesCompression.GZIP;
+  const jsonMetadata = {
+    schema: TIDE_HARMONICS_PMTILES_SCHEMA,
+    name: "cesium-tide-harmonics",
+    creditHtml,
+    attribution: creditHtml,
+    minZoom,
+    maxZoom,
+    boundsDeg,
+    populatedTiles: rawTiles.length,
+  };
+  const archiveBytes = PM.buildPMTilesArchive({
+    tiles: rawTiles,
+    minZoom,
+    maxZoom,
+    tileType: PM.PMTilesTileType.TIDE_HARMONICS_TCG1,
+    internalCompression: comp,
+    tileCompression: comp,
+    boundsDeg,
+    centerDeg: [
+      minZoom,
+      (boundsDeg[0] + boundsDeg[2]) * 0.5,
+      (boundsDeg[1] + boundsDeg[3]) * 0.5,
+    ],
+    jsonMetadata,
+  });
+
+  if (outPath != null) {
+    const outFile = assertUntrackedOutputPath(outPath, {
+      repoRoot,
+      allowTrackedOutput,
+    });
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, archiveBytes);
+  }
+  return {
+    archiveBytes,
+    jsonMetadata,
+    tiles: rawTiles.map(({ z, x, y, tileId }) => ({ z, x, y, tileId })),
+  };
+}
+
+export { decodeFlowCurrentsTile, decodeTideHarmonicsBundle };
 
 let tsHookInstalled = false;
 export async function loadEnginePmtilesRuntime() {

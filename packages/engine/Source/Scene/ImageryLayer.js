@@ -631,38 +631,114 @@ class ImageryLayer {
     const fr = context.getFeatureRenderer(
       FeatureRendererKey.IMAGERY_REPROJECTION,
     );
-    if (
-      isMercatorProvider &&
-      fr &&
-      typeof fr.uploadAndReproject === "function" &&
-      defined(imagery.image)
-    ) {
+    if (isMercatorProvider && fr) {
       const device = context._device;
-      const image = imagery.image;
-      const dual = fr.uploadAndReproject(
-        device,
-        image,
-        image.width,
-        image.height,
-        rectangle.south,
-        rectangle.north,
-        Boolean(this._imageryProvider.hasAlphaChannel),
-      );
-      imagery._webgpuMercatorTexture = dual.mercator;
-      imagery._webgpuReprojectedTexture = dual.reprojected;
-      // Hand the imagery the context so its eviction (Imagery.releaseReference)
-      // can DEFER these GPUTextures' destruction past the in-flight frame
-      // instead of freeing them inline (which races a still-submitted globe
-      // draw → "Destroyed texture used in a submit"). See
-      // WebGPUContext.scheduleTextureDestroy.
-      imagery._webgpuContext = context;
-      // Set texture property for compatibility with existing code paths.
-      imagery.texture = texture;
-      // Both GPU textures own the pixel data — release the host-side
-      // ImageBitmap/Canvas/Img so it doesn't stay pinned.
-      imagery.image = undefined;
-      imagery.state = ImageryState.READY;
-      return;
+      // The capped Mercator upload and the deferred geographic reprojection
+      // run only for a context created with `batchedImageryUploads`. Without
+      // it each tile is uploaded and reprojected when it is ready, below.
+      const hasBatchedMercator =
+        context._options?.batchedImageryUploads === true &&
+        typeof fr.uploadMercator === "function" &&
+        typeof fr.reprojectFromMercator === "function";
+      const hasImage = defined(imagery.image);
+      const needsLazyGeo =
+        !hasImage &&
+        needGeographicProjection &&
+        defined(imagery._webgpuMercatorTexture) &&
+        !defined(imagery._webgpuReprojectedTexture);
+
+      if (hasBatchedMercator && (hasImage || needsLazyGeo)) {
+        // Budget GPU imagery tile uploads per frame during fast panning so
+        // bursts of newly decoded tiles cannot hitch the main thread. Excess
+        // tiles remain queued and realize on the next frame (16 ms later).
+        const MAX_WEBGPU_IMAGERY_UPLOADS_PER_FRAME = 6;
+        if (typeof frameState?.frameNumber === "number") {
+          if (context._imageryUploadBudgetFrame !== frameState.frameNumber) {
+            context._imageryUploadBudgetFrame = frameState.frameNumber;
+            context._imageryUploadBudgetCount = 0;
+          }
+          if (
+            context._imageryUploadBudgetCount >=
+            MAX_WEBGPU_IMAGERY_UPLOADS_PER_FRAME
+          ) {
+            imagery.state = needsLazyGeo
+              ? ImageryState.READY
+              : ImageryState.TEXTURE_LOADED;
+            return;
+          }
+          context._imageryUploadBudgetCount++;
+        }
+
+        const preserveAlpha = Boolean(this._imageryProvider.hasAlphaChannel);
+        if (hasImage) {
+          const image = imagery.image;
+          const mercator = fr.uploadMercator(
+            device,
+            image,
+            image.width,
+            image.height,
+            context,
+          );
+          imagery._webgpuMercatorTexture = mercator;
+          imagery._webgpuContext = context;
+          imagery.image = undefined;
+          if (needGeographicProjection) {
+            imagery._webgpuReprojectedTexture = fr.reprojectFromMercator(
+              device,
+              mercator,
+              image.width,
+              image.height,
+              rectangle.south,
+              rectangle.north,
+              preserveAlpha,
+              context,
+            );
+            imagery.texture = texture;
+          } else {
+            imagery._webgpuReprojectedTexture = undefined;
+          }
+          imagery.state = ImageryState.READY;
+          return;
+        }
+
+        // Lazy geographic reprojection from the already-resident Mercator GPU
+        // texture when a low-level or polar tile subsequently requires it.
+        const merc = imagery._webgpuMercatorTexture;
+        imagery._webgpuReprojectedTexture = fr.reprojectFromMercator(
+          device,
+          merc,
+          merc.width,
+          merc.height,
+          rectangle.south,
+          rectangle.north,
+          preserveAlpha,
+          context,
+        );
+        imagery._webgpuContext = context;
+        imagery.texture = texture;
+        imagery.state = ImageryState.READY;
+        return;
+      }
+
+      if (typeof fr.uploadAndReproject === "function" && hasImage) {
+        const image = imagery.image;
+        const dual = fr.uploadAndReproject(
+          device,
+          image,
+          image.width,
+          image.height,
+          rectangle.south,
+          rectangle.north,
+          Boolean(this._imageryProvider.hasAlphaChannel),
+        );
+        imagery._webgpuMercatorTexture = dual.mercator;
+        imagery._webgpuReprojectedTexture = dual.reprojected;
+        imagery._webgpuContext = context;
+        imagery.texture = texture;
+        imagery.image = undefined;
+        imagery.state = ImageryState.READY;
+        return;
+      }
     }
 
     const needsReprojection =

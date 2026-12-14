@@ -17,6 +17,8 @@ import {
   Matrix4,
   NearFarScalar,
   OrientedBoundingBox,
+  PixelDatatype,
+  PixelFormat,
   PrimitiveType,
   Rectangle,
   SphereOutlineGeometry,
@@ -33,6 +35,11 @@ import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import DrawCommand from "../Renderer/DrawCommand.js";
 import Pass from "../Renderer/Pass.js";
+import Sampler from "../Renderer/Sampler.js";
+import Texture from "../Renderer/Texture.js";
+import TextureMagnificationFilter from "../Renderer/TextureMagnificationFilter.js";
+import TextureMinificationFilter from "../Renderer/TextureMinificationFilter.js";
+import TextureWrap from "../Renderer/TextureWrap.js";
 import VertexArray from "../Renderer/VertexArray.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import { resolveCelestialWaterTail } from "./CelestialWaterReflection.js";
@@ -196,6 +203,12 @@ const rtcScratch = new Cartesian3();
 const centerEyeScratch = new Cartesian3();
 const southwestScratch = new Cartesian3();
 const northeastScratch = new Cartesian3();
+const celestialWaterControlsScratch = {
+  enabled: false,
+  roughness: undefined,
+  sunIntensity: undefined,
+  moonIntensity: undefined,
+};
 
 const cornerPositionsScratch = [
   new Cartesian3(),
@@ -246,6 +259,7 @@ const surfaceShaderSetOptionsScratch = {
   applySplit: undefined,
   showReflectiveOcean: undefined,
   showOceanWaves: undefined,
+  applyHydroFlowAdvection: undefined,
   enableLighting: undefined,
   dynamicAtmosphereLighting: undefined,
   dynamicAtmosphereLightingFromSun: undefined,
@@ -271,6 +285,10 @@ const surfaceShaderSetOptionsScratch = {
 
 const scratchClippingPlanesMatrix = new Matrix4();
 const scratchInverseTransposeClippingPlanesMatrix = new Matrix4();
+
+// The WebGL flow-advection atlas of each context and the clipmap version it
+// holds, kept off the context object itself.
+const hydroFlowAtlasByContext = new WeakMap();
 
 function isUndergroundVisible(tileProvider, frameState) {
   if (frameState.cameraUnderground) {
@@ -548,6 +566,18 @@ function createTileUniformMap(frameState, globeSurfaceTileProvider) {
     },
     u_oceanNormalMap: function () {
       return this.properties.oceanNormalMap;
+    },
+    u_hydroFlowClipmap: function () {
+      return (
+        this.properties.hydroFlowClipmapTexture ??
+        frameState.context.defaultTexture
+      );
+    },
+    u_hydroFlowLocalRect: function () {
+      return this.properties.hydroFlowLocalRect;
+    },
+    u_hydroFlowControl: function () {
+      return this.properties.hydroFlowControl;
     },
     u_atmosphereLightIntensity: function () {
       return this.properties.atmosphereLightIntensity;
@@ -854,6 +884,9 @@ function createTileUniformMap(frameState, globeSurfaceTileProvider) {
       zoomedOutOceanSpecularIntensity: 0.5,
       oceanWaveSeconds: 0.0,
       oceanNormalMap: undefined,
+      hydroFlowClipmapTexture: undefined,
+      hydroFlowLocalRect: new Cartesian4(0.0, 0.0, 0.0, 0.0),
+      hydroFlowControl: new Cartesian4(0.0, 0.0, 1.0, 1.0),
       lightingFadeDistance: new Cartesian2(6500000.0, 9000000.0),
       nightFadeDistance: new Cartesian2(10000000.0, 40000000.0),
       atmosphereLightIntensity: 10.0,
@@ -1840,6 +1873,15 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
   const showReflectiveOcean = hasWaterMask && tileProvider.showWaterEffect;
   const oceanNormalMap = tileProvider.oceanNormalMap;
   const showOceanWaves = showReflectiveOcean && defined(oceanNormalMap);
+  // The hydro-flow GLSL and its sampler compile only while flow advection is
+  // on; a water-mask page without it compiles and budgets neither.
+  const hydroFlowForWaves = tileProvider.hydroFlowClipmap;
+  const applyHydroFlowAdvection =
+    showOceanWaves &&
+    tileProvider.flowAdvectionEnabled === true &&
+    defined(hydroFlowForWaves) &&
+    hydroFlowForWaves.enabled === true &&
+    !hydroFlowForWaves.isDestroyed();
   const terrainProvider = tileProvider.terrainProvider;
   const hasVertexNormals =
     defined(terrainProvider) && tileProvider.terrainProvider.hasVertexNormals;
@@ -1879,6 +1921,9 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     --maxTextures;
   }
   if (showOceanWaves) {
+    --maxTextures;
+  }
+  if (applyHydroFlowAdvection) {
     --maxTextures;
   }
   if (
@@ -1988,6 +2033,7 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
   surfaceShaderSetOptions.hasWaterMask = hasWaterMask;
   surfaceShaderSetOptions.showReflectiveOcean = showReflectiveOcean;
   surfaceShaderSetOptions.showOceanWaves = showOceanWaves;
+  surfaceShaderSetOptions.applyHydroFlowAdvection = applyHydroFlowAdvection;
   surfaceShaderSetOptions.enableLighting = tileProvider.enableLighting;
   surfaceShaderSetOptions.dynamicAtmosphereLighting =
     tileProvider.dynamicAtmosphereLighting;
@@ -2123,6 +2169,89 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     // one second of scene time advances the sea by what sixty frames did.
     uniformMapProperties.oceanWaveSeconds =
       tileProvider.oceanWaveSeconds ?? 0.0;
+    const hydroFlow = tileProvider.hydroFlowClipmap;
+    if (
+      tileProvider.flowAdvectionEnabled &&
+      defined(hydroFlow) &&
+      hydroFlow.enabled &&
+      !hydroFlow.isDestroyed()
+    ) {
+      const w = hydroFlow.webglAtlasWidth;
+      const h = hydroFlow.webglAtlasHeight;
+      const flowEntry = hydroFlowAtlasByContext.get(context);
+      let flowTex = flowEntry?.texture;
+      if (
+        !defined(flowTex) ||
+        flowTex.isDestroyed() ||
+        flowTex.width !== w ||
+        flowTex.height !== h
+      ) {
+        if (defined(flowTex) && !flowTex.isDestroyed()) {
+          flowTex.destroy();
+        }
+        flowTex = new Texture({
+          context: context,
+          pixelFormat: PixelFormat.RGBA,
+          pixelDatatype: PixelDatatype.UNSIGNED_BYTE,
+          source: {
+            width: w,
+            height: h,
+            arrayBufferView: hydroFlow.getWebGLAtlasBytes(),
+          },
+          sampler: new Sampler({
+            wrapS: TextureWrap.CLAMP_TO_EDGE,
+            wrapT: TextureWrap.CLAMP_TO_EDGE,
+            minificationFilter: TextureMinificationFilter.LINEAR,
+            magnificationFilter: TextureMagnificationFilter.LINEAR,
+          }),
+          flipY: false,
+        });
+        hydroFlowAtlasByContext.set(context, {
+          texture: flowTex,
+          version: hydroFlow.version,
+        });
+      } else if (flowEntry.version !== hydroFlow.version) {
+        flowTex.copyFrom({
+          source: {
+            width: w,
+            height: h,
+            arrayBufferView: hydroFlow.getWebGLAtlasBytes(),
+          },
+        });
+        flowEntry.version = hydroFlow.version;
+      }
+      uniformMapProperties.hydroFlowClipmapTexture = flowTex;
+      Cartesian4.fromElements(
+        hydroFlow.ring1WestRad,
+        hydroFlow.ring1SouthRad,
+        hydroFlow.ring1InvSpanLon,
+        hydroFlow.ring1InvSpanLat,
+        uniformMapProperties.hydroFlowLocalRect,
+      );
+      Cartesian4.fromElements(
+        1.0,
+        hydroFlow.ring1Size / hydroFlow.webglAtlasHeight,
+        hydroFlow.oceanFlowScale,
+        hydroFlow.riverFlowScale,
+        uniformMapProperties.hydroFlowControl,
+      );
+    } else {
+      uniformMapProperties.hydroFlowClipmapTexture = undefined;
+      Cartesian4.fromElements(
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        uniformMapProperties.hydroFlowLocalRect,
+      );
+      Cartesian4.fromElements(
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        uniformMapProperties.hydroFlowControl,
+      );
+    }
 
     const frontFaceAlphaByDistanceFinal = cameraUnderground
       ? backFaceAlphaByDistance
@@ -2611,16 +2740,23 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     // condition a tile with no water mask would compile a uniform and a
     // hundred lines of law that nothing calls, and stop being upstream's
     // shader while the feature is off.
-    const celestialTail = resolveCelestialWaterTail(
-      {
-        enabled: tileProvider.oceanCelestialReflection === true,
-        roughness: tileProvider.oceanCelestialRoughness,
-        sunIntensity: tileProvider.oceanCelestialSunIntensity,
-        moonIntensity: tileProvider.oceanCelestialMoonIntensity,
-      },
-      frameState.moonDirectionWC,
-      frameState.moonPhaseFraction,
-    );
+    const celestialEnabled = tileProvider.oceanCelestialReflection === true;
+    if (celestialEnabled) {
+      celestialWaterControlsScratch.enabled = true;
+      celestialWaterControlsScratch.roughness =
+        tileProvider.oceanCelestialRoughness;
+      celestialWaterControlsScratch.sunIntensity =
+        tileProvider.oceanCelestialSunIntensity;
+      celestialWaterControlsScratch.moonIntensity =
+        tileProvider.oceanCelestialMoonIntensity;
+    }
+    const celestialTail = celestialEnabled
+      ? resolveCelestialWaterTail(
+          celestialWaterControlsScratch,
+          frameState.moonDirectionWC,
+          frameState.moonPhaseFraction,
+        )
+      : resolveCelestialWaterTail(undefined, undefined, undefined);
     Cartesian4.fromElements(
       celestialTail.roughness,
       celestialTail.moonIntensity,

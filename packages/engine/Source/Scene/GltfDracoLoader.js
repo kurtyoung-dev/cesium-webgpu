@@ -132,6 +132,15 @@ class GltfDracoLoader extends ResourceLoader {
       return false;
     }
 
+    if (
+      DracoLoader.waitForFreeDecoder === true &&
+      !DracoLoader.canScheduleDecode()
+    ) {
+      // Worker pool is initializing or saturated; avoid copying the buffer view
+      // every frame until a worker slot is available.
+      return false;
+    }
+
     const draco = this._draco;
     const primitive = this._primitive;
     const gltf = this._gltf;
@@ -158,6 +167,16 @@ class GltfDracoLoader extends ResourceLoader {
       }
     }
 
+    // Backends that retain CPU vertex typed arrays (WebGPU) upload float32
+    // attributes rather than dequantizing quantized integers in the vertex
+    // shader. With DracoLoader.dequantizeInWorker the Draco WASM worker pool
+    // dequantizes in parallel off the main thread so ModelPrimitiveGeometry
+    // receives ready Float32Arrays; otherwise attributes stay quantized.
+    const dequantizeInShader = !(
+      DracoLoader.dequantizeInWorker === true &&
+      frameState.context?.requiresVertexTypedArrayRetention === true
+    );
+
     const decodeOptions = {
       // Need to make a copy of the typed array otherwise the underlying
       // ArrayBuffer may be accessed on both the worker and the main thread. This
@@ -166,8 +185,10 @@ class GltfDracoLoader extends ResourceLoader {
       array: new Uint8Array(this._bufferViewTypedArray),
       bufferView: bufferView,
       compressedAttributes: compressedAttributes,
-      dequantizeInShader: true,
-      attributesToSkipTransform: attributesToSkipTransform,
+      dequantizeInShader: dequantizeInShader,
+      attributesToSkipTransform: dequantizeInShader
+        ? attributesToSkipTransform
+        : [],
     };
 
     const decodePromise = DracoLoader.decodeBufferView(decodeOptions);

@@ -1,4 +1,9 @@
 /// <reference types="@webgpu/types" />
+import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
+import {
+  writeOceanSlice0UniformsCoalesced,
+  writeOceanSliceAtmosphereUniforms,
+} from "./WebGPUOceanCdlodDirty.js";
 /**
  * Draw-time uniform packing, render bind-group assembly, and per-frustum slice
  * bind-group resolution for `WebGPUOceanRenderer.ts`.
@@ -19,6 +24,15 @@ import { m4Values } from "./webgpuTypeHelpers.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { CloudCache } from "./WebGPUCloudCacheTypes.js";
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
+import { getPlaceholderHydroFlowBuffer } from "./WebGPUHydroFlowBuffer.js";
+import { packLiveAtmosphericOceanSkyProbe } from "./WebGPUOceanSkyDomeProbe.js";
+import {
+  applyStormCouplingToOceanAtmosphere,
+  applyStormLightningToOceanSky,
+} from "./WebGPUOceanWeatherCoupling.js";
+import { resolveOceanToroidalClipmapResources } from "./WebGPUOceanToroidalClipmap.js";
+import { resolveOceanFoamLutResources } from "./WebGPUOceanFoamLut.js";
+import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
 export { createOceanGrid } from "./WebGPUOceanLifecycle.js";
 
 /**
@@ -397,6 +411,9 @@ export interface OceanSliceSlot {
   godRaysView?: GPUTextureView | null;
   coastalSweView?: GPUTextureView | null;
   wakeFieldView?: GPUTextureView | null;
+  hydroFlowBuffer?: GPUBuffer | null;
+  toroidalClipmapView?: GPUTextureView | null;
+  skyCloudProbeView?: GPUTextureView | null;
 }
 
 function isValidOceanShadowPublication(
@@ -595,6 +612,7 @@ export function packOceanAtmosphereUniforms(
     0.0,
     Math.min(0.08, source?._rainSplashRoughnessBoost ?? 0.0),
   );
+  applyStormCouplingToOceanAtmosphere(context, camPos, ad);
 
   const probe = source?._octSkyProbe;
   const zTint = probe?.zenithTint ?? probe?.zenithColor;
@@ -618,8 +636,18 @@ export function packOceanAtmosphereUniforms(
     ad[46] = hTint[2];
     ad[47] = Math.max(0.0, Math.min(1.0, probe.cloudCoverage));
   } else {
-    ad.fill(0.0, 24, 48);
+    const sunDir = us?.sunDirectionWC ?? us?.lightDirectionWC;
+    const packedLive = packLiveAtmosphericOceanSkyProbe(
+      sunDir,
+      camPos,
+      source?._synopticState?.cloudCoverage ?? 0.0,
+      ad,
+    );
+    if (!packedLive) {
+      ad.fill(0.0, 24, 48);
+    }
   }
+  applyStormLightningToOceanSky(context, camPos, ad);
 }
 
 const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
@@ -793,6 +821,10 @@ export function rebuildOceanRenderBindGroup(
   const liveGodRaysView = cache.underwaterGodRaysView ?? null;
   const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
   const liveWakeFieldView = cache.wakeFieldView ?? null;
+  const liveHydroFlowBuffer =
+    cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
+  const toroidal = resolveOceanToroidalClipmapResources(device, context);
+  const probeBind = resolveOceanReflectionProbeBinding(device);
   const oceanBytes = OCEAN_UNIFORM_FLOATS * 4;
   const atmoBytes = OCEAN_ATMO_UNIFORM_FLOATS * 4;
 
@@ -832,6 +864,15 @@ export function rebuildOceanRenderBindGroup(
         { binding: 11, resource: liveGodRaysView ?? fallback2DView },
         { binding: 14, resource: liveCoastalSweView ?? fallback2DView },
         { binding: 15, resource: liveWakeFieldView ?? fallback2DView },
+        { binding: 16, resource: { buffer: liveHydroFlowBuffer } },
+        { binding: 17, resource: { buffer: toroidal.uniformBuffer } },
+        { binding: 18, resource: toroidal.clipmapView },
+        {
+          binding: 19,
+          resource: resolveOceanFoamLutResources(device).foamLutView,
+        },
+        { binding: 20, resource: probeBind.probeView },
+        { binding: 21, resource: probeBind.clampSampler },
       ],
     });
 
@@ -848,6 +889,9 @@ export function rebuildOceanRenderBindGroup(
   draw._lastUnderwaterGodRaysView = liveGodRaysView;
   draw._lastCoastalSweView = liveCoastalSweView;
   draw._lastWakeFieldView = liveWakeFieldView;
+  draw._lastHydroFlowBuffer = liveHydroFlowBuffer;
+  draw._lastToroidalClipmapView = toroidal.liveView;
+  draw._lastSkyCloudProbeView = probeBind.probeView;
   return draw.renderBindGroup!;
 }
 
@@ -870,6 +914,10 @@ export function resolveOceanRenderBindGroup(
   const liveGodRaysView = cache.underwaterGodRaysView ?? null;
   const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
   const liveWakeFieldView = cache.wakeFieldView ?? null;
+  const liveHydroFlowBuffer =
+    cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
+  const toroidal = resolveOceanToroidalClipmapResources(device, context);
+  const probeBind = resolveOceanReflectionProbeBinding(device);
   const foamSlot: 0 | 1 =
     (draw.drawFoamIndex ?? cache.activeFoamIndex) === 1 ? 1 : 0;
   const ad =
@@ -888,24 +936,15 @@ export function resolveOceanRenderBindGroup(
   if (sliceIndex <= 0) {
     if (us) {
       packOceanCameraUniforms(us, context, draw.cameraUniformData, cache);
-      device.queue.writeBuffer(
-        draw.cameraUniformBuffer!,
-        0,
-        draw.cameraUniformData,
-      );
       packOceanViewAndRefractionTail(us, context, draw.oceanUniformData, cache);
-      device.queue.writeBuffer(
-        draw.oceanUniformBuffer!,
-        0,
-        draw.oceanUniformData,
-      );
     }
-    device.queue.writeBuffer(
-      draw.oceanUniformBuffer!,
-      OCEAN_ATMO_BUFFER_OFFSET,
-      ad.buffer,
-      ad.byteOffset,
-      ad.byteLength,
+    writeOceanSlice0UniformsCoalesced(
+      device,
+      draw,
+      us ? draw.cameraUniformData : null,
+      draw.oceanUniformData,
+      ad,
+      true,
     );
     if (
       !draw.renderBindGroups[0] ||
@@ -915,7 +954,10 @@ export function resolveOceanRenderBindGroup(
       draw._lastCloudShadowView !== liveCloudShadowView ||
       draw._lastUnderwaterGodRaysView !== liveGodRaysView ||
       draw._lastCoastalSweView !== liveCoastalSweView ||
-      draw._lastWakeFieldView !== liveWakeFieldView
+      draw._lastWakeFieldView !== liveWakeFieldView ||
+      draw._lastHydroFlowBuffer !== liveHydroFlowBuffer ||
+      draw._lastToroidalClipmapView !== toroidal.liveView ||
+      draw._lastSkyCloudProbeView !== probeBind.probeView
     ) {
       return rebuildOceanRenderBindGroup(device, cache, context, draw);
     }
@@ -949,6 +991,8 @@ export function resolveOceanRenderBindGroup(
       godRaysView: null,
       coastalSweView: null,
       wakeFieldView: null,
+      hydroFlowBuffer: null,
+      toroidalClipmapView: null,
     };
     draw.sliceSlots.set(sliceIndex, slot);
   }
@@ -960,15 +1004,9 @@ export function resolveOceanRenderBindGroup(
   } else {
     slot.cameraData.set(draw.cameraUniformData);
   }
-  device.queue.writeBuffer(slot.cameraUB, 0, slot.cameraData);
-  device.queue.writeBuffer(slot.oceanUB, 0, slot.oceanData);
-  device.queue.writeBuffer(
-    draw.oceanUniformBuffer!,
-    OCEAN_ATMO_BUFFER_OFFSET,
-    ad.buffer,
-    ad.byteOffset,
-    ad.byteLength,
-  );
+  stageFrameBufferWrite(device, slot.cameraUB, 0, slot.cameraData);
+  stageFrameBufferWrite(device, slot.oceanUB, 0, slot.oceanData);
+  writeOceanSliceAtmosphereUniforms(device, draw, ad);
 
   if (
     !slot.bindGroups[0] ||
@@ -978,7 +1016,10 @@ export function resolveOceanRenderBindGroup(
     slot.cloudShadowView !== liveCloudShadowView ||
     slot.godRaysView !== liveGodRaysView ||
     slot.coastalSweView !== liveCoastalSweView ||
-    slot.wakeFieldView !== liveWakeFieldView
+    slot.wakeFieldView !== liveWakeFieldView ||
+    slot.hydroFlowBuffer !== liveHydroFlowBuffer ||
+    slot.toroidalClipmapView !== toroidal.liveView ||
+    slot.skyCloudProbeView !== probeBind.probeView
   ) {
     const dispView =
       cache.displacementSampleView ??
@@ -1041,6 +1082,15 @@ export function resolveOceanRenderBindGroup(
           { binding: 11, resource: liveGodRaysView ?? fallback2DView },
           { binding: 14, resource: liveCoastalSweView ?? fallback2DView },
           { binding: 15, resource: liveWakeFieldView ?? fallback2DView },
+          { binding: 16, resource: { buffer: liveHydroFlowBuffer } },
+          { binding: 17, resource: { buffer: toroidal.uniformBuffer } },
+          { binding: 18, resource: toroidal.clipmapView },
+          {
+            binding: 19,
+            resource: resolveOceanFoamLutResources(device).foamLutView,
+          },
+          { binding: 20, resource: probeBind.probeView },
+          { binding: 21, resource: probeBind.clampSampler },
         ],
       });
     slot.bindGroups = [makeSliceBG(0, foamView0), makeSliceBG(1, foamView1)];
@@ -1050,6 +1100,9 @@ export function resolveOceanRenderBindGroup(
     slot.godRaysView = liveGodRaysView;
     slot.coastalSweView = liveCoastalSweView;
     slot.wakeFieldView = liveWakeFieldView;
+    slot.hydroFlowBuffer = liveHydroFlowBuffer;
+    slot.toroidalClipmapView = toroidal.liveView;
+    slot.skyCloudProbeView = probeBind.probeView;
   }
 
   slot.bindGroup = slot.bindGroups[foamSlot];

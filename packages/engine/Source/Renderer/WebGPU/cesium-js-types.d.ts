@@ -414,6 +414,13 @@ interface CesiumFrameState {
           // cheap one-sample local-fbm `sampleCloudShadow`. The default false
           // keeps the local-fbm path.
           cloudShadowHiFi?: boolean;
+          // Opt-in crepuscular cloud god rays (altitude-gated hi-fi cloud
+          // shadows + sub-cloud haze confinement + in-cloud immersion vapor).
+          cloudGodRays?: boolean;
+          // Opt-in lean froxel resolve: a six-neighbour history clamp and a
+          // skip of slices with negligible optical depth. The default false
+          // reads all twenty-six neighbours and integrates every slice.
+          leanTemporalResolve?: boolean;
           // Opt-in multiple-scattering octaves in the fog
           // light-scattering pass. When true AND `msOctaves` > 1, the in-scatter
           // sun/moon term is replaced by a Frostbite multi-octave sum so a dense
@@ -1304,6 +1311,7 @@ interface CesiumScene {
   ssrMaxSteps: number;
   ssrStride: number;
   ssrReflectionStrength: number;
+  ssrFresnelPower?: number;
 }
 
 // ─── Globe ───────────────────────────────────────────────────────────────
@@ -1379,6 +1387,13 @@ interface CloudVolumetricsConfig {
   cloudReusePrimaryIntegral?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSingleDeckSpecialization?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; live GPU synoptic weather evolution. */
+  cloudSynopticEvolution?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; synoptic evolution clock multiplier. */
+  cloudSynopticTimeScale?: number;
+  /** Internal flag forwarded by `CloudCollection._resolveVolumetricConfig`. */
+  ownsSynopticWeatherSource?: boolean;
+  cloudWeatherSeed?: string | number;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSpatialHlod?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
@@ -1631,6 +1646,7 @@ interface CesiumGlobeTileProvider {
     readonly ringCount: number;
     readonly ringSizeTexels: number;
     readonly anyRingReady: boolean;
+    readonly oceanOnly?: boolean;
     _gpuUploadActive?: boolean;
     drainPendingUploads(maxUploads?: number): ReadonlyArray<{
       ringIndex: number;
@@ -1642,6 +1658,33 @@ interface CesiumGlobeTileProvider {
       bathyRgba: Uint8Array;
     }>;
     packUniformFloats(outFloats?: Float32Array, offset?: number): Float32Array;
+  };
+  flowAdvectionEnabled?: boolean;
+  hydroFlowClipmap?: {
+    readonly enabled: boolean;
+    readonly version: number;
+    readonly gpuByteLength: number;
+    readonly anchorCurrentEastMps: number;
+    readonly anchorCurrentNorthMps: number;
+    readonly anchorTurbulence: number;
+    readonly anchorSurfaceShiftM: number;
+    isDestroyed(): boolean;
+    getGpuBufferBytes(): Uint8Array;
+    sampleAt(
+      lonRad: number,
+      latRad: number,
+      result?: {
+        uMps: number;
+        vMps: number;
+        surfaceShiftM: number;
+        turbulence: number;
+      },
+    ): {
+      uMps: number;
+      vMps: number;
+      surfaceShiftM: number;
+      turbulence: number;
+    };
   };
   oceanTideAtlas?: unknown;
   oceanHarmonicTideModel?: {

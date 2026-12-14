@@ -298,7 +298,8 @@ function walkPacker(source) {
   const endIdx = codeLines.findIndex(
     (l, i) =>
       i > startIdx &&
-      l.includes("device.queue.writeBuffer(cache.uniformBuffer"),
+      (l.includes("device.queue.writeBuffer(cache.uniformBuffer") ||
+        l.includes("stageFrameBufferWrite(device, cache.uniformBuffer")),
   );
   assert.ok(endIdx > startIdx, "the packer's writeBuffer anchor moved");
 
@@ -1080,7 +1081,7 @@ const PROPAGATED_FIELDS = {
   ambientFloor: "ambientFloor",
 };
 
-const TIER_DIALS = { 1: "low", 2: "medium", 3: "high" };
+const TIER_DIALS = { 1: "low", 2: "medium", 3: "high", 4: "interactive" };
 
 const NEUTRAL_RUNTIME = {
   bakedNoiseResident: true,
@@ -1624,6 +1625,7 @@ test("MUTANT a: step counts pinned back to the deleted literal table go inert", 
           "    [24, 3],",
           "    [48, 4],",
           "    [96, 8],",
+          "    [64, 5],",
           "  ][mutantTier];",
           "  return {",
           "    ...CLOUD_TIER_PRESETS[mutantTier],",
@@ -1827,8 +1829,8 @@ test("every preset pins the tier-lighting dials to the shader's pre-wiring value
   const rows = everyPresetCarryingTierLighting(live);
   assert.equal(
     rows.length,
-    5,
-    "expected four tier rows plus the escape hatch to carry the tier lighting dials",
+    6,
+    "expected five tier rows plus the escape hatch to carry the tier lighting dials",
   );
   for (const { label, preset } of rows) {
     for (const [field, expected] of Object.entries(PINNED_TIER_LIGHTING)) {
@@ -2081,6 +2083,14 @@ async function withApiMutant(mutate, check) {
         "packages/engine/Source/Scene/CloudRegionalControls.ts",
         "Scene/CloudRegionalControls.ts",
       ],
+      [
+        "packages/engine/Source/Scene/CloudVolumetricsGroups.ts",
+        "Scene/CloudVolumetricsGroups.ts",
+      ],
+      [
+        "packages/engine/Source/Scene/CloudStormRegistry.ts",
+        "Scene/CloudStormRegistry.ts",
+      ],
       ["packages/core/Source/Frozen.js", "Core/Frozen.js"],
       ["packages/core/Source/Check.js", "Core/Check.js"],
       ["packages/core/Source/defined.js", "Core/defined.js"],
@@ -2088,15 +2098,23 @@ async function withApiMutant(mutate, check) {
     ]) {
       fs.copyFileSync(path.join(root, from), path.join(dir, to));
     }
-    // The engine modules import these three from `@cesium/core`, which a
-    // sandbox under `os.tmpdir()` cannot resolve; point that specifier at a
-    // barrel over the three copied core modules.
+    // The engine modules import from `@cesium/core`, which a sandbox under
+    // `os.tmpdir()` cannot resolve; point that specifier at a barrel in the
+    // sandbox. The barrel takes the three copied core modules, and the math
+    // types the storm registry needs from the core sources in place, so the
+    // spec runs in a tree that has not been built.
+    const coreSourceUrl = (name) =>
+      pathToFileURL(path.join(root, "packages/core/Source", `${name}.js`)).href;
     fs.writeFileSync(
       path.join(dir, "Core", "index.js"),
       [
         'export { default as Check } from "./Check.js";',
         'export { default as DeveloperError } from "./DeveloperError.js";',
         'export { default as Frozen } from "./Frozen.js";',
+        ...["Cartesian3", "Cartographic", "Ellipsoid", "Math"].map(
+          (name) =>
+            `export { default as ${name} } from ${JSON.stringify(coreSourceUrl(name))};`,
+        ),
         "",
       ].join("\n"),
     );
@@ -2107,6 +2125,8 @@ async function withApiMutant(mutate, check) {
       "CloudVolumetricCacheControls.ts",
       "CloudSpatialProxyControls.ts",
       "CloudRegionalControls.ts",
+      "CloudVolumetricsGroups.ts",
+      "CloudStormRegistry.ts",
     ]) {
       const copied = path.join(dir, "Scene", sibling);
       fs.writeFileSync(copied, toSandboxCore(fs.readFileSync(copied, "utf8")));
@@ -2475,6 +2495,7 @@ async function loadStartupSelection(renderer) {
       ShaderDefineHi: shaderDefines.ShaderDefineHi,
       ShaderSourceId: shaderDefines.ShaderSourceId,
       ShaderDefineExt: shaderDefines.ShaderDefineExt,
+      ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
       CLOUD_QF_NOISE_BAKED,
       CLOUD_QF_MULTI_DECK,
       CLOUD_MARCH_EMIT_DEFINES_HI:

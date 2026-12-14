@@ -58,7 +58,10 @@ function tryBuildGlobeBundleKey(
   if (count <= 0) {
     return null;
   }
-  const parts: string[] = [`globe_g${slotPoolGen}_n${count}`];
+  // Zero-allocation dual-32-bit FNV-1a/Murmur hash over command identities,
+  // avoiding hundreds of temporary template strings and Array.from() calls/frame.
+  let h1 = (2166136261 ^ slotPoolGen ^ (count << 16)) >>> 0;
+  let h2 = (0x9e3779b9 ^ (slotPoolGen * 2654435761) ^ count) >>> 0;
   for (let i = 0; i < count; i++) {
     const cmd = commands[i] as unknown as GlobeBundleCommand;
     if (
@@ -77,15 +80,40 @@ function tryBuildGlobeBundleKey(
     ) {
       return null;
     }
-    const offsets = cmd._bindGroup0DynamicOffsets
-      ? Array.from(cmd._bindGroup0DynamicOffsets).join(",")
-      : "";
-    const bgIds = cmd._bindGroups.map((bg) => objectIdentityId(bg)).join(".");
-    parts.push(
-      `${objectIdentityId(cmd._pipeline)}:${bgIds}:[${offsets}]:${objectIdentityId(cmd._vertexBuffer)}:${objectIdentityId(cmd._indexBuffer)}:${cmd._indexCount}:${cmd._indexFormat ?? "uint16"}`,
-    );
+    const pId = objectIdentityId(cmd._pipeline);
+    const vId = objectIdentityId(cmd._vertexBuffer);
+    const iId = objectIdentityId(cmd._indexBuffer);
+    const idxFmt = cmd._indexFormat === "uint32" ? 1 : 0;
+    h1 = Math.imul(h1 ^ pId, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ ((pId << 7) | (pId >>> 25)), 2246822519) >>> 0;
+    const bgs = cmd._bindGroups;
+    for (let g = 0; g < bgs.length; g++) {
+      const bgId = objectIdentityId(bgs[g]);
+      h1 = Math.imul(h1 ^ bgId, 16777619) >>> 0;
+      h2 = Math.imul(h2 ^ (bgId + g * 31), 2246822519) >>> 0;
+    }
+    const dyn = cmd._bindGroup0DynamicOffsets;
+    if (dyn !== undefined) {
+      if (Array.isArray(dyn) || ArrayBuffer.isView(dyn)) {
+        const arr = dyn as ArrayLike<number>;
+        for (let k = 0; k < arr.length; k++) {
+          const off = arr[k] | 0;
+          h1 = Math.imul(h1 ^ off, 16777619) >>> 0;
+          h2 = Math.imul(h2 ^ (off + 17), 2246822519) >>> 0;
+        }
+      } else {
+        for (const off of dyn) {
+          h1 = Math.imul(h1 ^ (off | 0), 16777619) >>> 0;
+          h2 = Math.imul(h2 ^ ((off | 0) + 17), 2246822519) >>> 0;
+        }
+      }
+    }
+    h1 = Math.imul(h1 ^ vId, 16777619) >>> 0;
+    h1 = Math.imul(h1 ^ iId, 16777619) >>> 0;
+    h1 = Math.imul(h1 ^ ((cmd._indexCount << 1) | idxFmt), 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ (vId ^ (iId << 3) ^ cmd._indexCount), 2246822519) >>> 0;
   }
-  return parts.join("|");
+  return `globe_g${slotPoolGen}_n${count}_${h1.toString(36)}_${h2.toString(36)}`;
 }
 
 function recordGlobeCommandsIntoBundle(

@@ -284,6 +284,12 @@ export class WebGPUModelCameraArena {
   private _bindGroupKeyByteSize = -1;
   private _bindGroupKeyLightByteSize = -1;
   private _bindGroupKey = "";
+  // Repeated light blocks: when enabled, the last slice staged and a copy of
+  // its bytes, so an equal block on the same allocator in the same allocation
+  // epoch returns that slice instead of a new ring allocation.
+  private _reuseRepeatedLightBlocks = false;
+  private _lastLightSlice: ModelViewLightSlice | null = null;
+  private _lastLightData: Float32Array | null = null;
   /**
    * Last-resort zero-filled light block. Only reachable when a caller supplies
    * no light slice at all, which our own call sites never do; retained so the
@@ -292,6 +298,16 @@ export class WebGPUModelCameraArena {
    */
   private _zeroLightBuffer: GPUBuffer | null = null;
   private _hasWarnedMissingLight = false;
+
+  /**
+   * From now on {@link acquireLightSlice} returns the previous slice for a
+   * light block whose bytes equal the previous block staged on the same
+   * allocator in the same allocation epoch. Until this is called every light
+   * block is staged in its own ring slice.
+   */
+  enableRepeatedLightBlockReuse(): void {
+    this._reuseRepeatedLightBlocks = true;
+  }
 
   /**
    * Per-frame tick. Idempotent within a frame number, so it is safe to call
@@ -349,6 +365,12 @@ export class WebGPUModelCameraArena {
 
     if (allocator !== null) {
       const writeBytes = Math.min(data.byteLength, byteSize);
+      if (this._reuseRepeatedLightBlocks) {
+        const repeated = this._repeatedLightSlice(allocator, data, writeBytes);
+        if (repeated !== null) {
+          return repeated;
+        }
+      }
       const upload =
         writeBytes === data.byteLength
           ? data
@@ -357,12 +379,16 @@ export class WebGPUModelCameraArena {
       this._allocationEpoch = allocator.allocationEpoch;
 
       if (allocation.offset % MODEL_CAMERA_DYNAMIC_OFFSET_ALIGNMENT === 0) {
-        return {
+        const slice: ModelViewLightSlice = {
           buffer: allocation.buffer,
           offset: allocation.offset,
           allocationEpoch: this._allocationEpoch,
           allocator,
         };
+        if (this._reuseRepeatedLightBlocks) {
+          this._rememberLightSlice(slice, data, writeBytes);
+        }
+        return slice;
       }
       // Same hard-error reasoning as the camera path: a misaligned dynamic
       // offset invalidates the entire frame's command buffer.
@@ -376,6 +402,62 @@ export class WebGPUModelCameraArena {
       allocationEpoch: this._allocationEpoch,
       allocator,
     };
+  }
+
+  /**
+   * The previous light slice when it was staged on `allocator` in its current
+   * allocation epoch and its first `writeBytes` bytes equal `data`'s; null
+   * otherwise. A ring only appends within one epoch, so that slice still holds
+   * those bytes when the frame's draws run.
+   */
+  private _repeatedLightSlice(
+    allocator: ModelCameraArenaAllocator,
+    data: Float32Array,
+    writeBytes: number,
+  ): ModelViewLightSlice | null {
+    const floatCount = writeBytes >>> 2;
+    const epoch = allocator.allocationEpoch;
+    const prevSlice = this._lastLightSlice;
+    const prevData = this._lastLightData;
+    if (
+      prevSlice === null ||
+      prevSlice.allocationEpoch !== epoch ||
+      prevSlice.allocator !== allocator ||
+      prevData === null ||
+      prevData.length !== floatCount
+    ) {
+      return null;
+    }
+    // Equal only when every lane holds the same bits: a NaN never matches, and
+    // a zero matches only a zero of the same sign.
+    for (let i = 0; i < floatCount; i++) {
+      const prev = prevData[i];
+      const next = data[i];
+      if (prev !== next || (prev === 0 && 1 / prev !== 1 / next)) {
+        return null;
+      }
+    }
+    this._allocationEpoch = epoch;
+    return prevSlice;
+  }
+
+  /** Keeps `slice` and a copy of the bytes staged into it for {@link _repeatedLightSlice}. */
+  private _rememberLightSlice(
+    slice: ModelViewLightSlice,
+    data: Float32Array,
+    writeBytes: number,
+  ): void {
+    const floatCount = writeBytes >>> 2;
+    if (
+      this._lastLightData === null ||
+      this._lastLightData.length !== floatCount
+    ) {
+      this._lastLightData = new Float32Array(floatCount);
+    }
+    this._lastLightData.set(
+      floatCount === data.length ? data : data.subarray(0, floatCount),
+    );
+    this._lastLightSlice = slice;
   }
 
   /**
@@ -624,6 +706,7 @@ export class WebGPUModelCameraArena {
     this._bindGroupKeyByteSize = -1;
     this._bindGroupKeyLightByteSize = -1;
     this._bindGroupKey = "";
+    this._lastLightSlice = null;
   }
 
   /**

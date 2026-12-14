@@ -968,6 +968,25 @@ class Cesium3DTilesetAccessorDonor {
   }
 
   /**
+   * Opt-in pacing of baked-shadow de-lighting. Read only while
+   * {@link Cesium3DTileset#delightPhotogrammetry} is <code>true</code>. When <code>true</code>, a
+   * tile's textures are handed to the de-lighting workers one per update, at least 250
+   * milliseconds apart and only while a worker is free, and a texture the workers cannot take
+   * is offered again later. When <code>false</code>, every texture of a tile is offered in the
+   * update that first sees it.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get delightPhotogrammetryThrottle() {
+    return this._delightPhotogrammetryThrottle;
+  }
+
+  set delightPhotogrammetryThrottle(value) {
+    this._delightPhotogrammetryThrottle = Boolean(value);
+  }
+
+  /**
    * Enables procedural night facade windows, streetlamps, and ICAO beacons on 3D Tiles.
    * @type {boolean}
    */

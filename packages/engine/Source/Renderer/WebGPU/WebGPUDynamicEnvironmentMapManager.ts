@@ -111,6 +111,9 @@ interface DynEnvMapManagerLike {
   atmosphereScatteringIntensity?: number;
   gamma?: number;
   groundAlbedo?: number;
+  // Opt-in. When true, a small sun move re-fills the environment map at most
+  // once every 350 ms; otherwise every move past the refresh epsilon re-fills.
+  sunRefreshPacing?: boolean;
 }
 
 interface DynEnvMapCache {
@@ -153,6 +156,7 @@ interface DynEnvMapCache {
   lastSunDirX: number;
   lastSunDirY: number;
   lastSunDirZ: number;
+  lastSunRefreshWallMs: number;
   // Component-wise bookkeeping mirrors the upstream position setter. NaN
   // sentinels make the first comparison request a fill.
   lastPositionX: number;
@@ -628,6 +632,25 @@ function publishDynamicEnvironmentOutputs(
   return identityChanged;
 }
 
+/**
+ * Pacing for fast clocks, used only where the manager sets
+ * `sunRefreshPacing`: a sun move under about 10 degrees waits until 350 ms
+ * have passed since the last refresh, so the six-face fill, prefilter and SH
+ * projection do not run every other frame. A larger jump is never held back.
+ */
+function isSunRefreshHeldBack(
+  cache: DynEnvMapCache,
+  sunDir: { x: number; y: number; z: number },
+): boolean {
+  const sunDot =
+    sunDir.x * cache.lastSunDirX +
+    sunDir.y * cache.lastSunDirY +
+    sunDir.z * cache.lastSunDirZ;
+  const nowEnvMs =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
+  return sunDot > 0.985 && nowEnvMs - cache.lastSunRefreshWallMs < 350.0;
+}
+
 function commitDynamicEnvironmentRefresh(
   manager: DynEnvMapManagerLike,
   cache: DynEnvMapCache,
@@ -652,6 +675,10 @@ function commitDynamicEnvironmentRefresh(
   cache.lastSunDirX = state.sunDirection.x;
   cache.lastSunDirY = state.sunDirection.y;
   cache.lastSunDirZ = state.sunDirection.z;
+  if (manager.sunRefreshPacing === true) {
+    cache.lastSunRefreshWallMs =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
   cache.lastPositionX = state.position.x;
   cache.lastPositionY = state.position.y;
   cache.lastPositionZ = state.position.z;
@@ -861,6 +888,7 @@ function updatePreflightedWebGPUDynamicEnvironmentMap(
       lastSunDirX: NaN,
       lastSunDirY: NaN,
       lastSunDirZ: NaN,
+      lastSunRefreshWallMs: -1e9,
       lastPositionX: NaN,
       lastPositionY: NaN,
       lastPositionZ: NaN,
@@ -1097,8 +1125,11 @@ function updatePreflightedWebGPUDynamicEnvironmentMap(
   const dy = sunDir.y - cache.lastSunDirY;
   const dz = sunDir.z - cache.lastSunDirZ;
   // Any comparison against NaN is false, so the negation makes the first frame
-  // always run.
-  const sunMoved = !(dx * dx + dy * dy + dz * dz < SUN_REFRESH_EPSILON_SQ);
+  // always run. The second operand is the opt-in pacing and is false unless
+  // the manager asks for it.
+  const sunMoved =
+    !(dx * dx + dy * dy + dz * dz < SUN_REFRESH_EPSILON_SQ) &&
+    !(manager.sunRefreshPacing === true && isSunRefreshHeldBack(cache, sunDir));
   // Re-fill when the effective LUT-path availability flips, so a static,
   // non-sun-moving scene is not stuck on the wrong path. `wantLut` mirrors the
   // predicate `runProceduralSkyFill` uses — context flag on and a scene-light

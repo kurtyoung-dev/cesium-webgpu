@@ -80,12 +80,32 @@ for (const name of [
   functions[name] = compileFunction(wgsl, name, globals);
 }
 const { celestialGlint, celestialNightGate } = functions;
+// WGSL mix of a vec3 pair by a scalar, for the sun's warm tint.
+functions.mix = (a, b, t) =>
+  vec(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
 
 // The fragment region the celestial terms live in.
 const GATE_AT = wgsl.indexOf("if (ocean.celestialEnable > 0.0) {");
 const ELSE_AT = wgsl.indexOf("} else {", GATE_AT);
 assert.ok(GATE_AT > 0 && ELSE_AT > GATE_AT, "the gated arm must be findable");
 const ENABLED_ARM = wgsl.slice(GATE_AT, ELSE_AT);
+// The end of the historical arm: the whole celestial branch is
+// [GATE_AT, BRANCH_END).
+const BRANCH_END = (() => {
+  let depth = 0;
+  for (let i = wgsl.indexOf("{", ELSE_AT); i < wgsl.length; i += 1) {
+    if (wgsl[i] === "{") {
+      depth += 1;
+    } else if (wgsl[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return i + 1;
+      }
+    }
+  }
+  return -1;
+})();
+assert.ok(BRANCH_END > ELSE_AT, "the historical arm must close");
 
 /**
  * Pull the right-hand side of a `let NAME = …;` binding out of the gated arm.
@@ -323,7 +343,11 @@ test("H2 the pad slots are written, not left to whatever was there", () => {
   // The staging array is reused frame to frame, so an unwritten slot is not a
   // zero — it is the last value anything put there.
   const tailAt = oceanTs.indexOf("od[40]");
-  const flushAt = oceanTs.indexOf("writeBuffer(draw.oceanUniformBuffer");
+  // The flush of this block (od): writeOceanSlice0UniformsCoalesced writes it
+  // to draw.oceanUniformBuffer.
+  const flushAt = oceanTs.search(
+    /writeOceanSlice0UniformsCoalesced\(\s*device,\s*draw,\s*null,\s*od,/,
+  );
   assert.ok(tailAt > 0 && flushAt > tailAt);
 });
 
@@ -512,6 +536,7 @@ test("J5 the sun glint is closed by the same terminator that opens the Moon", ()
   const base = {
     sunGlint: 4.0,
     dayGate: 1.0,
+    sunWarmTint: evalExpr(bindingExpression("sunWarmTint"), { sunElev: 0.5 }),
     ocean: { celestialSunIntensity: 1.0 },
   };
   const day = evalExpr(expr, base);
@@ -524,6 +549,7 @@ test("J6 across a terminator sweep the sun falls as the Moon rises", () => {
   const sunExpr = bindingExpression("sunContribution");
   const moonExpr = bindingExpression("moonContribution");
   const dayExpr = bindingExpression("dayGate");
+  const tintExpr = bindingExpression("sunWarmTint");
   let previousSun = Number.POSITIVE_INFINITY;
   let previousMoon = -1;
   for (let i = 0; i <= 100; i += 1) {
@@ -533,6 +559,7 @@ test("J6 across a terminator sweep the sun falls as the Moon rises", () => {
     const sun = evalExpr(sunExpr, {
       sunGlint: 1.0,
       dayGate,
+      sunWarmTint: evalExpr(tintExpr, { sunElev: sinAltitude }),
       ocean: { celestialSunIntensity: 1.0 },
     }).x;
     const moon = evalExpr(moonExpr, {
@@ -555,7 +582,10 @@ test("J6 across a terminator sweep the sun falls as the Moon rises", () => {
 
 test("J7 the composition adds both contributions and nothing else", () => {
   assert.match(wgsl, /color \+= sunContribution \+ moonContribution;/);
-  const adds = (wgsl.match(/color \+=/g) ?? []).length;
+  // Counted over the celestial branch (the delivered surface adds its shore
+  // subsurface term to `color` before it).
+  const adds = (wgsl.slice(GATE_AT, BRANCH_END).match(/color \+=/g) ?? [])
+    .length;
   // One in the enabled arm, one in the historical arm.
   assert.equal(adds, 2, `expected two colour additions, saw ${adds}`);
 });
