@@ -9,6 +9,7 @@ import Pass from "../Pass.js";
 import OceanSurfaceWGSL from "../../Shaders/WebGPU/Ocean/OceanSurface.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
+import { writeOceanCameraUniforms } from "./WebGPUOceanCdlodDirty.js";
 import {
   getOceanShaderModuleCache,
   type OceanCache,
@@ -277,7 +278,9 @@ export function prepareOceanRenderBindGroupAndCamera(
   const us = wgpuContext.uniformState;
   const cd = draw.cameraUniformData;
   packOceanCameraUniforms(us, wgpuContext, cd, cache);
-  device.queue.writeBuffer(draw.cameraUniformBuffer!, 0, cd);
+  // This block carries the projection the uniform state holds before the
+  // frame's frusta run; the farthest frustum's draw repacks it with its own.
+  writeOceanCameraUniforms(device, draw, cd);
 }
 
 export function writeOceanAtmoUniformBlock(

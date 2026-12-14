@@ -100,6 +100,7 @@ const LOOP_STUBS = {
   "./WebGPUOceanDrawUniforms.js": `
     export const accumulateOceanRefractionDepth = (context) =>
       context.oceanAccumulation ?? null;
+    export const setOceanAboveRefractionAltitude = () => {};
     export const setOceanGlobeDepthKept = () => {};
     export const setOceanRefractionDepthView = () => {};
   `,

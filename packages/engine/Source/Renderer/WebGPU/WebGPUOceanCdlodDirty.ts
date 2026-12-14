@@ -250,3 +250,29 @@ export function writeOceanSliceAtmosphereUniforms(
     state.combinedMirror.set(atmoData, OCEAN_ATMO_START_FLOAT);
   }
 }
+
+/**
+ * Writes a camera block packed outside a slice draw into the slice-0 camera
+ * buffer, and keeps the slice-0 mirror in step with the buffer, so a following
+ * coalesced slice-0 write is skipped only when the buffer already holds its
+ * floats.
+ */
+export function writeOceanCameraUniforms(
+  device: GPUDevice,
+  draw: OceanDrawState,
+  cameraData: Float32Array,
+): void {
+  const camBuf = draw.cameraUniformBuffer;
+  if (!camBuf) {
+    return;
+  }
+  device.queue.writeBuffer(camBuf, 0, cameraData as Float32Array<ArrayBuffer>);
+  const state = drawUniformMirrors.get(draw);
+  if (state) {
+    if (!state.cameraMirror || state.cameraMirror.length < cameraData.length) {
+      state.cameraMirror = new Float32Array(cameraData.length);
+    }
+    state.cameraMirror.set(cameraData);
+    state.lastCameraBuffer = camBuf;
+  }
+}

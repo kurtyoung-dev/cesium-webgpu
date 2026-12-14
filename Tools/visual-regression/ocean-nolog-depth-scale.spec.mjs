@@ -1,5 +1,5 @@
 // ocean-nolog-depth-scale.spec.mjs — pure-Node behavioural certification that, with the logarithmic depth buffer off, the FFT ocean decodes the scene depth and writes its own depth on the scale of the depth it meets, per frustum.
-// @purpose Executes OceanSurface out of its shipped WGSL (decode, refraction stage, written depth) and the real draw-time uniform pack of WebGPUOceanDrawUniforms: a seabed at 120.8 m packed on the camera range decodes to 120.8 m and keeps a valid backdrop, the written depth of an 80 m ocean passes the less-equal test against that seabed only when re-expressed on the camera range and stays on the slice range where the globe depth was cleared, float 61 follows setOceanGlobeDepthKept, the log variant is unchanged, and four inertness mutants (decode back on the slice range, the written depth made unreachable, the flag pack made unreachable, the merge replaced by a whole copy, an entry without a written depth) each turn a named case red. It also runs the real accumulateOceanRefractionDepth against a recording device that executes its copy and its merge pass: a seabed that lies only in a farther frustum's tiles survives the nearer frustum's empty texel, a texel empty in every frustum stays an absorbed column, and a source resized in height only or in width gets a recreated accumulation filled by a whole copy (the height term dropped from the recreate check turns it red).
+// @purpose Executes OceanSurface out of its shipped WGSL (decode, refraction stage, written depth) and the real draw-time uniform pack of WebGPUOceanDrawUniforms: a seabed at 120.8 m packed on the camera range decodes to 120.8 m and keeps a valid backdrop, the written depth of an 80 m ocean passes the less-equal test against that seabed only when re-expressed on the camera range and stays on the slice range where the globe depth was cleared, float 61 follows setOceanGlobeDepthKept, the log variant is unchanged, and four inertness mutants (decode back on the slice range, the written depth made unreachable, the flag pack made unreachable, the merge replaced by a whole copy, an entry without a written depth) each turn a named case red. It also runs the real accumulateOceanRefractionDepth against a recording device that executes its copy and its merge pass: a seabed that lies only in a farther frustum's tiles survives the nearer frustum's empty texel, a texel empty in every frustum stays an absorbed column, and a source resized in height only or in width gets a recreated accumulation filled by a whole copy (the height term dropped from the recreate check turns it red). Float 59 of the real pack follows the refraction scene and setOceanAboveRefractionAltitude (1, -1, 0) and the surface closes the open sea at -1 (a pack that never writes -1 and a surface that never closes turn them red). The slice-0 camera buffer holds the farthest frustum's own projection at its draw in every frame of a still camera (an update-time write that leaves the slice-0 mirror alone turns the second frame red).
 // @status ACTIVE
 //
 // The scales. The WebGPU globe is packed once per frame with the camera's whole
@@ -805,6 +805,295 @@ test("M6. INERTNESS MUTANT: the height term dropped from the accumulation's recr
       code: "ERR_ASSERTION",
       message:
         /N7: a source of another height only gets a recreated accumulation/,
+    },
+  );
+});
+
+// N8: float 59, the refraction availability the surface reads: 1 with a
+// captured refraction scene, -1 without one while the camera is above the
+// refraction-capture altitude, 0 without one otherwise.
+async function assertFloat59FollowsRefractionAvailability({
+  transform: extra,
+} = {}) {
+  const { api, exports } = await loadDrawUniforms({ transform: extra });
+  const setAbove = exports.setOceanAboveRefractionAltitude;
+  assert.equal(
+    typeof setAbove,
+    "function",
+    "WebGPUOceanDrawUniforms exports setOceanAboveRefractionAltitude",
+  );
+
+  const { device, log } = createRecordingDevice();
+  const prim = makeOceanPrimitive();
+  const firstFrame = log.frame;
+  const states = [];
+  for (const seconds of [0.0, 0.5, 1.0]) {
+    log.beginFrame(firstFrame + states.length);
+    const fsObj = makeOceanFrameState(device, {
+      frameNumber: firstFrame + states.length,
+      seconds,
+    });
+    api.updateWebGPUOcean(prim, fsObj);
+    states.push(fsObj);
+    await new Promise((done) => setImmediate(done));
+  }
+  const cmd = states.at(-1).commandList[0];
+  assert.ok(cmd && typeof cmd.bindGroupResolvers?.[0] === "function");
+  const ctx = states.at(-1).context;
+  const captured = device
+    .createTexture({
+      label: "refraction scene",
+      size: [4, 4],
+      format: "rgba8unorm",
+      usage: 4,
+    })
+    .createView();
+  const float59 = () => {
+    ctx._currentFrustumIndex = 0;
+    ctx._currentFrustumNearFar = new Float32Array([SLICE0.near, SLICE0.far]);
+    const bindGroup = cmd.bindGroupResolvers[0]();
+    const buffer = bindGroup.resolvedEntries.find(
+      (entry) => entry.binding === 1,
+    ).buffer;
+    return new Float32Array(buffer.bytes.buffer.slice(0))[59];
+  };
+
+  ctx._refractionSceneView = null;
+  assert.equal(
+    float59(),
+    0,
+    "N8: float 59 is 0 with no captured scene and the altitude flag never set",
+  );
+  setAbove(ctx, true);
+  assert.equal(
+    float59(),
+    -1,
+    "N8: float 59 is -1 with no captured scene above the refraction-capture altitude",
+  );
+  ctx._refractionSceneView = captured;
+  assert.equal(
+    float59(),
+    1,
+    "N8: float 59 is 1 with a captured scene, whatever the altitude flag",
+  );
+  ctx._refractionSceneView = null;
+  setAbove(ctx, false);
+  assert.equal(
+    float59(),
+    0,
+    "N8: float 59 is 0 with no captured scene at or below the refraction-capture altitude",
+  );
+  api.destroyWebGPUOceanResources(prim);
+}
+
+test("N8. The real draw-time pack writes float 59 = 1 with a captured refraction scene, -1 without one above the refraction-capture altitude and 0 without one otherwise", async () => {
+  await assertFloat59FollowsRefractionAvailability();
+});
+
+// N9: what the surface does with it. Clear water near the camera is looked
+// through (an alpha below 1) toward the captured scene; with no scene captured
+// above the altitude, water of unknown or deep bathymetry closes.
+function assertOpenSeaClosesAboveRefractionAltitude(surfaceSrc = WGSL_SURFACE) {
+  const clean = stripComments(preprocess(surfaceSrc, 0, 0));
+  const consts = readConstants(clean);
+  const oceanOpenWaterAlpha = compileFunction(
+    clean,
+    "oceanOpenWaterAlpha",
+    consts,
+  );
+  const composeOceanSurfaceAlpha = compileFunction(
+    clean,
+    "composeOceanSurfaceAlpha",
+    consts,
+  );
+  const near = (a, b) => Math.abs(a - b) < 1e-6;
+  const clearWaterAlpha = 0.4;
+  const edgeAlpha = 0.95;
+  for (const availability of [1.0, 0.0]) {
+    assert.ok(
+      near(oceanOpenWaterAlpha(clearWaterAlpha, availability), clearWaterAlpha),
+      `N9: clear water keeps its look-through alpha at refraction availability ${availability}`,
+    );
+  }
+  assert.ok(
+    near(
+      composeOceanSurfaceAlpha(
+        oceanOpenWaterAlpha(clearWaterAlpha, 0.0),
+        0.0,
+        edgeAlpha,
+        false,
+      ),
+      clearWaterAlpha * edgeAlpha,
+    ),
+    "N9: at or below the altitude, open water with no valid backdrop blends at its look-through alpha",
+  );
+  assert.ok(
+    near(oceanOpenWaterAlpha(clearWaterAlpha, -1.0), 1.0),
+    "N9: above the refraction-capture altitude the open sea's alpha is 1",
+  );
+  assert.ok(
+    near(
+      composeOceanSurfaceAlpha(
+        oceanOpenWaterAlpha(clearWaterAlpha, -1.0),
+        0.0,
+        edgeAlpha,
+        false,
+      ),
+      edgeAlpha,
+    ),
+    "N9: above the refraction-capture altitude the open sea draws at its edge alpha alone, with no valid backdrop",
+  );
+  assert.match(
+    clean,
+    /evaluateCoastalBeerLambertAlpha\([^;]*oceanOpenWaterAlpha\([^;]*,\s*ocean\.viewRow2\.w\)\)/,
+    "N9: the close-range alpha takes its open-water fallback through oceanOpenWaterAlpha with float 59 (viewRow2.w)",
+  );
+}
+
+test("N9. Above the refraction-capture altitude (float 59 = -1) the open sea closes: its alpha is the edge alpha alone, while at 0 and 1 clear water keeps its look-through alpha", () => {
+  assertOpenSeaClosesAboveRefractionAltitude();
+});
+
+test("M7-M8. INERTNESS MUTANTS: a pack that never writes -1 fails N8, and a surface that never closes fails N9, each with AssertionError", async () => {
+  // M7: the pack reads the altitude flag as never set.
+  await assert.rejects(
+    () =>
+      assertFloat59FollowsRefractionAvailability({
+        transform: (file, text) => {
+          if (!file.endsWith("WebGPUOceanDrawUniforms.ts")) {
+            return text;
+          }
+          const from = "oceanAboveRefractionAltitude.get(context) === true";
+          assert.equal(text.split(from).length, 2, `anchor once: ${from}`);
+          return text.replace(
+            from,
+            "false && oceanAboveRefractionAltitude.get(context) === true",
+          );
+        },
+      }),
+    {
+      code: "ERR_ASSERTION",
+      message: /N8: float 59 is -1 with no captured scene above/,
+    },
+  );
+
+  // M8: the surface never takes the closed arm.
+  const m8 = mutateSurface(
+    "refractionAvailability < -0.5",
+    "false && refractionAvailability < -0.5",
+    "M8 oceanOpenWaterAlpha never closes",
+  );
+  assert.throws(() => assertOpenSeaClosesAboveRefractionAltitude(m8), {
+    code: "ERR_ASSERTION",
+    message:
+      /N9: above the refraction-capture altitude the open sea's alpha is 1/,
+  });
+});
+
+// N10: the slice-0 camera buffer at draw time. A frame packs the camera block
+// twice: when the ocean updates, with the projection the uniform state holds
+// before the frame's frusta run, and when the farthest frustum draws, with that
+// frustum's own projection. The buffer the draw reads must hold the second, in
+// every frame of a still camera, whose two packs repeat from frame to frame.
+async function assertSlice0CameraBufferHoldsTheDrawProjection({
+  transform: extra,
+} = {}) {
+  const { api } = await loadDrawUniforms({ transform: extra });
+  const { device, log } = createRecordingDevice();
+  const prim = makeOceanPrimitive();
+  const firstFrame = log.frame;
+  let frames = 0;
+  const updateFrame = async () => {
+    log.beginFrame(firstFrame + frames);
+    const fsObj = makeOceanFrameState(device, {
+      frameNumber: firstFrame + frames,
+      seconds: 1.0,
+    });
+    frames += 1;
+    api.updateWebGPUOcean(prim, fsObj);
+    await new Promise((done) => setImmediate(done));
+    return fsObj;
+  };
+  // The ocean's pipelines resolve over the first frames.
+  await updateFrame();
+  await updateFrame();
+
+  const cameraFloats = () =>
+    new Float32Array(
+      log
+        .liveBuffers()
+        .find((b) => b.label === "Ocean camera UB")
+        .bytes.buffer.slice(0),
+    );
+  // The view is the identity, so floats 10 and 14 of the block are the
+  // projection's depth terms.
+  const depthTerms = (floats) => [floats[10], floats[14]];
+  const f32 = (values) => values.map(Math.fround);
+
+  for (const frame of ["first", "second"]) {
+    const fsObj = await updateFrame();
+    const cmd = fsObj.commandList[0];
+    assert.ok(
+      cmd && typeof cmd.bindGroupResolvers?.[0] === "function",
+      `N10: the ${frame} frame emits the ocean's draw`,
+    );
+    const ctx = fsObj.context;
+    const whole = ctx.uniformState.projection;
+    assert.deepEqual(
+      depthTerms(cameraFloats()),
+      f32([whole[10], whole[14]]),
+      `N10: the ${frame} frame's update packs the projection the uniform state holds`,
+    );
+
+    // The farthest frustum's own projection, as the frame loop sets it before
+    // that frustum's draws.
+    const own = whole.slice();
+    own[10] = (SLICE0.far + SLICE0.near) / (SLICE0.near - SLICE0.far);
+    own[14] = (2.0 * SLICE0.far * SLICE0.near) / (SLICE0.near - SLICE0.far);
+    ctx.uniformState.projection = own;
+    ctx._currentFrustumIndex = 0;
+    ctx._currentFrustumNearFar = new Float32Array([SLICE0.near, SLICE0.far]);
+    const bindGroup = cmd.bindGroupResolvers[0]();
+    assert.equal(
+      bindGroup.resolvedEntries.find((entry) => entry.binding === 0).buffer
+        .label,
+      "Ocean camera UB",
+      "N10: the draw's camera binding is the slice-0 camera buffer",
+    );
+    assert.deepEqual(
+      depthTerms(cameraFloats()),
+      f32([own[10], own[14]]),
+      `N10: at the ${frame} frame's draw the slice-0 camera buffer holds the frustum's own projection`,
+    );
+  }
+  api.destroyWebGPUOceanResources(prim);
+}
+
+test("N10. The slice-0 camera buffer holds the farthest frustum's own projection at its draw in every frame of a still camera, after each frame's update packed the uniform state's projection into it", async () => {
+  await assertSlice0CameraBufferHoldsTheDrawProjection();
+});
+
+test("M9. INERTNESS MUTANT: an update-time camera write that leaves the slice-0 mirror alone fails N10 on the second frame with AssertionError", async () => {
+  await assert.rejects(
+    () =>
+      assertSlice0CameraBufferHoldsTheDrawProjection({
+        transform: (file, text) => {
+          if (!file.endsWith("WebGPUOceanCdlodDirty.ts")) {
+            return text;
+          }
+          const from =
+            "  if (state) {\n    if (!state.cameraMirror || state.cameraMirror.length < cameraData.length) {";
+          assert.equal(text.split(from).length, 2, `anchor once: ${from}`);
+          return text.replace(
+            from,
+            "  if (false && state) {\n    if (!state.cameraMirror || state.cameraMirror.length < cameraData.length) {",
+          );
+        },
+      }),
+    {
+      code: "ERR_ASSERTION",
+      message:
+        /N10: at the second frame's draw the slice-0 camera buffer holds the frustum's own projection/,
     },
   );
 });

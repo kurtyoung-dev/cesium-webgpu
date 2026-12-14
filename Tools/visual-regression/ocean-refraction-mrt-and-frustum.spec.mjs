@@ -549,7 +549,7 @@ const FRUSTUM_LOOP_SOURCE = readSourceLf(FRUSTUM_LOOP_PATH);
 // loop publishes into, and the globe renderer's sea-lid record, so a scenario
 // records the frame's globe draws in the module instance the loop reads.
 const OCEAN_DEPTH_RESOLVER_EXPORT =
-  '\nexport { resolveOceanRefractionDepthView, packOceanViewAndRefractionTail } from "./WebGPUOceanDrawUniforms.js";\n' +
+  '\nexport { resolveOceanRefractionDepthView, packOceanViewAndRefractionTail, setOceanAboveRefractionAltitude } from "./WebGPUOceanDrawUniforms.js";\n' +
   'export { markGlobePipelineLidsSea, noteGlobeDepthPipeline } from "./WebGPUGlobeSurfaceOceanTiers.js";\n';
 
 // What a production colour entry's descriptor says about its fragment stage:
@@ -706,9 +706,12 @@ globalThis.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
  * @param {object|null} [options.module] A loop bundled by an earlier
  *   scenario, reused so module state (the globe's sea-lid record) carries
  *   across frames; `mutate` and `source` then do not apply.
- * @param {Function|null} [options.beforeLoop] Called with the bundled module
- *   and the frame state after the dials are applied and before the loop runs:
- *   the globe renderer's records of this frame.
+ * @param {Function|null} [options.beforeLoop] Called with the bundled module,
+ *   the frame state and the context after the dials are applied and before the
+ *   loop runs: the globe renderer's records of this frame, or what an earlier
+ *   frame left on the context.
+ * @param {number|null} [options.cameraHeight] The camera's height above the
+ *   ellipsoid in metres (default null: the scene's camera reports no height).
  * @param {boolean} [options.globeRenderer] Bundle the real globe renderer with
  *   the loop and export it.
  * @param {boolean} [options.globePipelines] Bundle the real globe renderer
@@ -739,6 +742,7 @@ async function runFrustumLoopScenario(
     frameState = null,
     module = null,
     beforeLoop = null,
+    cameraHeight = null,
     globeRenderer = false,
     globePipelines = false,
     overrides = [],
@@ -753,6 +757,7 @@ async function runFrustumLoopScenario(
     globePassDepth === "globe" &&
     globePassDepths === null &&
     globe === null &&
+    cameraHeight === null &&
     !debugShowDepthAsColor;
   const mod =
     module ??
@@ -850,6 +855,10 @@ async function runFrustumLoopScenario(
   // Float 61 of every ocean draw's real uniform pack (1: the frustum kept the
   // globe's depth in the attachment), in draw order.
   const oceanKeptFlags = [];
+  // Float 59 of every ocean draw's real uniform pack (1: a captured refraction
+  // scene is bound; -1: none, with the camera above the capture altitude; 0:
+  // none), in draw order.
+  const oceanRefractionFlags = [];
   const farOpaqueCmd = {
     enabled: true,
     execute() {
@@ -879,6 +888,7 @@ async function runFrustumLoopScenario(
         od,
       );
       oceanKeptFlags.push(od[61]);
+      oceanRefractionFlags.push(od[59]);
       if (isNear) {
         oceanObservedPackedDepth = packedDepthState;
         oceanObservedCaptures = refractionCaptures.length;
@@ -1042,7 +1052,13 @@ async function runFrustumLoopScenario(
   });
   const scene = {
     mode: globe?.mode ?? 3,
-    camera: { position: { z: 0 } },
+    camera:
+      cameraHeight === null
+        ? { position: { z: 0 } }
+        : {
+            position: { z: 0 },
+            positionCartographic: { height: cameraHeight },
+          },
     globe: globe
       ? {
           show: globe.show,
@@ -1167,7 +1183,7 @@ async function runFrustumLoopScenario(
     }
     mod.noteGlobeDepthPipeline(scene._frameState, pipeline);
   }
-  beforeLoop?.(mod, scene._frameState);
+  beforeLoop?.(mod, scene._frameState, context);
 
   mod.executeFrustumLoop(
     host,
@@ -1197,6 +1213,7 @@ async function runFrustumLoopScenario(
     oceanObservedPackedDepth,
     oceanDrawDepths,
     oceanKeptFlags,
+    oceanRefractionFlags,
     stablePackedView,
     createdTextures,
     snapshotCopies,
@@ -1492,8 +1509,8 @@ test("10. W3-D8: the ocean reads, at draw time, the depth the pre-ocean repack w
   await rejectsWithAssertion(async () => {
     const r = await runFrustumLoopScenario(
       exactlyOnceInLoop(
-        "((hasDeferredOceanSurface &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null) ||",
-        "((false &&\n        hasDeferredOceanSurface &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null) ||",
+        "((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||",
+        "((false && hasDeferredOceanSurface && oceanRefractionDepthView === null) ||",
       ),
       { oceanFrusta: [0], scenePicking: false },
     );
@@ -1709,8 +1726,8 @@ test("11c. INERTNESS MUTANTS: a whole copy in every ocean frustum, the kept-fram
   await assert.rejects(
     assertFrameCumulativeRefractionDepth(
       exactlyOnceInLoop(
-        "      if (\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
-        "      if (\n        false &&\n        oceanRefractionAltitudeActive &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+        "      if (\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+        "      if (\n        false &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
       ),
     ),
     {
@@ -1730,6 +1747,203 @@ test("11c. INERTNESS MUTANTS: a whole copy in every ocean frustum, the kept-fram
     {
       code: "ERR_ASSERTION",
       message: /kept: float 61 is the frustum's own clear state/,
+    },
+  );
+});
+
+// The loop tells every ocean draw whether the camera is above the altitude at
+// which the refraction scene is captured: with no captured scene bound, float
+// 59 of the draw's pack reads -1 above it and 0 at or below it. `carried` is
+// what the frame before left on the context.
+async function assertLoopPublishesRefractionAltitude(mutate) {
+  const flagsAt = async (cameraHeight, carried) => {
+    const r = await runFrustumLoopScenario(mutate, {
+      oceanFrusta: [0, 1],
+      cameraHeight,
+      beforeLoop: (mod, _frameState, context) => {
+        if (carried !== undefined) {
+          mod.setOceanAboveRefractionAltitude(context, carried);
+        }
+      },
+    });
+    assert.equal(r.oceanExecutions, 2, "both frusta draw their ocean");
+    return r.oceanRefractionFlags;
+  };
+  assert.deepEqual(
+    await flagsAt(600),
+    [-1, -1],
+    "above: every ocean draw of a frame 600 m above the water packs float 59 = -1",
+  );
+  assert.deepEqual(
+    await flagsAt(300, true),
+    [0, 0],
+    "below: a frame 300 m above the water packs float 59 = 0, whatever the frame before left",
+  );
+  assert.deepEqual(
+    await flagsAt(450, true),
+    [0, 0],
+    "at the altitude itself the refraction scene is still captured",
+  );
+  assert.deepEqual(
+    await flagsAt(null, true),
+    [0, 0],
+    "a camera that reports no height reads as within the capture altitude",
+  );
+}
+
+test("11d. Refraction-capture altitude: the loop tells every ocean draw whether the camera is above it, each frame, so float 59 reads -1 above 450 m with no captured scene and 0 at or below it or with the height unknown", async () => {
+  await assertLoopPublishesRefractionAltitude(undefined);
+});
+
+test("11e. INERTNESS MUTANTS: the altitude flag never published, and published as above whatever the camera's height, each fail with AssertionError on their own case", async () => {
+  await assert.rejects(
+    assertLoopPublishesRefractionAltitude(
+      exactlyOnceInLoop(
+        "      setOceanAboveRefractionAltitude(context, !cameraWithinRefractionAltitude);",
+        "      if (false) {\n        setOceanAboveRefractionAltitude(context, !cameraWithinRefractionAltitude);\n      }",
+      ),
+    ),
+    {
+      code: "ERR_ASSERTION",
+      message: /above: every ocean draw of a frame 600 m above the water/,
+    },
+  );
+  await assert.rejects(
+    assertLoopPublishesRefractionAltitude(
+      exactlyOnceInLoop(
+        "      setOceanAboveRefractionAltitude(context, !cameraWithinRefractionAltitude);",
+        "      setOceanAboveRefractionAltitude(context, true);",
+      ),
+    ),
+    {
+      code: "ERR_ASSERTION",
+      message: /below: a frame 300 m above the water packs float 59 = 0/,
+    },
+  );
+});
+
+// What the ocean is handed in a frustum that cleared globe depth, by the
+// camera's height and the frame's log-depth setting, and in a frustum that
+// kept it. The hand-off does not stop at the altitude above which the
+// refraction scene is no longer captured: the ocean's terrain test reads the
+// globe-pass depth where globe depth was cleared, and its refraction column
+// ends on the accumulated repack where it was kept.
+async function assertGlobeDepthHandOffAtEveryAltitude(mutate) {
+  const observedAt = async (cameraHeight, useLogDepth) =>
+    (
+      await runFrustumLoopScenario(mutate, {
+        oceanFrusta: [0],
+        clearGlobeDepth: true,
+        nearOpaque: false,
+        useDepthPlane: true,
+        cameraHeight,
+        frameState: useLogDepth === undefined ? null : { useLogDepth },
+      })
+    ).oceanObservedDepth;
+  assert.equal(
+    await observedAt(300, true),
+    "globe",
+    "near, log depth: 300 m above the water the ocean reads the globe-pass depth",
+  );
+  assert.equal(
+    await observedAt(600, true),
+    "globe",
+    "high, log depth: 600 m above the water the ocean still reads the globe-pass depth",
+  );
+  assert.equal(
+    await observedAt(600, false),
+    "globe",
+    "high, no log depth: and without the log depth buffer",
+  );
+  assert.equal(
+    await observedAt(600, undefined),
+    "globe",
+    "high, setting unknown: and in a frame that does not say",
+  );
+  assert.equal(
+    await observedAt(30000, true),
+    "globe",
+    "far above: and 30 km above the water",
+  );
+  assert.equal(
+    await observedAt(null, true),
+    "globe",
+    "height unknown: and for a camera that reports no height",
+  );
+
+  // A frustum that kept globe depth: the texture the ocean reads at its draw,
+  // and what it holds.
+  const keptAt = async (cameraHeight, scenePicking) => {
+    const r = await runFrustumLoopScenario(mutate, {
+      oceanFrusta: [0],
+      cameraHeight,
+      scenePicking,
+    });
+    return [
+      r.oceanObservedDepthView?.texture?.descriptor?.label ?? null,
+      r.oceanObservedDepth,
+    ];
+  };
+  const accumulatedRepack = [
+    "Ocean refraction accumulated depth",
+    "near-opaque",
+  ];
+  assert.deepEqual(
+    await keptAt(300, true),
+    accumulatedRepack,
+    "kept, near: 300 m above the water the ocean reads the pre-ocean repack through the accumulated depth",
+  );
+  assert.deepEqual(
+    await keptAt(600, true),
+    accumulatedRepack,
+    "kept, high: 600 m above the water the ocean still reads the accumulated depth",
+  );
+  assert.deepEqual(
+    await keptAt(600, false),
+    accumulatedRepack,
+    "kept, high, no picking object: and the ocean's own arm of the repack still feeds it",
+  );
+}
+
+test("11f. The ocean is handed the globe-pass depth at every camera altitude, with and without the log depth buffer, and the accumulated repack in a frustum that kept globe depth: above the refraction-capture altitude as below it", async () => {
+  await assertGlobeDepthHandOffAtEveryAltitude(undefined);
+});
+
+test("11g. INERTNESS MUTANTS: the hand-off stopped above the refraction-capture altitude at the globe-pass snapshot, at the accumulation of a kept frustum and at the ocean's arm of the repack each fail with AssertionError on their own 600 m case", async () => {
+  await assert.rejects(
+    assertGlobeDepthHandOffAtEveryAltitude(
+      exactlyOnceInLoop(
+        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&",
+        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      cameraWithinRefractionAltitude &&\n      !globeKeepsItsSea &&",
+      ),
+    ),
+    {
+      code: "ERR_ASSERTION",
+      message: /high, log depth: 600 m above the water/,
+    },
+  );
+  await assert.rejects(
+    assertGlobeDepthHandOffAtEveryAltitude(
+      exactlyOnceInLoop(
+        "      if (\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+        "      if (\n        cameraWithinRefractionAltitude &&\n        oceanRefractionDepthView === null &&\n        host._globeDepth &&",
+      ),
+    ),
+    {
+      code: "ERR_ASSERTION",
+      message: /kept, high: 600 m above the water/,
+    },
+  );
+  await assert.rejects(
+    assertGlobeDepthHandOffAtEveryAltitude(
+      exactlyOnceInLoop(
+        "((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||",
+        "((hasDeferredOceanSurface &&\n        cameraWithinRefractionAltitude &&\n        oceanRefractionDepthView === null) ||",
+      ),
+    ),
+    {
+      code: "ERR_ASSERTION",
+      message: /kept, high, no picking object:/,
     },
   );
 });
@@ -1780,7 +1994,7 @@ test("12. INERTNESS MUTANTS: the ocean routed back to the post-clear packed view
   await rejectsWithAssertion(() =>
     cleared(
       exactlyOnceInLoop(
-        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
+        "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
         "    const oceanReadsGlobePassDepth = true;",
       ),
     ),
@@ -2508,8 +2722,8 @@ const D2_MUTANTS = {
   },
   A3: {
     note: "the snapshot copy taken where the globe keeps its sea",
-    from: "      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&",
-    to: "      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      config.clearGlobeDepth &&",
+    from: "      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&",
+    to: "      hasDeferredOceanSurface &&\n      config.clearGlobeDepth &&",
     red: ["C1", "C3", "C7c", "C9a", "C9c", "C11c"],
     reason: {
       cleared: /no packed depth is copied/,
@@ -2589,7 +2803,7 @@ const D2_MUTANTS = {
 // decision block this change reworked.
 const TEST_12_ANCHORS = {
   "oceanReadsGlobePassDepth = true":
-    "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      oceanRefractionAltitudeActive &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
+    "    const oceanReadsGlobePassDepth =\n      hasDeferredOceanSurface &&\n      !globeKeepsItsSea &&\n      config.clearGlobeDepth &&\n      !debugDepthViz;",
   "snapshot never taken": "        if (oceanReadsGlobePassDepth) {",
   "hand-off to null":
     "setOceanRefractionDepthView(context, oceanRefractionDepthView);",

@@ -398,6 +398,15 @@ fn evaluateOceanWaterBodyOptics(shallowColor: vec3<f32>, deepColor: vec3<f32>, s
 fn composeOceanSurfaceAlpha(closeAlpha: f32, foam: f32, edgeAlpha: f32, backdropValid: bool) -> f32 {
   return select(clamp(closeAlpha + foam * 0.90, 0.16, 1.0) * edgeAlpha, edgeAlpha, backdropValid);
 }
+
+// The surface opacity of water whose depth is unknown or beyond the shelf.
+// Clear water near the camera is looked through toward the captured scene
+// behind it. Above the refraction-capture altitude no scene is captured
+// (`refractionAvailability` below zero), and the open sea closes rather than
+// blend toward whatever the frame holds behind the surface.
+fn oceanOpenWaterAlpha(clearWaterAlpha: f32, refractionAvailability: f32) -> f32 {
+  return select(clearWaterAlpha, 1.0, refractionAvailability < -0.5);
+}
 //>>ifdef OCEAN_ELLIPSOIDAL_CDLOD
 //>>include "chunks/ocean/oceanCdlodVertex"
 //>>endif
@@ -779,7 +788,7 @@ fn shadeOceanFragment(input: VertexOutput) -> OceanShadedFragment {
   color = evaluateAeratedPlumeAndWhitecap(color * (1.0 - 0.16 * bathySurf.w) + crestSpindrift, ocean.shallowColor, foamActive, agedPlumeFoam, sunElev, cloudTransmittance);
   let closeClarityFade = 1.0 - smoothstep(180.0, 3800.0, eyeDist);
   let waterTypeTurbidity = clamp((ocean.shallowColor.r * 2.4 + ocean.shallowColor.g * 1.1) / max(ocean.shallowColor.b, 0.08), 0.22, 0.92);
-  let closeAlpha = evaluateCoastalBeerLambertAlpha(effectiveBathyDepth, columnSlant, fresnel, foamActive, toroidalClip.covered, mix(1.0, mix(mix(0.36, 0.88, waterTypeTurbidity), 1.0, fresnel), closeClarityFade));
+  let closeAlpha = evaluateCoastalBeerLambertAlpha(effectiveBathyDepth, columnSlant, fresnel, foamActive, toroidalClip.covered, oceanOpenWaterAlpha(mix(1.0, mix(mix(0.36, 0.88, waterTypeTurbidity), 1.0, fresnel), closeClarityFade), ocean.viewRow2.w));
   //>>ifdef OCEAN_ELLIPSOIDAL_CDLOD
   let camAltCdlodM = max(0.0, length(camera.encodedCameraHigh + camera.encodedCameraLow) - 6371000.0);
   let rawEdgeAlpha = (1.0 - smoothstep(max(6500.0, camAltCdlodM * 1.4), max(16500.0, camAltCdlodM * 3.2), eyeDist)) * (1.0 - smoothstep(6000.0, 14000.0, camAltCdlodM));

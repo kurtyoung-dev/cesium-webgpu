@@ -23,8 +23,8 @@ import type { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTil
 
 /**
  * True while the camera is within 450 m of the water surface, or when its
- * height is unknown. Above that the deferred ocean surface does not read the
- * globe-pass depth for refraction.
+ * height is unknown: the range in which the scene behind the deferred ocean
+ * surface is captured for refraction.
  */
 export function isOceanRefractionAltitudeActive(scene: CesiumScene): boolean {
   const camAltM = (

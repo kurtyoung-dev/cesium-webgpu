@@ -64,6 +64,7 @@ import {
   publishLogDepthEncodeNearFar,
 } from "./WebGPUSceneRendererFrustumState.js";
 import {
+  setOceanAboveRefractionAltitude,
   setOceanGlobeDepthKept,
   setOceanRefractionDepthView,
 } from "./WebGPUOceanDrawUniforms.js";
@@ -188,10 +189,12 @@ export function executeFrustumLoop(
   const globeShown = scene.globe?.show === true;
   const globeLidsItsSea = globeShown && globeLidsItsSeaUnderOcean(scene);
   const globeKeepsItsSea = globeShown && !globeLidsItsSea;
-  // The ocean's refraction depth is kept only while the camera is near the
-  // water surface. It accumulates over the frame's ocean frusta; the first one
-  // (the farthest) starts it with a whole copy.
-  const oceanRefractionAltitudeActive = isOceanRefractionAltitudeActive(scene);
+  // The ocean's depth of the scene behind it accumulates over the frame's
+  // ocean frusta; the first one (the farthest) starts it with a whole copy. It
+  // is kept at every camera altitude: where a frustum cleared globe depth the
+  // ocean's terrain test reads it, whether or not the refraction scene is
+  // captured that high above the water.
+  const cameraWithinRefractionAltitude = isOceanRefractionAltitudeActive(scene);
   let oceanDepthAccumulationStarted = false;
   const pruneUnreadGlobeDepthCopy =
     (
@@ -334,7 +337,6 @@ export function executeFrustumLoop(
     const oceanSeesNoSurface = hasDeferredOceanSurface && globeKeepsItsSea;
     const oceanReadsGlobePassDepth =
       hasDeferredOceanSurface &&
-      oceanRefractionAltitudeActive &&
       !globeKeepsItsSea &&
       config.clearGlobeDepth &&
       !debugDepthViz;
@@ -675,9 +677,7 @@ export function executeFrustumLoop(
       !picking &&
       host._globeDepth &&
       config.useGlobeDepthFramebuffer &&
-      ((hasDeferredOceanSurface &&
-        oceanRefractionAltitudeActive &&
-        oceanRefractionDepthView === null) ||
+      ((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||
         (!listRepacksDepth &&
           scene._picking &&
           // Repack only when opaque or voxel rendering, or the post-globe clear,
@@ -719,7 +719,6 @@ export function executeFrustumLoop(
       const encAccumulate: GPUCommandEncoder | undefined =
         context._currentCommandEncoder;
       if (
-        oceanRefractionAltitudeActive &&
         oceanRefractionDepthView === null &&
         host._globeDepth &&
         config.useGlobeDepthFramebuffer &&
@@ -762,6 +761,9 @@ export function executeFrustumLoop(
         context,
         !(config.clearGlobeDepth && !debugDepthViz),
       );
+      // Above the refraction-capture altitude the ocean has no captured scene
+      // to look through to, and closes over the open sea instead.
+      setOceanAboveRefractionAltitude(context, !cameraWithinRefractionAltitude);
       host._cpuPassProfiler.beginPass("opaque");
       try {
         context.uniformState?.updatePass?.(Pass.OPAQUE);

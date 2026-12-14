@@ -247,6 +247,7 @@ const names = [
   "sortCommandsBackToFront",
   "sortGaussianSplatsBackToFront",
   "accumulateOceanRefractionDepth",
+  "setOceanAboveRefractionAltitude",
   "setOceanGlobeDepthKept",
   "setOceanRefractionDepthView",
   "globeDrewSeaWithoutLid",

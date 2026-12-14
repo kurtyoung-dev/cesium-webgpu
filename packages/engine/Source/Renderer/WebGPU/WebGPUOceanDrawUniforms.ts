@@ -92,6 +92,25 @@ export function setOceanGlobeDepthKept(context: object, kept: boolean): void {
   oceanGlobeDepthKept.set(context, kept);
 }
 
+/**
+ * Whether the camera is above the altitude at which the ocean's refraction
+ * scene is captured, set per context by the frame loop before each ocean draw.
+ * Never set reads as not above.
+ */
+const oceanAboveRefractionAltitude = new WeakMap<object, boolean>();
+
+/**
+ * Record whether the next ocean draw runs with the camera above the
+ * refraction-capture altitude. With no captured scene behind the surface there,
+ * the ocean draws the open sea as a closed water body.
+ */
+export function setOceanAboveRefractionAltitude(
+  context: object,
+  above: boolean,
+): void {
+  oceanAboveRefractionAltitude.set(context, above);
+}
+
 // Merge shader: a full-screen triangle whose fragment re-writes the source's
 // packed depth texel onto the accumulation target only where the texel holds a
 // surface; every other texel is discarded so the target keeps what an earlier
@@ -729,9 +748,11 @@ export function packOceanCameraUniforms(
 /**
  * Pack the upper-left 3x3 world-to-eye rotation rows, active frustum-slice
  * `[near, far]`, and live refraction/packed-depth availability flags into
- * floats `48..63` of the ocean uniform staging array. Float `61` is 1 when
- * the frustum kept the globe's camera-range depth (see
- * `setOceanGlobeDepthKept`).
+ * floats `48..63` of the ocean uniform staging array. Float `59` is 1 with a
+ * captured refraction scene, -1 without one while the camera is above the
+ * refraction-capture altitude (see `setOceanAboveRefractionAltitude`) and 0
+ * without one otherwise. Float `61` is 1 when the frustum kept the globe's
+ * camera-range depth (see `setOceanGlobeDepthKept`).
  */
 export function packOceanViewAndRefractionTail(
   us: CesiumUniformState,
@@ -750,7 +771,11 @@ export function packOceanViewAndRefractionTail(
   const hasSliceNF = Boolean(sliceNF && sliceNF.length >= 2);
   const sliceNear = hasSliceNF ? sliceNF![0] : (us.currentFrustum?.x ?? 0.1);
   const sliceFar = hasSliceNF ? sliceNF![1] : (us.currentFrustum?.y ?? 1.0e9);
-  const refractionActive = context._refractionSceneView ? 1.0 : 0.0;
+  const refractionAvailability = context._refractionSceneView
+    ? 1.0
+    : oceanAboveRefractionAltitude.get(context) === true
+      ? -1.0
+      : 0.0;
   const globeDepthActive = resolveOceanRefractionDepthView(context) ? 1.0 : 0.0;
 
   od[48] = view[0];
@@ -764,7 +789,7 @@ export function packOceanViewAndRefractionTail(
   od[56] = view[2];
   od[57] = view[6];
   od[58] = view[10];
-  od[59] = refractionActive;
+  od[59] = refractionAvailability;
   od[60] = globeDepthActive;
   od[61] = oceanGlobeDepthKept.get(context) === true ? 1.0 : 0.0;
   od[62] = cache?.underwaterGodRaysActive
