@@ -1,5 +1,5 @@
 // globe-terrain-default-variant-identity.spec.mjs - W-A1 of the water landing (R-3, PF-3).
-// @purpose Pins that every default variant of GlobeTerrain.wgsl (the 32 lo-define combinations at definesHi 0, and with UNDERWATER_OPTICS alone) preprocesses to the shader a default WebGPU globe compiles at the pinned base (Batch 1722, cfdba88562; before that the shader before the water landing), byte for byte outside the two uniform structs (whose allowed differences are comments, four padding words now named and the TileUniforms tail members appended after the last base member), with the MATERIAL_APPLY variants (a globe material is bound, so never the no-material default) allowed exactly one named hunk, the material's water-mask sample, and that the opt-in WATER_PROVIDER_PARITY variant is that shader plus exactly the three named water parity blocks; each check has a mutant that must turn it red.
+// @purpose Pins that every default variant of GlobeTerrain.wgsl (the 32 lo-define combinations at definesHi 0, and with UNDERWATER_OPTICS alone) preprocesses to the shader a default WebGPU globe compiles at the pinned base (Batch 1724, cda48cc291; before that Batch 1722, and first the shader before the water landing), byte for byte outside the two uniform structs (whose allowed differences are comments, four padding words now named and the TileUniforms tail members appended after the last base member), with the MATERIAL_APPLY variants (a globe material is bound, so never the no-material default) allowed exactly one named hunk, the material's water-mask sample, and that the opt-in WATER_PROVIDER_PARITY variant is that shader plus exactly the three named water parity blocks; each check has a mutant that must turn it red.
 // @status ACTIVE
 //
 // WHY. The water landing added about 2,800 lines to GlobeTerrain.wgsl. Before W-A1
@@ -56,7 +56,7 @@
 //
 // THE REFERENCE. `BASE_VARIANT_SHA256` holds the sha256 of each base variant after
 // the same allow-list normalisation, computed from `git show
-// cfdba88562:<GlobeTerrain.wgsl>` (Batch 1722) through the engine preprocessor and
+// cda48cc291:<GlobeTerrain.wgsl>` (Batch 1724) through the engine preprocessor and
 // the same restoring steps the working-tree shader takes;
 // `BASE_PARITY_CUT_SHA256` the same with the two replaced regions cut between
 // their anchors. When the base commit is reachable (a full clone), test 3
@@ -82,6 +82,20 @@
 // Against the new base each of its steps restores the same text on both sides,
 // and every mutant test (5 to 7, 9, 11, 13 to 19) still detects.
 //
+// THE BASE MOVED AGAIN at Batch 1724 (a seat call, `DEFERRED_WORK.md` row
+// `GLOBE-DEFAULT-VARIANT-MOVED-IN-1724`). That batch, the second Antigravity
+// intake, changed the default variant's code in 7 hunks (9 code lines out, 24
+// in): an edge fade, a height gate and a cool tint for the cloud ground shadow,
+// which a page switches on (`cloudShadowControl.x`); a storm flash behind
+// `translucencyControl.w`, zero on a page that sets nothing; and the G-buffer
+// normal of terrain without vertex normals, which was the constant a zero
+// vertex normal decodes to and is now the ellipsoid normal. Only opt-in
+// screen-space passes read that normal. The ten default cells of the landing
+// probe were measured in Edge on the landing tree against Batch 1723; the
+// reading is in the row. Tests 1, 2, 10 and 13 were red in Batch 1724 alone,
+// because a table can only be computed from a commit that exists. The tables
+// below are that commit's, computed with this file's own functions.
+//
 // LINE ENDINGS: the repo checks out CRLF; every read is normalised to `\n`.
 //
 // Run: node --test Tools/visual-regression/globe-terrain-default-variant-identity.spec.mjs
@@ -104,7 +118,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 
 const TERRAIN_REL = "Shaders/WebGPU/Globe/GlobeTerrain.wgsl";
-const BASE_COMMIT = "cfdba88562";
+const BASE_COMMIT = "cda48cc291";
 const terrain = readEngineShader(TERRAIN_REL);
 
 /** The five lo flags GlobeTerrain.wgsl reads, in the order the table enumerates them. */
@@ -412,75 +426,75 @@ function parityMismatches(source) {
 // sha256 of normaliseStructs(preprocess(base GlobeTerrain.wgsl, loMask(i), 0)),
 // i = 0..31.
 const BASE_VARIANT_SHA256 = [
-  "15ff593f40b67b18d60ef1c39c203f97893b7f48ef0ef0f86bf39a913a15f2b4",
-  "b145f8eabc7f08afd3bf67a7c8f1713bbcddf78b155415cb9052407986b73ac3",
-  "770ee0b131644953f75086c5754235158a407f4971680688a8df1a8d8c3ed358",
-  "0b8a3e8fdd824e922cd70bdd7cef1053ed88d78aa1648e9fd35e3c72b3d82ff8",
-  "414ffd380adb12a1d9fdf191f08d022ead5040a0771a0e25c1124ff67c48c138",
-  "a5f911b2fea6b24d15ea075a63d4815499bd592088ac5d3b991cad2c4dec20d0",
-  "f3bc1de32329d943a68ade76bba9768acbc470cd7975183176746591c63e109b",
-  "3969891f324cc7c0a39de5cc099e703b24e45a6e7e56b4fb14aab566329425f5",
-  "c1f44bde77cc194ed9f53ba27df946c68528b067a40977fbe4f9465e35551004",
-  "aef8dcf9d8504e609a1aa4957cb4f7d144875526f489fe6f72e84319cb3910e1",
-  "320ccc18960dda2830712397f9b91d01e6e5f6821446540f8a89f1f21901f2cb",
-  "0a0fa77c79093cfd786d2557760a9e5d3c02a54eca5655034d547f8fdb4048bf",
-  "3951f9d09f461ac8d231deb74445f9e33a9dc78dd8873528c67e856c77a736c3",
-  "3953e8a16dae90fbb2be619b0547eb9d0e02239f580a78647c6b1a6c38566c38",
-  "803e2c308e8c030c709efccbe21c1cded9dfe67105a7c8b381176709c4cd5099",
-  "4c633e49309e2986f58094321c0e6154d606ee105beb80a0a63f1e0532ea53bd",
-  "c2f1d06227d951fa36bd4b7f24a4a4bd782ce77057061986b1cce3c600edbef9",
-  "46338d89f422f7eba361eadbf74f13be7f9919a7d07f4e289306ccd550e3d7c3",
-  "44e5899f1d5adb403fb9cc4ab78959a89b80751686831c193436d532d85e69b8",
-  "b4e180a12a6294a149bbe0cd19cb7d0f2180729b2cadbc4361c183fdefb84d5e",
-  "d022752bd7c8de98cc83f416a7183e5573d3bf0e9a8ad9351eca7d4c59b741db",
-  "1b738e7d196b601b58f4d45d15d603fd0d998d2741bfe28166d991fc9b20b3d7",
-  "b1516e2e3b1695a1d1c516317b3b59476ddc007f2eb4c2f571a15925df168f3a",
-  "179beaa6a14044fba04663a1a907e1e7f7a5177e2fa0404f1f9f9028e6e05aa3",
-  "848b99a80b82588f514fb790b596733e73ca6481a992811b1ac98c9564d18df6",
-  "d339133ed939118d13632bf39f3719c059d969016f5997cf04ed298f9023ea38",
-  "543fd9a506147d445433d0729c64ff9d6f5f622a068c5051aedf54b104fd5bfd",
-  "c728031eff0b184aaf6b293803ce31a6e5cea8672b0d9651e9a899c4b1ecc170",
-  "9ed677d52e4708448d459c0e6f831b57d86033639161931bbf599591e2901a19",
-  "7940db7f546abb20ba1451d7e2b785b4fe867226763bcdd7f6e26b56f1b5668b",
-  "50232eeeb0a80be31f54da9269f5e668dbbd3064ba99517c607bbacd3969369a",
-  "7767cfeac323d8613ffb8388afb1f9feba15ac880fb6c3eddb5a6fa10d328ba7",
+  "8a316e40d95b8c26f3dc2ebcf8899a41cbe2ddd71bff37fd69072ba348801075",
+  "7b8b54690e77312fbb7f6e798ef3e73313dbb38b2ef857d3f9f2d0820e1023f8",
+  "4f5e7095bb0e9410d1012c2f4eabe9b23e626c475d498c57ce7099f4f9188ba4",
+  "1e98e2fed17fb125425e204325bbed8641082c3c13803e1ff7dcecd3fa344bdd",
+  "bfcc843ddc8c6a203c9a35c07d03d5af7c7b929289a9716df9f14146b78bb50d",
+  "e11860b23d99687206b555c054c0fb502f1d5ea3dee1199964d67c4f18098223",
+  "bb152daea22422e7f8212d84834a683f0a246a76b65ad180e327434ae951b3ca",
+  "dc4be41a031ef2905b61d3e0514c2354891eb87162408ae0c723bf959ebac9c9",
+  "a074c1e2826c54c3d9b910d490da07351b61ec2d3a61ce411f81f758bef141a1",
+  "b219cded26515a8ceb9af3a18e9a51774aa3fb1fb8e2f50daf5afccb2cc19527",
+  "ac7d5ef839821ed4ede3793564f42c0917b75213e7b8ea186d6afa95a28baf09",
+  "a6fbf67c3a2edc8b70e463c7dd0f9511dcc9e07d2376bde9bff3dd46e6a09b7e",
+  "0efac2a5473f8e34e1c9f992c3980f14e604eb66d176e711269b5aa78481ae48",
+  "3fc223e4d33008ad676b4e191f172b807eb56a0489edc89b34e735524a10cbff",
+  "42c596cedc6b5cfdb4c190b9fcc8ffcea83d22f1b3ad9229728f9cf77c12af77",
+  "78115c0d6dfbf5643999fe69b468eda3e8e5819ce7522e43f46fc32d65b08dc6",
+  "2d2068a1def3e27883f05ba73ba84f0709bdce2e9b55b9414c25190282e7299e",
+  "eb60d084799373a047143405e6671b63dabb5bccfc9bb519e509efbf5b6a6088",
+  "3ac9515cb34ae507f1d718cde56542595f937837d0f9c79dc55388b2e2465042",
+  "f3897abf331b947c0f7870f22bafd5065ef9dcc4a33e000e60c89a443a732a30",
+  "8dd6c1b68687b6f12a3a512d5f4b98263ee4f879639242511503687290758a85",
+  "50e45431fa1e1081f9582bf9e90fca13a447d2e4047355507bac0a02689ec7bd",
+  "3e1cf3c1f1f5432efe16d70dd191560f105ce4add50bc612af2a3eb0eecdf510",
+  "4300eb373c25ca474894f4161fc64bb1b1c59608fcb5d6db2d97646240d848e6",
+  "287f03df665a59db2dfd803777ff7fcab3dcb1ae7497cc604e8789ecbfccbfea",
+  "91045f17612147cd885110b75e5396ab5422837d84b4fab48bce74cf9664d567",
+  "d39f1ecf4149418250de4e933d4e64b0ac9620ae5f43df2d91588360638cf05b",
+  "e26e91375177aa8fffb1e49b367d3c373fec1d290c83fd63fdd1bcf555a6c787",
+  "1a13936c0c3e44dc319156436e5fa4faa3307100ab7ee8d9884209152f2da9e1",
+  "ae8a7ebdddabdebb343b9ee4689b56e346d46db3261d1e78d36e3120dcd9514b",
+  "3856ece35014e1d768e11b4df34f0c882348c3e26c57425aef1e7b97b11b7de7",
+  "5900ba3d07525af6efd7538b706005de27f97844eb3bff9e4a56ccfc3ba1da7c",
 ];
 
 // sha256 of normaliseStructs(cutParityRegions(preprocess(base GlobeTerrain.wgsl,
 // loMask(i), 0), false)), i = 0..31: the base with the two replaced regions cut.
 const BASE_PARITY_CUT_SHA256 = [
-  "8c6a5ae4952a5f49466792f01bb9216e75053ac3bb3d17766567c3d3bd697b9d",
-  "1f334d0aeb4ac9f31df1e616f5fa8f86052a8d5bcaf14973392a1a0b30bf8e74",
-  "6772c4cbcbf905a0c4338345f2edba0143fdcf04bd28d89799b0f8dacad6d4f1",
-  "d231c0631b09dcf597ceb5170cded9bba7d527ce2e772c35b829de2a5c1816f7",
-  "29398efeec79023dfaa42bc5eeef82358c510132cea39b5e2c9ff3ef1d2d7cd8",
-  "460386895efc1e146c28677ecf5a0dde6ded28935510cc2d9244c7364b0d21a4",
-  "fe29593a5b6d9bec1b95b94f28723dd0f97ecb9a8648915f935e3680643322cc",
-  "6d0f150c54726be43b0540977b10c8963c24744098c166bf981a8eeefe2926db",
-  "9326e5a4d05587e14645f3fdbcfb5b649fc234d143a28945398f628f81e146d6",
-  "e175f96c7609b751aa97db73d585b832629a323553efc239f657e1846b0c4fcb",
-  "3f7a1632b994cae6b05c8bdd55c170db7ba6474949a16c39dca2e3a4f471d844",
-  "1b3a1e167fdfdf23ed2d249c015eb9835e5060e786cea68a0f3d0439d0ab2d5b",
-  "632c9956dfbbd2d59935f53b0533fcfb846fe467e53da8cf823f98d159de6b69",
-  "cf6d3e99420fea2dac3efc6670b8347ed33a9a8bcad1524efdd45bb380087f29",
-  "ff538aaadbab627de16d9d573a658ddad3ca8536f3424029b83015e546ff712d",
-  "80db190ef0c7876360ba7e90d731bcc4b59d3b203a2436242c9ac230c96291e6",
-  "2a5ca0ae8485b477d225aed965c229c990d0fc0763fdb0a231ea1557253c2ca6",
-  "afbdd099ceab8d0004f2abb624d0183cc441aa24c240502f11904d028f042da8",
-  "627d4159968b1704a164b554509b19968b91b02f57bfa25e225b24bafca86337",
-  "d35cb3b035d80e3cc5a4ad19a6542f1a169936f52b0f4fa3199193b8f2a4c416",
-  "8583e2714cfe0d239eaee7bd0a312e329605d8367909cb93bab45a543561bfd1",
-  "207ced2e8d9f22cae746aeace1c54c120ac58aa7984d7fca638b99a68b77cc99",
-  "f5af5afb4721b9ae81293cd881a235c29659f8fc14e07ba82abedc6dc3785b32",
-  "fce2a3ecf747ad8696245b7ccebd6abd6556242cdccbb5f3bb658c26e2eeadc9",
-  "31d179a160e3ba86a9964d1122a719ae458c9bff86db9d477ef2ce2c4435f7c7",
-  "95132ab2fcb24032f104674bbbf0b5211785e4254af0f37a24eca6f3353baf32",
-  "88f6eb9aa28ab80f79ee84f4017676eb7d82feec7bd704a27b4c501519f21797",
-  "78ce8c8064fb3f7e92fde2d2d66d0ab66bb5ee917add041989e4a92668a8df72",
-  "74d74ac59d0085716e30aeb7ef4b7293591fe8300778a509bde76bd5360ecb0c",
-  "871f1be6b38e97d6a6bb9b40464a53dc6d4c7e4dcf6534093d25c4ba4a84016b",
-  "d1d2c74d0c5c6ff3b498c23a5d10b8bd403e22b0882249dd34d041155005296e",
-  "a134b01c1338110f068039b67d713d3d25e061581063fa5735466c95bc96bfac",
+  "b8e6997df3861598385f20381e4ddd313ee68dc3c9cf7594668f0d70a1b0fa8d",
+  "b303580f181f9465e44efac989f5fdb74333937abdaccdb28f08fc2357d9481a",
+  "6e6d07f8b680658d53cdc31a3643537b01eb5e1722895dfd2fd65fec63ddcc80",
+  "de27fe4006ae4671d9a29116279b2182b508bc7fbf500f63b3da32aa4e6da359",
+  "ee3248afbaaa1b41bb3c1deaf255809ed7df8733b86d85f6f866cb8662ee8601",
+  "d5d986ab14b48bd93984acbca38319c226d00e29ea623e52a41b3a616ae8499a",
+  "4c0c0055c3936c0e60aabc09ae2d49b90e0a17d353e7b5e68aab84081a981be9",
+  "2aa377324f1cae1c467fcb6310bc6b5e1a6343c6f756265634a6a164c20ec3b4",
+  "18bd6fed8e4635e11dde7914e64193ae191723b482bdbb1c08f5802641d41b2b",
+  "91d37e90b58f2620617f969c4538db820af984d44088f5826cb1e047780b2216",
+  "925affec3b93bf83712390b70088f57a283829e71331aa29377886e1e2127daa",
+  "8b747b83c6000ce2fd292468788bc6e72fcb6d361052dfa2de87ae7334b3474d",
+  "d358d2476cd71eac9b9a390dfec1e6c6c2a23c65ba0d2c8655801051d35ea7fe",
+  "2fc59298742e4e4b70049435c526f024fc63bf4dab5a876ea8b1b8adb66f7b24",
+  "cd74fd18f9edd8284fee3e5faaa57411940cc27e375512fe52a23f263a32f3dd",
+  "75ffe6df7a9e18d90ae62e45f7e064672d13cf262123c668243149150c705b9c",
+  "35a448d4786ab66b4390a0450c34c715ae5a66a5f73d8cff86fab0bb57577d9f",
+  "6547f5b471216a1a1bf7eacc196098d3d8519e49619eeed89dd84b4651f5acf7",
+  "46cfb5bb007ddbc413a84fccaf76e30197662243667703c29477361c78951512",
+  "36ff79e7017196cff063af9a1aa7927bc1e129992ada7a85dc03528d4f5778e5",
+  "e58ff7e61d0e84a46f6feaff3f235ebc1ab6bacb1f4bc0fc4ff685844a01b2ae",
+  "168831d6e2d2ef5df875bd31b5dc349003329dcd979497f623eb51de165e0b2e",
+  "bf132caf7909ac8358f0ac8f023c28c1ad3d04fd71969aa612afbdf4eae94699",
+  "a90f9057722c0a1c8b6e641cfa5b8095700eac9897d2794f31565f1fd6a0a2a3",
+  "dfe5f05f2da36e9a481ea216098960a04330f64aba3974869f16630c773a6352",
+  "18957502a8c261b6ad06291693646e88faafc1d89c464a3a289a5240cb185500",
+  "85204131a2177da97ca542276b4421ec9bd02378d640cc4139a272c13550dc87",
+  "d140ce0f46abb39d3322ab4405fb0a9a0cd05b449c1fb0b93e013ea8faf2c0ff",
+  "b7fbddc8fee4475a9e0881844150aacd769c50d199907cb4cdb24949d504d9bc",
+  "fa9b6ee67e87e1cc7eb80fd03b7e7543ae00fac366d222ea162f05a6ddb38835",
+  "b25367eb3c7c3e69018c2f960f81e8a90567708cf270c1a4d8f14446f32e9fdf",
+  "b30b6e313ca02467a345aad604b12412f3c4742e87691cdca3d278ec2dd30bb9",
 ];
 
 test("1: all 32 default variants (definesHi 0) equal the shipped shader under the allow-list, with nothing cut", () => {
