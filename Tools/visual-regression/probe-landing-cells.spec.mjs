@@ -1,5 +1,5 @@
 // probe-landing-cells.spec.mjs - lane KT round 2 (Enedwaith). Pure Node: no browser, no GPU.
-// @purpose Drives probe-landing-cells pure helpers on a stub: cell planning (P1), blocking dials (P2) and the landing verdicts including the owner census reporting (P3, P3b).
+// @purpose Drives probe-landing-cells pure helpers on a stub: cell planning (P1), blocking dials (P2) and the landing verdicts including the owner census reporting (P3, P3b), and the identity cells' render-loop hold run in a page world of plain objects (P16: the loop held at the Viewer's assignment, the frame number recorded, a second assignment held, and the hold beside a before-first-frame switch dial in either install order).
 // @status ACTIVE
 //
 // Written from _lane-out/BEHAVIOUR_CELOS.md covering behaviours P1-P7, P3b.
@@ -21,9 +21,19 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import vm from "node:vm";
 import { ProbeRefusal } from "./lib/probe-runtime.mjs";
 import { pagesOfCell, rigForPage } from "./lib/landing-cell-table.mjs";
 import { landingStagePayload } from "./lib/landing-cell-stage.mjs";
+import {
+  RENDER_LOOP_HOLD_INIT_SOURCE,
+  RENDER_LOOP_HOLD_MARKER,
+  wantsRenderLoopHold,
+} from "./lib/landing-init-scripts.mjs";
+import {
+  switchDialPayload,
+  switchDialsInitSource,
+} from "./lib/landing-switch-dials.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import {
   DEFAULT_CELLS,
@@ -152,14 +162,15 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // twelve more for the opt-in cloud pipeline cells: E-ZC-underside four
   // WebGPU pages (clouds-off and three coverages), E-ZC-density two,
   // E-ZC-skycube three, E-RECON-timeline two and E-A8-fog one; then the
-  // fourteen water proof cells (lib/landing-water-proof-cells.mjs) add 52
+  // fifteen water proof cells (lib/landing-water-proof-cells.mjs) add 84
   // pages: E-FFT-lid, -lid-geoid, -lid-seabed, -rebase and -spectrum two
   // WebGPU pages each, E-FFT-column eight, E-FFT-drive one, E-FFT-nadir-globe
   // seven WebGPU pages (the globe shown, hidden, red, the globe-drawn control,
   // the two lid pages and the depth-test reading), E-DIVE-30 four pages per
   // renderer (the scene and lamp-off pages at 30 m, the same two at 200 m),
-  // E-OWNMASK-id one page per renderer, and the four E-DG cells a dive and a
-  // control page per renderer; E-FFT-ifft-off (E-FFT-ifft's rig with the FFT
+  // E-OWNMASK-id one page per renderer, the four E-DG cells a dive and a
+  // control page per renderer, and E-FFT-relief thirty-two WebGPU pages (eight
+  // settings, the land and the seabed, the ocean on and off); E-FFT-ifft-off (E-FFT-ifft's rig with the FFT
   // ocean off, and with the enhanced ocean off too) adds two WebGPU pages;
   // the five frame-sequence cells (lib/landing-water-sequence-cells.mjs) add
   // 81 WebGPU pages: E-SEQ-F1 forty-six (with its three land controls, the
@@ -189,7 +200,7 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // cells of the second contributor's opt-in switches add 36 more
   // (E-SW-flow-advection, E-SW-draco-wait-for-decoder and
   // E-SW-skip-settled-scans on both renderers, the other twelve on WebGPU).
-  assert.equal(plan.length, 428);
+  assert.equal(plan.length, 460);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and
@@ -689,4 +700,147 @@ test("P3b: (ROUND 2) owners-destroyed verdict carries destroyed and freedByDevic
   assert.ok(deviceFreed, "must carry device freed owner row");
   assert.equal(deviceFreed.destroyed, 0);
   assert.equal(deviceFreed.freedByDevice, 4);
+});
+
+// ---------------------------------------------------------------------------
+// P16: the render-loop hold (lib/landing-init-scripts.mjs) in a page world of
+// plain objects, alone and beside the switch dials' init script.
+// ---------------------------------------------------------------------------
+
+/** A Viewer as CesiumViewer assigns it: its own loop on, no frame drawn. */
+const VIEWER_CODE = (name, frameNumber = 0) =>
+  `globalThis.${name} = {
+    useDefaultRenderLoop: true,
+    scene: {
+      requestRenderMode: true,
+      frameState: { frameNumber: ${frameNumber} },
+      context: { forceSceneMRT: true },
+    },
+  };`;
+
+/** A page world with the given init sources run in order. */
+function holdWorld(...sources) {
+  const world = vm.createContext({});
+  for (const source of sources) {
+    vm.runInContext(source, world);
+  }
+  return world;
+}
+
+const inWorld = (world, code) => vm.runInContext(code, world);
+
+test("P16: the hold turns the loop and request-render mode off at the assignment, records the frame number, keeps the getter, and holds a second assignment too", () => {
+  assert.equal(wantsRenderLoopHold(LANDING_CELLS["E-D"]), true);
+  assert.equal(wantsRenderLoopHold(LANDING_CELLS["E-F"]), false);
+  const world = holdWorld(RENDER_LOOP_HOLD_INIT_SOURCE);
+  inWorld(world, VIEWER_CODE("__first"));
+  inWorld(world, "globalThis.viewer = globalThis.__first;");
+  // At once: nothing ran between the assignment and these reads.
+  assert.equal(
+    inWorld(world, "globalThis.__first.useDefaultRenderLoop"),
+    false,
+  );
+  assert.equal(
+    inWorld(world, "globalThis.__first.scene.requestRenderMode"),
+    false,
+  );
+  assert.equal(
+    inWorld(world, "globalThis.viewer === globalThis.__first"),
+    true,
+  );
+  // The page's renderer switch assigns a new Viewer, which is held as well;
+  // its frame number is read, not assumed.
+  inWorld(world, VIEWER_CODE("__second", 5));
+  inWorld(world, "globalThis.viewer = globalThis.__second;");
+  assert.equal(
+    inWorld(world, "globalThis.__second.useDefaultRenderLoop"),
+    false,
+  );
+  assert.equal(
+    inWorld(world, "globalThis.__second.scene.requestRenderMode"),
+    false,
+  );
+  assert.equal(
+    inWorld(world, "globalThis.viewer === globalThis.__second"),
+    true,
+  );
+  // A destroyed Viewer's slot set to null holds nothing and throws nothing.
+  inWorld(world, "globalThis.viewer = null;");
+  assert.equal(inWorld(world, "globalThis.viewer"), null);
+  const record = JSON.parse(
+    inWorld(world, `JSON.stringify(globalThis.${RENDER_LOOP_HOLD_MARKER})`),
+  );
+  const row = (frameNumber) => ({
+    at: "viewer-assigned",
+    frameNumber,
+    defaultRenderLoopWas: true,
+    requestRenderModeWas: true,
+    held: true,
+  });
+  assert.deepEqual(record.assignments, [row(0), row(5)]);
+  // A second install of the script is a no-op: one accessor, one record.
+  inWorld(world, RENDER_LOOP_HOLD_INIT_SOURCE);
+  inWorld(world, VIEWER_CODE("__third"));
+  inWorld(world, "globalThis.viewer = globalThis.__third;");
+  assert.equal(
+    inWorld(world, `globalThis.${RENDER_LOOP_HOLD_MARKER}.assignments.length`),
+    3,
+  );
+});
+
+test("P16: with a before-first-frame switch dial installed first, and again installed second, one assignment holds the loop and sets the dial, and both records are there", () => {
+  const dialSource = switchDialsInitSource({
+    moduleUrl: "data:text/javascript,",
+    dials: switchDialPayload({ switchSceneMRT: false }),
+  });
+  const orders = {
+    "switch dial first": [dialSource, RENDER_LOOP_HOLD_INIT_SOURCE],
+    "hold first": [RENDER_LOOP_HOLD_INIT_SOURCE, dialSource],
+  };
+  for (const [order, sources] of Object.entries(orders)) {
+    const world = holdWorld(...sources);
+    inWorld(world, VIEWER_CODE("__app"));
+    inWorld(world, "globalThis.viewer = globalThis.__app;");
+    assert.equal(
+      inWorld(world, "globalThis.viewer === globalThis.__app"),
+      true,
+      order,
+    );
+    assert.equal(
+      inWorld(world, "globalThis.__app.useDefaultRenderLoop"),
+      false,
+      order,
+    );
+    assert.equal(
+      inWorld(world, "globalThis.__app.scene.requestRenderMode"),
+      false,
+      order,
+    );
+    assert.equal(
+      inWorld(world, "globalThis.__app.scene.context.forceSceneMRT"),
+      false,
+      `${order}: the switch dial is set`,
+    );
+    const hold = JSON.parse(
+      inWorld(world, `JSON.stringify(globalThis.${RENDER_LOOP_HOLD_MARKER})`),
+    );
+    assert.deepEqual(
+      hold.assignments.map((row) => [row.at, row.frameNumber, row.held]),
+      [["viewer-assigned", 0, true]],
+      order,
+    );
+    const dials = JSON.parse(
+      inWorld(world, "JSON.stringify(globalThis.__landingSwitchDials.records)"),
+    );
+    assert.deepEqual(
+      dials.switchSceneMRT,
+      {
+        present: true,
+        setAt: "viewer-assigned",
+        frameNumber: 0,
+        heldRenderLoop: false,
+      },
+      order,
+    );
+  }
 });

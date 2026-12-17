@@ -31,58 +31,110 @@ const WasmArenaSlot = Object.freeze({
    * Slot 0 is the legacy/default slot used by `wasm.alloc_buffer()`
    * and `wasm.free_buffer()`. Bridges that haven't been migrated to
    * the per-slot API land here. Don't rely on slot 0 being yours.
+   * @private
    */
   DEFAULT: 0,
 
-  /** WasmCullBridge — 6-plane SIMD frustum culling. */
+  /**
+   * WasmCullBridge — 6-plane SIMD frustum culling.
+   * @private
+   */
   CULL: 1,
 
-  /** WasmSortBridge — radix sort on packed 64-bit keys. */
+  /**
+   * WasmSortBridge — radix sort on packed 64-bit keys.
+   * @private
+   */
   SORT: 2,
 
-  /** WasmHeightmapBridge — heightmap decode + ECEF conversion. */
+  /**
+   * WasmHeightmapBridge — heightmap decode + ECEF conversion.
+   * @private
+   */
   HEIGHTMAP: 3,
 
-  /** WasmQuantizedMeshBridge — quantized mesh vertex reconstruction. */
+  /**
+   * WasmQuantizedMeshBridge — quantized mesh vertex reconstruction.
+   * @private
+   */
   QUANTIZED_MESH: 4,
 
-  /** WasmRTEBridge — batch RTE high/low encoding. */
+  /**
+   * WasmRTEBridge — batch RTE high/low encoding.
+   * @private
+   */
   RTE: 5,
 
-  /** WasmMatrixBridge — batch Matrix4 × Vector ops. */
+  /**
+   * WasmMatrixBridge — batch Matrix4 × Vector ops.
+   * @private
+   */
   MATRIX: 6,
 
-  /** WasmPointCloudBridge — point cloud LOD + distance culling. */
+  /**
+   * WasmPointCloudBridge — point cloud LOD + distance culling.
+   * @private
+   */
   POINT_CLOUD: 7,
 
-  /** WasmHydroBridge — hydrography rasterization, 2D EDT SDF, and bathymetry slope. */
+  /**
+   * WasmHydroBridge — hydrography rasterization, 2D EDT SDF, and bathymetry slope.
+   * @private
+   */
   HYDRO: 8,
 
-  /** WasmOceanQuadtreeBridge — whole-Earth ocean CDLOD culling, tides, and packing. */
+  /**
+   * WasmOceanQuadtreeBridge — whole-Earth ocean CDLOD culling, tides, and packing.
+   * @private
+   */
   OCEAN_CDLOD: 9,
 
-  /** WasmMvtBridge — Mapbox Vector Tile varint/command decoding, earcut, and RTC projection. */
+  /**
+   * WasmMvtBridge — Mapbox Vector Tile varint/command decoding, earcut, and RTC projection.
+   * @private
+   */
   MVT: 10,
 
-  /** WasmZstdBridge — RFC 8878 Zstandard frame decompression. */
+  /**
+   * WasmZstdBridge — RFC 8878 Zstandard frame decompression.
+   * @private
+   */
   ZSTD: 11,
 
-  /** WasmGeometryPipelineBridge — Tipsify, pre-vertex-cache remap, and oct-normal/UV packing. */
+  /**
+   * WasmGeometryPipelineBridge — Tipsify, pre-vertex-cache remap, and oct-normal/UV packing.
+   * @private
+   */
   GEOMETRY_PIPELINE: 12,
 
-  /** WasmImplicitTilesBridge — SIMD implicit-availability popcount/rank and Jacobi OBB solver. */
+  /**
+   * WasmImplicitTilesBridge — SIMD implicit-availability popcount/rank and Jacobi OBB solver.
+   * @private
+   */
   IMPLICIT_TILES: 13,
 
-  /** WasmQuantizedMeshBridge height-grid — 16x16 CSR spatial triangle grid queries. */
+  /**
+   * WasmQuantizedMeshBridge height-grid — 16x16 CSR spatial triangle grid queries.
+   * @private
+   */
   TERRAIN_HEIGHT_GRID: 14,
 
-  /** WasmTilesetObbCuller — RTE f64-subtracted OBB frustum + SSE batch cull. */
+  /**
+   * WasmTilesetObbCuller — RTE f64-subtracted OBB frustum + SSE batch cull.
+   * @private
+   */
   TILESET_OBB_CULL: 15,
 
-  /** WasmProjectionBridge — batch WebMercator and geodetic-to-ECEF coordinate projection. */
+  /**
+   * WasmProjectionBridge — batch WebMercator and geodetic-to-ECEF coordinate projection.
+   * @private
+   */
   PROJECTION_BATCH: 16,
 
-  /** WasmTerrainMeshEncodeBridge — batch tile-RTC/RTE vertex encoding and ENU tangents. */
+  /**
+   * WasmTerrainMeshEncodeBridge — batch tile-RTC/RTE vertex encoding and ENU tangents.
+   * @private
+   */
   TERRAIN_MESH_ENCODE: 17,
 });
 

@@ -28,7 +28,37 @@ export const OsmWaterTypeAdapter = Object.freeze({
   },
 });
 
+/**
+ * <div class="notice">
+ * Access a globe's water regions through {@link GlobeWater#regions}. Do not call the constructor directly.
+ * </div>
+ *
+ * A collection of application-defined water regions. Each region is a
+ * geographic rectangle with a {@link WaterType} and optional optical overrides,
+ * composited into the globe's water mask. Every edit increments the
+ * collection's version, and the globe updates its water masks when it sees a
+ * new version.
+ *
+ * @alias WaterRegionCollection
+ * @internalConstructor
+ * @class
+ *
+ * @see GlobeWater#regions
+ *
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ */
 export class WaterRegionCollection extends BaseWaterRegionCollection {
+  /**
+   * Adds a water region to the collection.
+   *
+   * @param {object} region The region. <code>west</code>, <code>south</code>,
+   *   <code>east</code> and <code>north</code> bound it in radians (an omitted
+   *   bound extends to the edge of the globe), <code>waterType</code> names a
+   *   {@link WaterType} (default <code>WaterType.OCEAN</code>), and
+   *   <code>id</code> names it (default <code>"region_" + index</code>).
+   * @returns {object} The stored region, with its defaults filled in. Pass it,
+   *   or its <code>id</code>, to {@link WaterRegionCollection#remove}.
+   */
   add(region) {
     const entry = this._normalizeEntry(region);
     this._regions.push(entry);
@@ -36,6 +66,38 @@ export class WaterRegionCollection extends BaseWaterRegionCollection {
     return entry;
   }
 }
+
+/**
+ * The number of regions in the collection.
+ *
+ * @name WaterRegionCollection#length
+ * @type {number}
+ * @readonly
+ */
+
+/**
+ * Removes a region from the collection.
+ *
+ * @name WaterRegionCollection#remove
+ * @function
+ * @param {string|object} idOrRegion The region's <code>id</code>, or the region returned by {@link WaterRegionCollection#add}.
+ * @returns {boolean} <code>true</code> if the region was removed; <code>false</code> if the collection did not contain it.
+ */
+
+/**
+ * Removes all regions from the collection.
+ *
+ * @name WaterRegionCollection#removeAll
+ * @function
+ */
+
+/**
+ * Marks the collection as changed, so the globe updates its water masks. Call
+ * it after editing a stored region in place.
+ *
+ * @name WaterRegionCollection#markDirty
+ * @function
+ */
 
 /**
  * Quality preset tiers for planetary water, ocean, and underwater rendering.
@@ -363,6 +425,7 @@ class GlobeWater {
    * Active two-ring ocean/tidal flow clipmap. Delegates to
    * `globe.hydroFlowClipmap`.
    * @type {HydroFlowClipmap|undefined}
+   * @private
    */
   get hydroFlowClipmap() {
     return this._globe.hydroFlowClipmap;

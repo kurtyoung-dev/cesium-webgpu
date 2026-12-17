@@ -1,7 +1,7 @@
 /**
  * The fake Playwright browser the landing probe's Node specs run its
  * descriptor against.
- * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader, the fog dials and the water proof cells' page functions: synthetic terrain, water and scene dials, geoid receipt, FFT core, ocean skip capability, camera steps, lateral dive-gate steps) from canned records, logging what was asked, and the reconstruction timeline's page functions and the switch dials' init script and page functions run for real in the page's reader world, plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps, the renderer each page's context reports (by default the one its URL asked for; a spec's `rendererOf` makes a page fall back) with the adapter a WebGPU page reads (`gpuAdapter` in the stage answer) and the scene's context-creation record a spec gives (`contextCreation`), the frustum-split reader's canned "nothing to read" answer, the dive-gate input reader's unread answer, a logged wall-clock wait that never sleeps, the network requests a spec has a page make as it loads (`requestsFor`, delivered to the page's "request" listeners) and the workers Playwright reports (`workerEventsFor`, delivered to its "worker" listeners); no browser is launched.
+ * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader, the fog dials and the water proof cells' page functions: synthetic terrain, water and scene dials, geoid receipt, FFT core, ocean skip capability, camera steps, lateral dive-gate steps) from canned records, logging what was asked, and the reconstruction timeline's page functions, the switch dials' init script and page functions and the identity cells' render-loop hold run for real in the page's reader world (the stage answer's frameNumberAtStage and renderLoopHold read from that world, or a spec's `frameNumberAtStage`), plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps, the renderer each page's context reports (by default the one its URL asked for; a spec's `rendererOf` makes a page fall back) with the adapter a WebGPU page reads (`gpuAdapter` in the stage answer) and the scene's context-creation record a spec gives (`contextCreation`), the frustum-split reader's canned "nothing to read" answer, the dive-gate input reader's unread answer, a logged wall-clock wait that never sleeps, the network requests a spec has a page make as it loads (`requestsFor`, delivered to the page's "request" listeners) and the workers Playwright reports (`workerEventsFor`, delivered to its "worker" listeners); no browser is launched.
  * @status ACTIVE
  *
  * WHY A PIECE. Lane TAR-ALDARION's round-2 spec for the landing probe needs the
@@ -40,18 +40,41 @@ import {
   SWITCH_DIALS_INIT_MARKER,
   SWITCH_DIAL_PAGE_FUNCTIONS,
 } from "./landing-switch-dials.mjs";
+import { RENDER_LOOP_HOLD_MARKER } from "./landing-init-scripts.mjs";
 
 // The opt-in page readers (lib/landing-page-readers.mjs) run their REAL page
 // functions and init sources inside a per-page vm context holding only the
 // globals the spec's `readerWorld` gives it: a page the spec leaves empty
 // answers nothing, so a reader that invents a value goes red. The switch dials'
 // init script and page functions (lib/landing-switch-dials.mjs) run there too,
-// so a switch reads back what the world's engine objects hold.
+// so a switch reads back what the world's engine objects hold, and so does the
+// identity cells' render-loop hold (lib/landing-init-scripts.mjs), so the
+// stage answer's frame number is the one the world's scene holds.
 const READER_INIT_MARKERS = [
   "__landingWorkerCensus",
   "__autoLayoutCensus",
   SWITCH_DIALS_INIT_MARKER,
+  RENDER_LOOP_HOLD_MARKER,
 ];
+
+// What the real stage reads of the page's frame state and of the render-loop
+// hold as it starts (lib/landing-cell-stage.mjs `frameNumberAtStage`,
+// `renderLoopHold`), read from the page's world.
+const WORLD_STAGE_READ = `(() => {
+  const viewer = globalThis.viewer;
+  const frameState = viewer && viewer.scene && viewer.scene.frameState;
+  const hold = globalThis.${RENDER_LOOP_HOLD_MARKER};
+  return JSON.stringify({
+    frameNumber:
+      frameState && typeof frameState.frameNumber === "number"
+        ? frameState.frameNumber
+        : null,
+    renderLoopHold:
+      hold && Array.isArray(hold.assignments)
+        ? { assignments: hold.assignments }
+        : null,
+  });
+})()`;
 
 function makeReaderSandbox(world) {
   const globals = {
@@ -386,6 +409,14 @@ export function makeFakeBrowser(
     // answering `method()`, `resourceType()` and `url()`, as a Playwright
     // request does. Left null the page makes none.
     requestsFor = null,
+    // The scene's frame number the stage answer carries as `frameNumberAtStage`
+    // (the frames the page drew before the stage): a value or a function of
+    // `{pageIndex, url, renderer}`. Left null the page answers the number its
+    // reader world's `viewer.scene.frameState.frameNumber` holds when the
+    // stage runs, and 0 (a page whose own loop drew nothing) when the world
+    // has no frame state. The answer's `renderLoopHold` is always the world's
+    // hold record, or null when no hold ran there.
+    frameNumberAtStage = null,
     // The workers Playwright reports for a page as it loads (its "worker"
     // event): an array of script URLs, or a function `({pageIndex, url})`
     // returning one. Each reaches the page's "worker" listeners as an object
@@ -928,7 +959,22 @@ export function makeFakeBrowser(
         }
         if (src.includes("stageLandingCellInPage")) {
           stagedPayload = arg;
+          let world = { frameNumber: null, renderLoopHold: null };
+          try {
+            world = JSON.parse(vm.runInContext(WORLD_STAGE_READ, sandbox));
+          } catch {
+            // A world whose viewer throws on read answers no frame state.
+          }
+          const asked = answerOf(frameNumberAtStage, {
+            pageIndex,
+            url: pageUrl,
+            renderer: rendererNow(),
+          });
           return {
+            // The frames the page drew before the stage, and the render-loop
+            // hold's record, as the real stage reads them as it starts.
+            frameNumberAtStage: asked ?? world.frameNumber ?? 0,
+            renderLoopHold: world.renderLoopHold,
             // What the page's graphics context reports (the real stage reads
             // `context.rendererType` and `context.adapter?.info`).
             rendererType: rendererNow(),

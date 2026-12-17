@@ -1,7 +1,7 @@
 /**
  * The verdicts of the water proof cells, read from the page records and the
  * frames the probe captured.
- * @purpose Verdict piece for the landing probe's water proof cells (lib/landing-water-proof-cells.mjs): `waterProofReadings(pages)` decodes the captures of every page of a proof cell and folds them, per cell kind, into the proof's verdicts (the FFT lid's red below the core boundary, the seabed still drawn under the lid, the submersible lamp's own contribution under a pan, the FFT ocean's independence from the globe under it, the depth-test column agreement over the whole frame and over the round-2 region, and against each page's log-depth twin on both, the rebase cascade offsets and foam continuity, the ocean command on every frame, the spectrum models' wave height, the lateral dive-gate path, the geoid receipts, and the frozen-clock ocean pass), and returns every measured number as a reading, judged or not (the rebase jump, the column's per-frustum row bands, the lamp pages' own region means, the globe cell's displacement field); the column and rebase kinds are in lib/landing-water-proof-column.mjs and lib/landing-water-proof-rebase.mjs and the globe and lamp kinds in lib/landing-water-proof-globe-lamp.mjs, each called through this file's PROOF_KINDS table with this file's page readers.
+ * @purpose Verdict piece for the landing probe's water proof cells (lib/landing-water-proof-cells.mjs): `waterProofReadings(pages)` decodes the captures of every page of a proof cell and folds them, per cell kind, into the proof's verdicts (the FFT lid's red below the core boundary, the seabed still drawn under the lid, the submersible lamp's own contribution under a pan, the FFT ocean's independence from the globe under it, no FFT ocean pixel over a land that stands above the water (the ocean-on frame against the ocean-off frame, gated by a globe control and a seabed control per setting), the depth-test column agreement over the whole frame and over the round-2 region, and against each page's log-depth twin on both, the rebase cascade offsets and foam continuity, the ocean command on every frame, the spectrum models' wave height, the lateral dive-gate path, the geoid receipts, and the frozen-clock ocean pass), and returns every measured number as a reading, judged or not (the rebase jump, the column's per-frustum row bands, the lamp pages' own region means, the globe cell's displacement field); the column and rebase kinds are in lib/landing-water-proof-column.mjs and lib/landing-water-proof-rebase.mjs, the globe and lamp kinds in lib/landing-water-proof-globe-lamp.mjs and the relief kind in lib/landing-water-proof-relief.mjs, each called through this file's PROOF_KINDS table with this file's page readers.
  * @status ACTIVE
  *
  * ID SHAPES. A verdict that reads one page is `${cell}:${renderer}:${page}:run${run}:<name>`
@@ -9,7 +9,9 @@
  * `dive-gate-path`, `geoid-receipt`, `frozen-clock-no-ocean-pass`); one that
  * reads several pages of one renderer and run is `${cell}:${renderer}:run${run}:<name>`
  * (`lid-red`, `seabed-drawn`, `column-<group>` and `column-log-twin`, `hs-ratio`,
- * `lamp-stable-<pair>`, `globe-drawn`, `globe-independence-<pair>`, `globe-independence-red`). A verdict that cannot be read is
+ * `lamp-stable-<pair>`, `globe-drawn`, `globe-independence-<pair>`, `globe-independence-red`,
+ * `relief-globe-drawn-<pair>`, `relief-ocean-drawn-<pair>`, `relief-agree-<pair>`,
+ * `relief-red-<pair>`). A verdict that cannot be read is
  * `{pass: false, notRun: true, reason}`: a page whose `notRun` is set, a page whose
  * `stage.notApplied` names a water or scene dial (the stage's water dials and those of
  * lib/water-scene-dials.mjs, which the probe lets a page run without; on either arm and
@@ -49,6 +51,8 @@
  *   cannot prove is in its header). The lamp pair is NOT RUN where the lamp is not drawn and
  *   where the floor under it moves under the pan; the globe cell is NOT RUN as a whole when
  *   its force-red control shows no globe.
+ * - `relief-*`: lib/landing-water-proof-relief.mjs (what each proves and cannot prove is
+ *   in its header).
  * - `column-<group>`, `column-log-twin` and the per-frustum band readings:
  *   lib/landing-water-proof-column.mjs (what each proves and cannot prove is in its header).
  * - `rebase-jump` (a reading), `rebase-cascades`, `foam-continuous` and the walk's own
@@ -104,6 +108,7 @@ import {
   proveLampContribution,
 } from "./landing-water-proof-globe-lamp.mjs";
 import { proveAltitudeAgreement } from "./landing-water-proof-column.mjs";
+import { proveReliefOceanHidden } from "./landing-water-proof-relief.mjs";
 import { proveRebase } from "./landing-water-proof-rebase.mjs";
 import { proveFrameSequence } from "./landing-water-proof-sequence.mjs";
 import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
@@ -650,8 +655,9 @@ function proveDiveGatePath(ctx) {
 
 /**
  * The page readers and id builders the proof kinds of
- * lib/landing-water-proof-globe-lamp.mjs, lib/landing-water-proof-column.mjs and
- * lib/landing-water-proof-rebase.mjs share with this file.
+ * lib/landing-water-proof-globe-lamp.mjs, lib/landing-water-proof-column.mjs,
+ * lib/landing-water-proof-rebase.mjs and lib/landing-water-proof-relief.mjs share with
+ * this file.
  */
 const PROOF_HELPERS = Object.freeze({
   loadCapture,
@@ -671,6 +677,7 @@ const PROOF_KINDS = Object.freeze({
   "seabed-drawn": proveSeabedDrawn,
   "lamp-contribution": proveLampContribution,
   "globe-independence": proveGlobeIndependence,
+  "relief-ocean-hidden": proveReliefOceanHidden,
   "altitude-agreement": proveAltitudeAgreement,
   rebase: proveRebase,
   census: proveCensus,

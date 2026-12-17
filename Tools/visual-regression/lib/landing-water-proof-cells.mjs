@@ -4,7 +4,7 @@
  * water batch), each on the offline page, with the proof its verdicts read;
  * which arm runs each cell, and what the BEFORE arm (main's tip) records, is
  * the lane's Edge sheet's to say, not a marker here.
- * @purpose Cell-table piece for probe-landing-cells.mjs: WATER_PROOF_CELLS (spread into LANDING_CELLS by lib/landing-cell-table.mjs), the FFT-lid force-red cells on the ellipsoid, a geoid sea and a seabed, the dive pan with the submersible lamp on and off at 30 m and 200 m, the water column at two altitudes over one seabed with the depth test default and true (log depth on and off) judged over the whole frame and over the round-2 region, and against each page's log-depth twin on both, the 12 km rebase steps and the 12.5 km drive, the spectrum-model pair with the wave-height readback, the FFT ocean over the classic globe with the globe shown against hidden and a force-red positive control, the four offline dive-gate cells over the synthetic terrain (geoid sea, a bluff reached idle and diving, an upsampled tile) and the terrain-own-mask identity cell; each row names its rig, kind, per-page variants, the page readers it needs (fftCore, geoidReceipt) and its `proof` block (metric, pages, pre-registered thresholds), all pure data.
+ * @purpose Cell-table piece for probe-landing-cells.mjs: WATER_PROOF_CELLS (spread into LANDING_CELLS by lib/landing-cell-table.mjs), the FFT-lid force-red cells on the ellipsoid, a geoid sea and a seabed, the dive pan with the submersible lamp on and off at 30 m and 200 m, the water column at two altitudes over one seabed with the depth test default and true (log depth on and off) judged over the whole frame and over the round-2 region, and against each page's log-depth twin on both, the 12 km rebase steps and the 12.5 km drive, the spectrum-model pair with the wave-height readback, the FFT ocean over the classic globe with the globe shown against hidden and a force-red positive control, the FFT ocean over a flat land 50 m above the sea at 600 m and 5 km (depth test default and true, log depth on and off; every page force-red, with the ocean on and off, and a seabed twin of each as the positive control), the four offline dive-gate cells over the synthetic terrain (geoid sea, a bluff reached idle and diving, an upsampled tile) and the terrain-own-mask identity cell; each row names its rig, kind, per-page variants, the page readers it needs (fftCore, geoidReceipt) and its `proof` block (metric, pages, pre-registered thresholds), all pure data.
  * @status ACTIVE
  *
  * FIELDS beyond the landing table's own (`lib/landing-cell-table.mjs`):
@@ -84,6 +84,59 @@ function columnVariants() {
         ...(log ? {} : { logarithmicDepthBuffer: false }),
       });
     }
+  }
+  return Object.freeze(pages);
+}
+
+/** The relief cell's positive-control terrain: the column rig's seabed, 20 m under the sea. */
+const RELIEF_SEABED = Object.freeze({
+  kind: "synthetic",
+  base: "flat",
+  heightMeters: -20,
+});
+
+/** The eight settings of the relief cell: altitude x depth test x log depth. */
+const RELIEF_SETTINGS = Object.freeze(
+  [600, 5000].flatMap((height) =>
+    [false, true].flatMap((depthTest) =>
+      [true, false].map((log) =>
+        Object.freeze({
+          name: `h${height}-${depthTest ? "depthtest" : "default"}${log ? "" : "-nolog"}`,
+          altitudeMeters: height,
+          depthTestAgainstTerrain: depthTest,
+          logDepth: log,
+        }),
+      ),
+    ),
+  ),
+);
+
+/**
+ * The 32 pages of the relief cell, four per setting, every one force-red: the
+ * land with the ocean on (`-land`) and off (`-land-off`), and the seabed with
+ * the ocean on (`-sea`) and off (`-sea-off`).
+ */
+function reliefVariants() {
+  const pages = {};
+  for (const setting of RELIEF_SETTINGS) {
+    const common = {
+      camera: Object.freeze({ height: setting.altitudeMeters }),
+      globeFragmentDebug: "force-red",
+      ...(setting.depthTestAgainstTerrain
+        ? { globeDepthTestAgainstTerrain: true }
+        : {}),
+      ...(setting.logDepth ? {} : { logarithmicDepthBuffer: false }),
+    };
+    const off = { waterOceanEnabled: false };
+    const sea = { terrain: RELIEF_SEABED };
+    pages[`${setting.name}-land`] = Object.freeze({ ...common });
+    pages[`${setting.name}-land-off`] = Object.freeze({ ...common, ...off });
+    pages[`${setting.name}-sea`] = Object.freeze({ ...common, ...sea });
+    pages[`${setting.name}-sea-off`] = Object.freeze({
+      ...common,
+      ...sea,
+      ...off,
+    });
   }
   return Object.freeze(pages);
 }
@@ -482,6 +535,52 @@ export const WATER_PROOF_CELLS = Object.freeze({
       red: FORCE_RED_THRESHOLDS,
       // Frames recorded with no verdict.
       readingPages: Object.freeze(["ctx-depthtest"]),
+      provisional: true,
+    }),
+  }),
+  // The FFT ocean against terrain that rises above the water, from above the
+  // refraction-capture altitude (450 m): a flat land at +50 m, the sea at 0 m
+  // (datum ELLIPSOID), the global water mask open sea, so only the ocean's
+  // depth and terrain tests keep it off the land. Every page paints the globe
+  // red. At 600 m and 5 km, the default depth test and
+  // depth-test-against-terrain, log depth on and off, the frame with the ocean
+  // on must equal the frame with it off, and the land must stay red. Two
+  // controls per setting make a pass mean something: the land with the ocean
+  // off must read red (the globe is drawn), and over the column rig's seabed
+  // (-20 m) the frame with the ocean on must differ from the frame with it off
+  // (the ocean is drawn and the verdict can fail). If any control does not
+  // hold, no land frame of the cell is judged.
+  "E-FFT-relief": Object.freeze({
+    rig: "water-proof-fft-relief-land",
+    kind: "capture",
+    waitPipelines: true,
+    variants: reliefVariants(),
+    proof: Object.freeze({
+      kind: "relief-ocean-hidden",
+      pairs: Object.freeze(
+        RELIEF_SETTINGS.map((setting) =>
+          Object.freeze({
+            ...setting,
+            landPage: `${setting.name}-land`,
+            landOffPage: `${setting.name}-land-off`,
+            seaPage: `${setting.name}-sea`,
+            seaOffPage: `${setting.name}-sea-off`,
+          }),
+        ),
+      ),
+      // The globe control: the land with the ocean off reads red over at least
+      // this fraction of the frame.
+      controlMinFraction: 0.5,
+      // The ocean control: over the seabed the ocean changes at least this
+      // fraction of the frame by more than this per-channel tolerance.
+      seaTolerance: 8,
+      seaMinChangedFraction: 0.01,
+      // The land: the ocean-on frame differs from the ocean-off frame on at
+      // most `maxChangedPx` pixels beyond `tolerance` per channel, and loses no
+      // red-dominant pixel (FORCE_RED_THRESHOLDS.maxFraction of the frame).
+      tolerance: 2,
+      maxChangedPx: 0,
+      red: FORCE_RED_THRESHOLDS,
       provisional: true,
     }),
   }),

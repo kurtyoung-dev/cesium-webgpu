@@ -344,6 +344,7 @@ class GeoJsonDataSource {
 
 /**
  * This DataSource only defines static data, therefore this property is always undefined.
+ * @name clock
  * @memberof GeoJsonDataSource.prototype
  * @type {DataSourceClock}
  */

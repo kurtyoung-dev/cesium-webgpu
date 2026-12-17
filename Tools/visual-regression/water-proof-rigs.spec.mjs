@@ -1,6 +1,6 @@
-// water-proof-rigs.spec.mjs - the eleven rigs of the water proof cells against the cell table, the landing stage's dial rules, the geoid bake and the synthetic terrain's geometry. Pure Node: no browser, no GPU, no network.
+// water-proof-rigs.spec.mjs - the twelve rigs of the water proof cells against the cell table, the landing stage's dial rules, the geoid bake and the synthetic terrain's geometry. Pure Node: no browser, no GPU, no network.
 //
-// @purpose Asserts rigs/water-proof-*.mjs: every WATER_PROOF_CELLS row's rig loads through loadRigs() and validates, every page of every proof cell builds a landing stage payload (no refusal, valid synthetic terrain and camera-step data), every geoid N literal in a geoid-sea rig (camera heights, dive-gate step heights and windows) equals the bake at the rig's point to 0.01 m, the plateaus lie at their stated east offsets, and each dive-gate placement and lateral step lands on the surface its height window registers; with negative controls and inertness mutants for the clauses it pins.
+// @purpose Asserts rigs/water-proof-*.mjs: every WATER_PROOF_CELLS row's rig loads through loadRigs() and validates, every page of every proof cell builds a landing stage payload (no refusal, valid synthetic terrain and camera-step data), every geoid N literal in a geoid-sea rig (camera heights, dive-gate step heights and windows) equals the bake at the rig's point to 0.01 m, the plateaus lie at their stated east offsets, and each dive-gate placement and lateral step lands on the surface its height window registers, and the relief cell's 32 pages stage the land at +50 m or the column rig's seabed with the dials their names say; with negative controls and inertness mutants for the clauses it pins.
 // @status ACTIVE
 //
 // WHAT IS REAL AND WHAT IS FAKE. The rigs, the cell table, the stage payload and
@@ -89,6 +89,13 @@ const EXPECTED = Object.freeze({
     cell: "E-FFT-column",
     renderers: ["webgpu"],
     camera: { lon: -140, lat: 20, height: 40, heading: 0, pitch: -0.6 },
+    clock: "2026-06-21T21:00:00Z",
+    fftOcean: true,
+  },
+  "water-proof-fft-relief-land": {
+    cell: "E-FFT-relief",
+    renderers: ["webgpu"],
+    camera: { lon: -140, lat: 20, height: 600, heading: 0, pitch: -0.6 },
     clock: "2026-06-21T21:00:00Z",
     fftOcean: true,
   },
@@ -402,7 +409,7 @@ function bakedGeoid(rigId) {
 // ---------------------------------------------------------------------------
 
 test("every proof cell's rig loads through the registry and validates", () => {
-  assert.equal(proofRigIds.length, 11);
+  assert.equal(proofRigIds.length, 12);
   for (const rigId of proofRigIds) {
     const rig = rigsById.get(rigId);
     assert.ok(rig, `${rigId} is in the registry`);
@@ -418,7 +425,7 @@ test("every proof cell's rig loads through the registry and validates", () => {
   assert.deepEqual(
     [...cellOfRig.keys()].filter((id) => id.startsWith("water-proof-")).sort(),
     [...proofRigIds].sort(),
-    "the cells name exactly the eleven new rigs",
+    "the cells name exactly the twelve new rigs",
   );
   assert.equal(new Set(rigs.map((rig) => rig.id)).size, rigs.length);
 });
@@ -546,8 +553,8 @@ test("every page of every proof cell builds a landing stage payload", () => {
       }
     }
   }
-  // Pages over the eleven rigs: lid-geoid 2, lid-seabed 2, dive-30 4 (lamp on and off at 30 m and 200 m), column 8, rebase 2, drive 1, four dive-gate cells 2 each, own-mask 1.
-  assert.equal(pages, 2 + 2 + 4 + 8 + 2 + 1 + 2 * 4 + 1);
+  // Pages over the twelve rigs: lid-geoid 2, lid-seabed 2, dive-30 4 (lamp on and off at 30 m and 200 m), column 8, relief 32 (eight settings, the land and the seabed, the ocean on and off), rebase 2, drive 1, four dive-gate cells 2 each, own-mask 1.
+  assert.equal(pages, 2 + 2 + 4 + 8 + 32 + 2 + 1 + 2 * 4 + 1);
 });
 
 test("the camera-step dials are the shapes the brief fixes", () => {
@@ -1088,4 +1095,74 @@ test("the globe cell's seven pages stage on the FFT nadir rig, each differing fr
     .filter(([, dials]) => dials.waterOceanEnabled === false)
     .map(([page]) => page);
   assert.deepEqual(oceanOff, [cell.proof.controlPage]);
+});
+
+test("the relief cell's 32 pages stage on the relief rig, each differing from it by the dials its name says: force-red on every page, the camera height, the depth test, the log depth, the ocean off on the -off pages and the column rig's seabed on the -sea pages", () => {
+  const cellId = "E-FFT-relief";
+  const cell = WATER_PROOF_CELLS[cellId];
+  const base = rigsById.get(cell.rig);
+  const column = rigsById.get("water-proof-fft-column-seabed");
+  // The land stands 50 m above the sea (datum ELLIPSOID puts the sea at 0 m,
+  // the global mask reads open sea there); the positive control's seabed is
+  // the column rig's, 20 m under it.
+  assert.deepEqual(base.dials.terrain, {
+    kind: "synthetic",
+    base: "flat",
+    heightMeters: 50,
+  });
+  assert.equal(base.dials.waterOceanVerticalDatum, "ELLIPSOID");
+  assert.equal(base.dials.globalWaterMask, true);
+  // The column rig's scene but for the terrain and the camera height.
+  assert.deepEqual(
+    dialsWithout(base.dials, ["terrain"]),
+    dialsWithout(column.dials, ["terrain"]),
+  );
+  assert.deepEqual(
+    { ...base.camera, height: 0 },
+    { ...column.camera, height: 0 },
+  );
+  const seabed = column.dials.terrain;
+  assert.deepEqual(seabed, {
+    kind: "synthetic",
+    base: "flat",
+    heightMeters: -20,
+  });
+  const kinds = [
+    ["land", false, false],
+    ["land-off", false, true],
+    ["sea", true, false],
+    ["sea-off", true, true],
+  ];
+  const planned = [];
+  for (const height of [600, 5000]) {
+    for (const depth of ["default", "depthtest"]) {
+      for (const log of ["", "-nolog"]) {
+        for (const [kind, sea, off] of kinds) {
+          const page = `h${height}-${depth}${log}-${kind}`;
+          planned.push(page);
+          const rig = rigForPage(base, { cell: cellId, page });
+          const laid = {
+            globeFragmentDebug: "force-red",
+            ...(depth === "depthtest"
+              ? { globeDepthTestAgainstTerrain: true }
+              : {}),
+            ...(log === "-nolog" ? { logarithmicDepthBuffer: false } : {}),
+            ...(sea ? { terrain: seabed } : {}),
+            ...(off ? { waterOceanEnabled: false } : {}),
+          };
+          assert.deepEqual(rig.dials, { ...base.dials, ...laid }, page);
+          assert.deepEqual(rig.camera, { ...base.camera, height }, page);
+          const payload = landingStagePayload(rig);
+          assert.equal(
+            payload.syntheticTerrain.heightMeters,
+            sea ? -20 : 50,
+            page,
+          );
+          assert.equal(payload.water.waterOceanEnabled, !off, page);
+        }
+      }
+    }
+  }
+  assert.deepEqual(pagesOfCell(cell).slice().sort(), planned.slice().sort());
+  assert.equal(planned.length, 32);
 });

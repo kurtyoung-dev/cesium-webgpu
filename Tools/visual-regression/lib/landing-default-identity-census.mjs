@@ -1,7 +1,7 @@
 /**
  * The verdict that an identity page loaded and computed what the same page of
  * a base report did.
- * @purpose Verdict piece for probe-landing-cells.mjs: on every page of an identity cell, given a base report run with the same census-relevant options, compares the page with the same page of the base on what it requested (request classes, `readers.requests`, bundler hashes and tile coordinates folded), which workers it started (worker script classes WITH their counts, `readers.workers`), which pipelines its WebGPU cache holds (descriptor names and stable keys, `readers.pipelineKeys`) and which labelled GPU resources its device created (the `byLabel` keys of the GPU device census with their run-to-run parts folded, lib/landing-gpu-label-class.mjs); the verdict FAILS naming each difference when any of those differs, REPORTS without judging the count differences (requests per class, textures, buffers, render and compute pipelines, shader modules created, resources created without a label by kind), and reads NOT RUN naming the reason when a reader is missing from either report, the two reports ran with different census-relevant options, the base has no page that ran, a set that must hold something is empty on both sides (a census that recorded nothing is a broken instrument, never a pass), the worker set is empty on both sides while the request census shows a script under /Workers/, or Playwright's own worker event saw a worker the page-side census did not.
+ * @purpose Verdict piece for probe-landing-cells.mjs: on every page of an identity cell, given a base report run with the same census-relevant options, compares the page with the same page of the base on what it requested (request classes, `readers.requests`, bundler hashes and tile coordinates folded), which workers it started (worker script classes WITH their counts, `readers.workers`), which pipelines its WebGPU cache holds (descriptor names and stable keys, `readers.pipelineKeys`) and which labelled GPU resources its device created (the `byLabel` keys of the GPU device census with their run-to-run parts folded, lib/landing-gpu-label-class.mjs); the verdict FAILS naming each difference when any of those differs, REPORTS without judging the count differences (requests per class, textures, buffers, render and compute pipelines, shader modules created, resources created without a label by kind), and reads NOT RUN naming the reason when a reader is missing from either report, either page drew a frame before the stage pinned its clock and camera (its `stage.frameNumberAtStage` above 0, naming the side and the count, or absent, as in a report from before the stage recorded it), the two reports ran with different census-relevant options, the base has no page that ran, a set that must hold something is empty on both sides (a census that recorded nothing is a broken instrument, never a pass), the worker set is empty on both sides while the request census shows a script under /Workers/, or Playwright's own worker event saw a worker the page-side census did not.
  * @status ACTIVE
  *
  * SETS AND WORKER COUNTS MUST NOT VARY, OTHER COUNTS MAY. Two runs of one
@@ -10,6 +10,17 @@
  * differences are recorded and a set difference is a failure. A worker is
  * started by a code path, not by tile timing, so the workers are judged per
  * class WITH their counts. A report compared with itself passes.
+ *
+ * NO FRAME BEFORE THE PIN. The CesiumViewer page's own render loop draws at
+ * the wall clock and the home camera until something stops it, and what those
+ * frames make (the Moon's textures and requests, a mipmap pipeline, sky-table
+ * kernels) differs from run to run. An identity page holds the loop from the
+ * moment the page assigns its Viewer (the render-loop hold of
+ * lib/landing-init-scripts.mjs) and the stage records the scene's frame number
+ * as it starts. A page that drew before the pin, on either side, makes the
+ * verdict NOT RUN, naming the side and the count, and a page without the
+ * number (a report from before the stage recorded it) reads NOT RUN too. Past
+ * that the sets are compared in full: no row is exempt.
  *
  * WHAT MUST HOLD SOMETHING. Every page requests at least its own document, so
  * an empty request set on both sides means the listener saw nothing. On a
@@ -287,6 +298,32 @@ function twinOf(page, basePages) {
   };
 }
 
+/**
+ * The frames a side's page drew before the stage pinned its clock and camera,
+ * as reasons: one when the stage's frame number (`stage.frameNumberAtStage`)
+ * is above 0, naming the side and the count, and one when the page carries no
+ * such number (a report from before the stage recorded it). Empty when the
+ * page drew nothing first. Pure.
+ *
+ * @param {string} side `base` or `tip`.
+ * @param {object} page A page record.
+ * @returns {string[]}
+ */
+export function framesBeforePin(side, page) {
+  const frames = page?.stage?.frameNumberAtStage;
+  if (typeof frames !== "number" || !Number.isFinite(frames)) {
+    return [
+      `${side} page carries no frame number at the stage, so whether its own render loop drew before the pin is unknown (a report from before the stage recorded it)`,
+    ];
+  }
+  if (frames > 0) {
+    return [
+      `${side} page drew ${frames} frame${frames === 1 ? "" : "s"} before the stage pinned its clock and camera`,
+    ];
+  }
+  return [];
+}
+
 /** What a side's page record lacks for the comparison, as reasons. */
 function lacking(side, page, webgpu) {
   const reasons = [];
@@ -464,6 +501,17 @@ function verdictOf(page, basePages, optionMismatches) {
   if (optionMismatches.length > 0) {
     return notRun(
       `the base report and this run used different census-relevant options (${optionMismatches.join("; ")}): the pages are not comparable`,
+    );
+  }
+  // A frame drawn before the pin, on either side, made what its own clock and
+  // camera ask for, which differs from run to run: the sets are not compared.
+  const drewBeforePin = [
+    ...framesBeforePin("base", twin),
+    ...framesBeforePin("tip", page),
+  ];
+  if (drewBeforePin.length > 0) {
+    return notRun(
+      `${drewBeforePin.join("; ")}: what the page made before the pin differs from run to run, so the sets are not compared`,
     );
   }
   const webgpu = page.renderer === "webgpu";

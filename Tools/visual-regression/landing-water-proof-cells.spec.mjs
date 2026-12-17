@@ -1,6 +1,6 @@
 // landing-water-proof-cells.spec.mjs - the water proof cells end to end through the real landing probe descriptor on the fake browser. Pure Node: no browser, no GPU.
 //
-// @purpose Drives the REAL probe-landing-cells descriptor (runProbe: cells, receipt, verdicts) with lib/landing-fake-browser.mjs over the water proof cells and small PNG captures this spec controls, and asserts: the synthetic terrain is installed before the stage and the water and scene dials after it, before any frame is rendered; a non-blocking water dial a MAIN tree lacks does not stop a page while an unapplied synthetic terrain or logarithmicDepthBuffer does; a variant camera reaches the stage payload; E-FFT-lid reads red below the FFT core's boundary row as lid-red FAIL (the round-1 negative control), clean as PASS and a tree without the core as NOT RUN; E-FFT-spectrum judges the two models' wave heights (equal heights FAIL) and is not a kernel pair; E-DIVE-30 takes four pages (lamp on and off at 30 m and 200 m) of five step captures and an end capture each, passes a steady lamp, fails a lamp that follows the pose and reads a lamp that is not drawn NOT RUN; E-FFT-nadir-globe takes seven pages with the displacement field read on each and judges the globe shown against hidden with its force-red control; E-FFT-ifft's PF windows are stepped, followed by a frozen pass window, and the ocean skip is read (an ocean pass in the frozen window on a skip tree FAIL); every capture of a run carries one invocation; the receipt carries waterProof only when a proof cell ran. Inertness mutants make the page reads, the non-blocking filter, the stage order and the invocation tag unreachable.
+// @purpose Drives the REAL probe-landing-cells descriptor (runProbe: cells, receipt, verdicts) with lib/landing-fake-browser.mjs over the water proof cells and small PNG captures this spec controls, and asserts: the synthetic terrain is installed before the stage and the water and scene dials after it, before any frame is rendered; a non-blocking water dial a MAIN tree lacks does not stop a page while an unapplied synthetic terrain or logarithmicDepthBuffer does; a variant camera reaches the stage payload; E-FFT-lid reads red below the FFT core's boundary row as lid-red FAIL (the round-1 negative control), clean as PASS and a tree without the core as NOT RUN; E-FFT-spectrum judges the two models' wave heights (equal heights FAIL) and is not a kernel pair; E-DIVE-30 takes four pages (lamp on and off at 30 m and 200 m) of five step captures and an end capture each, passes a steady lamp, fails a lamp that follows the pose and reads a lamp that is not drawn NOT RUN; E-FFT-nadir-globe takes seven pages with the displacement field read on each and judges the globe shown against hidden with its force-red control; E-FFT-relief takes 32 WebGPU pages, each staged with its camera height, depth test, log depth, terrain (the land at +50 m or the seabed at -20 m) and ocean switch, passes a land frame equal to its ocean-off twin, fails an ocean drawn over the land at 5 km without log depth and reads every land verdict NOT RUN where the seabed shows no ocean; E-FFT-ifft's PF windows are stepped, followed by a frozen pass window, and the ocean skip is read (an ocean pass in the frozen window on a skip tree FAIL); every capture of a run carries one invocation; the receipt carries waterProof only when a proof cell ran. Inertness mutants make the page reads, the non-blocking filter, the stage order and the invocation tag unreachable.
 // @status ACTIVE
 //
 // Runner home: test-visual-probe-contracts.
@@ -52,6 +52,7 @@ import {
 import { stageWaterSceneDialsInPage } from "./lib/water-scene-dials.mjs";
 import { makeFakeBrowser } from "./lib/landing-fake-browser.mjs";
 import { OCEAN_COMPUTE_PASS_LABEL } from "./lib/landing-cell-table.mjs";
+import { WATER_PROOF_CELLS } from "./lib/landing-water-proof-cells.mjs";
 import { rigById, loadRigs } from "./lib/rig-registry.mjs";
 import { runProbe } from "./lib/probe-runtime.mjs";
 import { p14Log, readback } from "./fixtures/probe-landing-cells-support.mjs";
@@ -1349,4 +1350,136 @@ test("W11 (negative control): with the fake's nothing-to-read answer every page 
     verdictOf(run, "E-FFT-column:webgpu:run0:column-log-depth").pass,
     true,
   );
+});
+
+// ---------------------------------------------------------------------------
+// 12. E-FFT-relief end to end (the FFT ocean against a land above the water)
+// ---------------------------------------------------------------------------
+
+const RELIEF_CELL = "E-FFT-relief";
+const RELIEF_LAND_RED = framePng({
+  rects: [{ x0: 0, y0: 0, x1: 64, y1: 64, rgb: RED }],
+});
+const RELIEF_OCEAN = framePng({
+  rects: [{ x0: 0, y0: 0, x1: 64, y1: 64, rgb: [30, 70, 110] }],
+});
+/** The red land with the ocean drawn over its top rows. */
+const RELIEF_LAND_UNDER_OCEAN = framePng({
+  rects: [
+    { x0: 0, y0: 0, x1: 64, y1: 64, rgb: RED },
+    { x0: 0, y0: 0, x1: 64, y1: 12, rgb: [30, 70, 110] },
+  ],
+});
+/**
+ * The page's frame from what the stage asked of it: the globe painted red,
+ * the ocean drawn where the ocean is on over the seabed; `overLand` paints the
+ * ocean over the land on the pages it names (a tree that leaks it there), and
+ * `seaDrawn: false` never shows the ocean (a tree that does not draw it).
+ */
+const reliefShots =
+  ({ overLand = () => false, seaDrawn = true } = {}) =>
+  ({ payload }) => {
+    const oceanOn = payload?.water?.waterOceanEnabled === true;
+    const seabed = payload?.syntheticTerrain?.heightMeters < 0;
+    if (oceanOn && seabed && seaDrawn) {
+      return RELIEF_OCEAN;
+    }
+    if (oceanOn && !seabed && overLand(payload)) {
+      return RELIEF_LAND_UNDER_OCEAN;
+    }
+    return RELIEF_LAND_RED;
+  };
+const reliefVerdicts = (run) =>
+  run.verdicts.filter((entry) =>
+    entry.id.startsWith(`${RELIEF_CELL}:webgpu:run0:`),
+  );
+
+test("W12: E-FFT-relief takes 32 WebGPU pages, stages each with its setting, and passes when the land with the ocean on equals the land with it off while both controls of every setting hold", async () => {
+  const run = await proofRun("w12-pass", RELIEF_CELL, {
+    screenshotFor: reliefShots(),
+  });
+  const pages = Object.keys(WATER_PROOF_CELLS[RELIEF_CELL].variants);
+  assert.equal(pages.length, 32);
+  assert.deepEqual(
+    run.report.pages.map((page) => [page.renderer, page.page]),
+    pages.map((name) => ["webgpu", name]),
+  );
+  const verdicts = reliefVerdicts(run);
+  assert.equal(verdicts.length, 32);
+  for (const verdict of verdicts) {
+    assert.equal(verdict.pass, true, verdict.id);
+    assert.equal(verdict.provisional, true, verdict.id);
+  }
+  assert.equal(run.code, 0);
+  // What each page asked of the stage: every page force-red, the 5 km pages
+  // at 5 km, the -off pages with the ocean off, the -sea pages over the seabed.
+  const stages = run.log.evaluated.filter(
+    (entry) => entry.name === "stageLandingCellInPage",
+  );
+  assert.equal(stages.length, 32);
+  for (const [index, name] of pages.entries()) {
+    const payload = stages[index].arg;
+    assert.equal(payload.globe.globeFragmentDebug, "force-red", name);
+    assert.equal(
+      payload.camera.height,
+      name.startsWith("h5000-") ? 5000 : 600,
+      name,
+    );
+    assert.equal(payload.water.waterOceanEnabled, !name.endsWith("-off"), name);
+    assert.equal(
+      payload.syntheticTerrain.heightMeters,
+      /-sea(-off)?$/.test(name) ? -20 : 50,
+      name,
+    );
+    assert.equal(
+      payload.waterScene.globeDepthTestAgainstTerrain === true,
+      name.includes("-depthtest"),
+      name,
+    );
+    assert.equal(
+      payload.waterScene.logarithmicDepthBuffer === false,
+      name.includes("-nolog"),
+      name,
+    );
+  }
+});
+
+test("W12 (negative control): the ocean drawn over the land at 5 km without the log depth buffer fails that setting's agree and red verdicts, and the run is not a pass", async () => {
+  const run = await proofRun("w12-leak", RELIEF_CELL, {
+    screenshotFor: reliefShots({
+      overLand: (payload) =>
+        payload.camera.height === 5000 &&
+        payload.waterScene.logarithmicDepthBuffer === false &&
+        payload.waterScene.globeDepthTestAgainstTerrain !== true,
+    }),
+  });
+  for (const name of ["relief-agree", "relief-red"]) {
+    const verdict = verdictOf(
+      run,
+      `${RELIEF_CELL}:webgpu:run0:${name}-h5000-default-nolog`,
+    );
+    assert.equal(verdict.pass, false, name);
+    assert.notEqual(verdict.notRun, true, name);
+  }
+  assert.equal(
+    reliefVerdicts(run).filter((verdict) => verdict.pass !== true).length,
+    2,
+  );
+  assert.notEqual(run.code, 0);
+});
+
+test("W12 (positive control): a tree that never shows the ocean over the seabed reads every land verdict of the cell NOT RUN, never a pass, and the run is not a pass", async () => {
+  const run = await proofRun("w12-no-ocean", RELIEF_CELL, {
+    screenshotFor: reliefShots({ seaDrawn: false }),
+  });
+  for (const verdict of reliefVerdicts(run)) {
+    if (/:relief-globe-drawn-/.test(verdict.id)) {
+      assert.equal(verdict.pass, true, verdict.id);
+      continue;
+    }
+    assert.equal(verdict.pass, false, verdict.id);
+    assert.equal(verdict.notRun, true, verdict.id);
+    assert.match(verdict.reason, /the ocean is not drawn at/);
+  }
+  assert.notEqual(run.code, 0);
 });

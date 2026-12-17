@@ -60,7 +60,8 @@ const REGISTRY_CENSUS = {
   // Four more: permissive-license real-GIS MSFS showcase rigs (msfs-alpine-dawn-terrain-pbr, msfs-coastal-surf-reef, msfs-urban-twilight-night, msfs-global-cloud-front-orbit).
   // One more: the globe-material-lighting switch cell's Grid globe material rig (rigs/globe-material-grid.mjs), tagged globe.
   // One more: the Draco truck and label of the Draco loader and settled-scan switch cells (rigs/draco-truck-label-pinned.mjs), tagged billboard.
-  total: 337,
+  // One more: the relief cell's land 50 m above the sea (rigs/water-proof-fft-relief-land.mjs, landing cell E-FFT-relief), tagged water.
+  total: 338,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -191,7 +192,8 @@ const REGISTRY_CENSUS = {
     // The Wave 12 8-biome matrix rig adds one (rigs/wave12-multi-biome-matrix.mjs).
     // The Wave 15 perf/visual gauntlet rig adds one (rigs/wave15-perf-visual-gauntlet.mjs).
     // MSFS showcase rig msfs-coastal-surf-reef adds 1 water rig.
-    water: 51,
+    // The relief cell's rig adds one (rigs/water-proof-fft-relief-land.mjs).
+    water: 52,
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
     // The placement grid, and the Draco truck with its label of the switch

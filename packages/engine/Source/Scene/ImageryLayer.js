@@ -82,6 +82,14 @@ import {
  */
 
 /**
+ * @typedef {ImageryLayer.ConstructorOptions} ImageryLayer.WorldImageryConstructorOptions
+ *
+ * Initialization options for ImageryLayer.fromWorldImagery
+ *
+ * @property {IonWorldImageryStyle} [options.style=IonWorldImageryStyle] The style of base imagery, only AERIAL, AERIAL_WITH_LABELS, and ROAD are currently supported.
+ */
+
+/**
  * An imagery layer that displays tiled image data from a single imagery provider
  * on a {@link Globe} or {@link Cesium3DTileset}.
  *

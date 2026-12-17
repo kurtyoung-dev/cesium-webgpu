@@ -1157,6 +1157,7 @@ Moon.Variant = Object.freeze({
    * 128 texels — 0.67 texels/px, i.e. under-resolved. Retained as the
    * low-bandwidth option (17.8 KB) and as the fallback if an application
    * prefers the historical look.
+   * @memberof Moon.Variant
    */
   SMALL: "SMALL",
   /**
@@ -1166,6 +1167,7 @@ Moon.Variant = Object.freeze({
    * approximate human vision. Bundled offline at 550 KB (JPEG q90 4:4:4) by
    * the reproducible pipeline at `Tools/moon-albedo-bake/`. The asset's terms
    * are stated in `LICENSE.md` → Bundled Engine Assets.
+   * @memberof Moon.Variant
    */
   LROC_COLOR_2K: "LROC_COLOR_2K",
 });

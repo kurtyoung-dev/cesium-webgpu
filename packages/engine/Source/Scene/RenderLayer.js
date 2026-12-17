@@ -276,21 +276,45 @@ class RenderLayer {
  * @enum {number}
  */
 RenderLayer.Order = Object.freeze({
-  /** Sky, atmosphere, sun, moon */
+  /**
+   * Sky, atmosphere, sun, moon
+   * @memberof RenderLayer.Order
+   */
   ENVIRONMENT: 0,
-  /** Globe / terrain surface tiles */
+  /**
+   * Globe / terrain surface tiles
+   * @memberof RenderLayer.Order
+   */
   GLOBE: 10,
-  /** Terrain classification overlays */
+  /**
+   * Terrain classification overlays
+   * @memberof RenderLayer.Order
+   */
   TERRAIN_CLASSIFICATION: 20,
-  /** 3D Tiles content */
+  /**
+   * 3D Tiles content
+   * @memberof RenderLayer.Order
+   */
   TILES_3D: 30,
-  /** Default layer for user primitives, GeoJSON, entities */
+  /**
+   * Default layer for user primitives, GeoJSON, entities
+   * @memberof RenderLayer.Order
+   */
   WORLD: 50,
-  /** Annotations, labels, billboards that should float above world */
+  /**
+   * Annotations, labels, billboards that should float above world
+   * @memberof RenderLayer.Order
+   */
   ANNOTATIONS: 70,
-  /** Translucent objects (when layer-based translucent separation is used) */
+  /**
+   * Translucent objects (when layer-based translucent separation is used)
+   * @memberof RenderLayer.Order
+   */
   TRANSLUCENT: 80,
-  /** Screen-space overlays */
+  /**
+   * Screen-space overlays
+   * @memberof RenderLayer.Order
+   */
   OVERLAY: 100,
 });
 

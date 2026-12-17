@@ -3256,6 +3256,7 @@ const BrightStarCatalog = Object.freeze({
   /**
    * Number of stars in the embedded subset.
    * @type {number}
+   * @private
    */
   count: data.length / STRIDE,
 });

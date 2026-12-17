@@ -301,6 +301,7 @@ const WasmLoader = Object.freeze({
    * @type {boolean}
    * @default false
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   * @private
    */
   get accelerationEnabled() {
     return WasmFeatureDetection.isAccelerationEnabled();

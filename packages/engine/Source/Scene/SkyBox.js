@@ -379,7 +379,9 @@ class SkyBox {
  */
 SkyBox.Variant = Object.freeze({
   /** Tycho catalogue skymap, faint Milky Way render. The historical default,
-   * superseded by `TYCHO_T5`; still bundled offline. */
+   * superseded by `TYCHO_T5`; still bundled offline.
+   * @memberof SkyBox.Variant
+   */
   TYCHO_T3: "TYCHO_T3",
   /**
    * Tycho catalogue skymap, bright Milky Way render. Was the default until
@@ -392,6 +394,7 @@ SkyBox.Variant = Object.freeze({
    * `TychoSkymapII.t5_16384x08192` equirectangular by the reproducible
    * pipeline at `Tools/skybox-bake/` (SMPTE gamma-1.8 → sRGB corrected). The
    * asset's terms are stated in `LICENSE.md` → Bundled Engine Assets.
+   * @memberof SkyBox.Variant
    */
   TYCHO_T5: "TYCHO_T5",
   /**
@@ -415,6 +418,7 @@ SkyBox.Variant = Object.freeze({
    *
    * `TYCHO_T5` remains bundled and selectable as the un-blurred reversal of
    * this bake, so the diffuse-only choice can be reversed without a re-bake.
+   * @memberof SkyBox.Variant
    */
   TYCHO_T5_DIFFUSE: "TYCHO_T5_DIFFUSE",
 });

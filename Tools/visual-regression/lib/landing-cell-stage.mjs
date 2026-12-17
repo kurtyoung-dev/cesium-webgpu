@@ -1,7 +1,7 @@
 /**
  * Stages any landing-cell rig on a CesiumViewer page, on either renderer: its
  * clock, its camera and every dial it declares, each read back.
- * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled; plus, through lib/landing-stage-extensions.mjs, the water and scene dials of lib/water-scene-dials.mjs (applied after the stage, before the reconstruction step and the wait) and an object-valued synthetic terrain of lib/synthetic-terrain-provider.mjs (installed before it), each read back into the same dials record; plus the scene's G-buffer normal overlay (debugShowGBufferNormals) and, in every answer, the GPU adapter's identity (gpuAdapter) and the scene's record of how its context was created (contextCreation); plus the refusal a WebGPU-only probe uses for a page that ran on another renderer (refuseRendererMismatch); the dial vocabulary and that refusal live in lib/landing-stage-contract.mjs and are re-exported here.
+ * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled; plus, through lib/landing-stage-extensions.mjs, the water and scene dials of lib/water-scene-dials.mjs (applied after the stage, before the reconstruction step and the wait) and an object-valued synthetic terrain of lib/synthetic-terrain-provider.mjs (installed before it), each read back into the same dials record; plus the scene's G-buffer normal overlay (debugShowGBufferNormals) and, in every answer, the GPU adapter's identity (gpuAdapter), the scene's record of how its context was created (contextCreation), the scene's frame number as the stage starts, before it pins anything (frameNumberAtStage), and the render-loop hold's record (renderLoopHold); plus the refusal a WebGPU-only probe uses for a page that ran on another renderer (refuseRendererMismatch); the dial vocabulary and that refusal live in lib/landing-stage-contract.mjs and are re-exported here.
  * @status ACTIVE
  *
  * WHY A NEW STAGE AND NOT `lib/cloud-rig-stage.mjs`. The landing cells span a
@@ -38,7 +38,14 @@
  * `scene.requestRenderMode` cleared, so the probe's frames are the only frames:
  * the settle, the startup timeline and the performance windows all render
  * explicitly at the pinned clock. A rig's `useDefaultRenderLoop` dial is
- * recorded but cannot turn the loop back on.
+ * recorded but cannot turn the loop back on. The answer's
+ * `frameNumberAtStage` is the scene's frame number as the stage starts, read
+ * before the loop is turned off and the clock and camera are pinned: the
+ * frames the page's own loop drew first (0 when it drew none, the case the
+ * identity cells' render-loop hold of `lib/landing-init-scripts.mjs` makes;
+ * the default-identity census reads NOT RUN on a page above 0). The answer's
+ * `renderLoopHold` copies the hold's record (the frame number and loop state
+ * at each assignment of `window.viewer`), or is null on a page without it.
  *
  * GLOBE MATERIAL. `globeMaterial` sets `globe.material` to a built-in
  * material type (`"WaterMask"` or `"Grid"`) or clears it (`"none"`), read
@@ -383,7 +390,9 @@ export function landingStagePayload(rig) {
  *   gpuAdapter: {available: boolean, vendor?: string, architecture?: string,
  *   device?: string, description?: string, isFallbackAdapter?: boolean|null,
  *   reason?: string},
- *   contextCreation: object|null, clock: object,
+ *   contextCreation: object|null, defaultRenderLoopWas: unknown,
+ *   frameNumberAtStage: number|null,
+ *   renderLoopHold: {assignments: object[]}|null, clock: object,
  *   camera: object, dials: Record<string, {requested: unknown,
  *   observed: unknown, applied: boolean, reason?: string}>,
  *   notApplied: string[], cloud: object|null}>}
@@ -432,6 +441,24 @@ export async function stageLandingCellInPage(payload) {
   const cssOf = (color) =>
     color && typeof color.toCssColorString === "function"
       ? color.toCssColorString()
+      : null;
+
+  // The frames the page drew before the stage pins the clock and camera: the
+  // scene's frame number now, before the loop is turned off and anything is
+  // pinned (0 on a page whose own loop never drew; null on a scene without a
+  // frame state). With it, what the render-loop hold recorded when the page
+  // assigned the Viewer (lib/landing-init-scripts.mjs), or null without it.
+  const frameStateAtStage = scene.frameState;
+  const frameNumberAtStage =
+    frameStateAtStage && typeof frameStateAtStage.frameNumber === "number"
+      ? frameStateAtStage.frameNumber
+      : null;
+  const holdState = root.__landingRenderLoopHold;
+  const renderLoopHold =
+    holdState && Array.isArray(holdState.assignments)
+      ? {
+          assignments: holdState.assignments.map((row) => ({ ...row })),
+        }
       : null;
 
   // The probe renders every frame; nothing else may.
@@ -878,6 +905,8 @@ export async function stageLandingCellInPage(payload) {
     gpuAdapter,
     contextCreation,
     defaultRenderLoopWas: loopWas,
+    frameNumberAtStage,
+    renderLoopHold,
     clock,
     camera: cameraRecord,
     dials,

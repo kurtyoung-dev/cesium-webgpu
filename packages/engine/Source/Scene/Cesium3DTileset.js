@@ -207,9 +207,15 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
     this._enablePick = false;
     this._enableDebugWireframe = false;
     this.show = true;
-    /** @type {Resource|undefined} */
+    /**
+     * @type {Resource|undefined}
+     * @ignore
+     */
     this._resource = undefined;
-    /** @type {Cesium3DTilesetStatistics|undefined} */
+    /**
+     * @type {Cesium3DTilesetStatistics|undefined}
+     * @ignore
+     */
     this._statistics = undefined;
     this._cullWithChildrenBounds = true;
     const resolvedOptions = initializeCesium3DTilesetCoreState(this, options);
@@ -315,7 +321,7 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
 
   /**
    * Perform any pass invariant tasks here. Called after the render pass.
-   * @internal
+   * @ignore
    * @param {FrameState} frameState
    */
   postPassesUpdate(frameState) {
@@ -339,7 +345,7 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
 
   /**
    * Perform any pass invariant tasks here. Called before any passes are executed.
-   * @internal
+   * @ignore
    * @param {FrameState} frameState
    */
   prePassesUpdate(frameState) {
@@ -421,7 +427,7 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
   }
 
   /**
-   * @internal
+   * @ignore
    * @param {FrameState} frameState
    */
   update(frameState) {
@@ -440,7 +446,7 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
   }
 
   /**
-   * @internal
+   * @ignore
    * @param {FrameState} frameState
    * @param {object} tilesetPassState
    */

@@ -436,10 +436,12 @@ for (const item of CASES) {
 // ---------------------------------------------------------------------------
 
 // The cells that existed before the switch cells, at the base tree: their
-// table entries, pages, plans and the replay key of every page.
-const EXISTING_CELLS_COUNT = 103;
+// table entries, pages, plans and the replay key of every page. E-FFT-relief
+// joined the table after them: the other 103 cells still read
+// 912de5197c2528c576497fba60536ea6e34d62e66a5dff7ec73bcd37cda568cf.
+const EXISTING_CELLS_COUNT = 104;
 const EXISTING_CELLS_FINGERPRINT =
-  "912de5197c2528c576497fba60536ea6e34d62e66a5dff7ec73bcd37cda568cf";
+  "749fb9b7dea60476804dd1cb40bfecebca92ed2375b4b10e46a7e55bd433a0b0";
 
 test("every cell that existed before is unchanged: entry, pages, plan and replay keys", () => {
   const rows = {};

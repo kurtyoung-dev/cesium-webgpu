@@ -406,6 +406,7 @@ let _heightmapBridgeInstance;
  * with Core's HeightmapTessellator without relying on side-effect imports.
  *
  * @returns {WasmHeightmapBridge}
+ * @private
  */
 export function ensureWasmHeightmapBridgeRegistered() {
   if (!_heightmapBridgeInstance || _heightmapBridgeInstance._isDestroyed) {

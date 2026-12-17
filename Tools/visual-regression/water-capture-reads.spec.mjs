@@ -25,6 +25,11 @@ import {
 
 const pairOf = (list, prefix, name) =>
   list.find((pair) => `${prefix}${pair.name}` === name);
+/** A relief land verdict reads its own land pair and every control page of the cell. */
+const reliefLand = (proof, pair) => [
+  pair.landPage,
+  ...proof.pairs.flatMap((p) => [p.landOffPage, p.seaPage, p.seaOffPage]),
+];
 const READS = Object.freeze([
   ["lid-red", ({ proof }) => [proof.redPage]],
   ["red", ({ page }) => [page]],
@@ -58,6 +63,29 @@ const READS = Object.freeze([
         pair.depthTestPage,
       ]);
     },
+  ],
+  [
+    "relief-globe-drawn-<pair>",
+    ({ proof, name }) => [
+      pairOf(proof.pairs, "relief-globe-drawn-", name).landOffPage,
+    ],
+  ],
+  [
+    "relief-ocean-drawn-<pair>",
+    ({ proof, name }) => {
+      const pair = pairOf(proof.pairs, "relief-ocean-drawn-", name);
+      return [pair.seaPage, pair.seaOffPage];
+    },
+  ],
+  [
+    "relief-agree-<pair>",
+    ({ proof, name }) =>
+      reliefLand(proof, pairOf(proof.pairs, "relief-agree-", name)),
+  ],
+  [
+    "relief-red-<pair>",
+    ({ proof, name }) =>
+      reliefLand(proof, pairOf(proof.pairs, "relief-red-", name)),
   ],
   ["ocean-every-frame", () => []],
   ["rebase-cascades", () => []],

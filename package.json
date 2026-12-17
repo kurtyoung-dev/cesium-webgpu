@@ -271,7 +271,7 @@
       "onnxruntime-web": {
         "protobufjs": "^7.6.4"
       },
-      "sharp": "0.35.4"
+      "sharp": "$sharp"
     },
     "allotment": {
       "use-resize-observer": {

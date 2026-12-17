@@ -3,7 +3,10 @@ import { RuntimeError } from "@cesium/core";
 import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmMvtBridge from "./WasmMvtBridge.js";
 
-/** @type {WasmMvtBridge|null} */
+/**
+ * @type {WasmMvtBridge|null}
+ * @private
+ */
 let _sharedMvtBridge = null;
 
 /**

@@ -689,6 +689,7 @@ export function updateUniforms(
  * @param {GPUBindGroup} bindGroup0
  * @param {GPUBindGroup} bindGroup1
  * @returns {WebGPUDrawCommand}
+ * @private
  */
 export function createDrawCommand(
   device,

@@ -1,6 +1,6 @@
 // landing-default-identity-census.spec.mjs - the landing probe compares what two identity pages loaded and computed.
 //
-// @purpose Node spec for the `requests` and `workers` page readers of the landing probe (URL classes without query text, the sorted class counts, the workers a page constructed), for the identity cells turning those readers on by themselves, and for the default-identity-census verdict: one table of cases (an extra or a missing request class, an extra worker, a blob worker on one side, an extra pipeline name or stable key, an extra census label, a token in a query string, a reader missing on either side, both sides empty, counts that differ alone) run by one loop against the real verdict, a self-comparison on every renderer, the readers and verdicts of a probe run over the fake browser, a non-identity page whose verdicts do not change, the GPU label class over every label shape the engine builds (a part that varies folds, a texture format, a sample count or a 2D/3D word is kept), and the option sets (every option of the probe is a parity option or an exempt one, a differing parity option is NOT RUN naming it).
+// @purpose Node spec for the `requests` and `workers` page readers of the landing probe (URL classes without query text, the sorted class counts, the workers a page constructed), for the identity cells turning those readers on by themselves, and for the default-identity-census verdict: one table of cases (an extra or a missing request class, an extra worker, a blob worker on one side, an extra pipeline name or stable key, an extra census label, a token in a query string, a reader missing on either side, both sides empty, counts that differ alone) run by one loop against the real verdict, a self-comparison on every renderer, the readers and verdicts of a probe run over the fake browser, a non-identity page whose verdicts do not change, the GPU label class over every label shape the engine builds (a part that varies folds, a texture format, a sample count or a 2D/3D word is kept), and the option sets (every option of the probe is a parity option or an exempt one, a differing parity option is NOT RUN naming it); and no frame before the pin: a page that drew before the stage pinned its clock and camera, or carries no frame number, reads NOT RUN naming the side and the count, the Batch 1724 intake against Batch 1723 at frame 0 (trimmed rows of the banked reports) still fails on all ten globe-bearing WebGPU pages naming the HydroFlowClipmap placeholder, a pair differing only by the Moon's seven rows fails naming them, and through the probe an identity page's own loop is held from the Viewer's assignment (frame 0 at the stage, the census compares) while a page without the hold drew its frames.
 // @status ACTIVE
 
 import assert from "node:assert/strict";
@@ -46,6 +46,7 @@ import {
 } from "./lib/landing-request-census.mjs";
 import { buildPipelineKeysRecord } from "./lib/landing-pipeline-keys.mjs";
 import { LANDING_CELLS } from "./lib/landing-cell-table.mjs";
+import { RENDER_LOOP_HOLD_MARKER } from "./lib/landing-init-scripts.mjs";
 
 let tempRoot;
 before(() => {
@@ -294,6 +295,10 @@ const BASE_LABELS = [
 /**
  * One identity page record, built the way the probe writes one: the request
  * record through the real listener, the others through their real builders.
+ * `stage` is the stage answer's part the verdicts read, beside the renderer it
+ * ran on: by default the page drew no frame before the pin
+ * (`frameNumberAtStage: 0`); `stage: {}` is a page from before the stage
+ * recorded the number.
  *
  * @param {object} [over]
  */
@@ -312,6 +317,7 @@ function pageOf(over = {}) {
     notRun = null,
     page = "scene",
     observed = null,
+    stage = { frameNumberAtStage: 0 },
   } = over;
   const readers = {
     requests: requestsRecordOf(requests),
@@ -349,6 +355,8 @@ function pageOf(over = {}) {
     page,
     kind: "capture",
     notRun,
+    // The stage answer names the renderer it ran on, as the real one does.
+    stage: { rendererType: renderer, ...stage },
     readers,
     census: {
       installed: true,
@@ -1101,6 +1109,317 @@ test("default-identity-census: a non-identity page's verdicts are the same with 
 });
 
 // ---------------------------------------------------------------------------
+// No frame before the pin: the guard, the negative control, no exemption.
+// ---------------------------------------------------------------------------
+
+/** The one census verdict of a tip page against a base page. */
+const censusOf = (tip, base) => {
+  const verdicts = defaultIdentityCensusVerdicts([tip], [base]);
+  assert.equal(verdicts.length, 1);
+  return verdicts[0];
+};
+
+test("default-identity-census: a page that drew before the pin, or carries no frame number, reads NOT RUN naming the side and the count, never a pass and never a set difference", () => {
+  // Both at frame 0 with the same sets: compared, and they pass.
+  const clean = censusOf(pageOf(), pageOf());
+  assert.equal(clean.pass, true, clean.reason);
+  assert.equal(clean.notRun, undefined);
+  // The tip drew 3 frames, the base 1, the base 2 with the tip 1; on each
+  // renderer, and with the same sets and with sets that differ.
+  const extraLabel = plus(BASE_LABELS, "texture:Moon texture");
+  const cases = [
+    {
+      tip: { frameNumberAtStage: 3 },
+      base: { frameNumberAtStage: 0 },
+      names: ["tip page drew 3 frames before the stage pinned"],
+    },
+    {
+      tip: { frameNumberAtStage: 0 },
+      base: { frameNumberAtStage: 1 },
+      names: ["base page drew 1 frame before the stage pinned"],
+    },
+    {
+      tip: { frameNumberAtStage: 1 },
+      base: { frameNumberAtStage: 2 },
+      names: [
+        "base page drew 2 frames before the stage pinned",
+        "tip page drew 1 frame before the stage pinned",
+      ],
+    },
+    {
+      tip: {},
+      base: { frameNumberAtStage: 0 },
+      names: ["tip page carries no frame number at the stage"],
+    },
+    {
+      tip: { frameNumberAtStage: 0 },
+      base: {},
+      names: ["base page carries no frame number at the stage"],
+    },
+  ];
+  for (const renderer of ["webgpu", "webgl"]) {
+    for (const { tip, base, names } of cases) {
+      for (const labels of [BASE_LABELS, extraLabel]) {
+        const what = `${renderer} tip ${JSON.stringify(tip)} base ${JSON.stringify(base)} labels ${labels.length}`;
+        const verdict = censusOf(
+          pageOf({ renderer, stage: tip, labels }),
+          pageOf({ renderer, stage: base }),
+        );
+        assert.equal(verdict.pass, false, what);
+        assert.equal(verdict.notRun, true, `${what}: ${verdict.reason}`);
+        assert.equal(verdict.differences, undefined, what);
+        for (const name of names) {
+          assert.ok(verdict.reason.includes(name), `${what}: ${name}`);
+        }
+      }
+    }
+  }
+});
+
+// The Batch 1724 intake against Batch 1723 (the prelim-r3 sitting's tip report
+// against its base, both banked in the worker archive): the ten globe-bearing
+// WebGPU identity pages, where the intake made its HydroFlowClipmap
+// placeholder after the stage on every page. The rows are the reports' own,
+// trimmed to what the verdict reads: each page keeps every row only one side
+// has, and the rows every page of both reports holds are cut to the
+// placeholder labels and a few of each kind (a row both sides hold makes no
+// difference). The differences are the ones the banked verdicts named.
+const HYDRO_LABEL = "buffer:HydroFlowClipmap disabled placeholder (80 B)";
+const MOON7 = Object.freeze({
+  labels: [
+    "buffer:Moon uniforms",
+    "texture:Moon normal map",
+    "texture:Moon normal placeholder (flat)",
+    "texture:Moon placeholder",
+    "texture:Moon texture",
+  ],
+  requests: [
+    [
+      "GET",
+      "xhr",
+      "/Build/CesiumUnminified/Assets/Textures/Moon/ldem_normal_1k.png",
+    ],
+    [
+      "GET",
+      "xhr",
+      "/Build/CesiumUnminified/Assets/Textures/Moon/lroc_color_poles_2k.jpg",
+    ],
+  ],
+});
+const INTAKE_COMMON = Object.freeze({
+  labels: [
+    "buffer:ClusteredLighting placeholder clusterAABBs",
+    "buffer:ClusteredLighting placeholder clusterLights",
+    "buffer:ClusteredLighting placeholder params (activeLightCount=0)",
+    "buffer:ClusteredLighting placeholder perClusterLightCount",
+    "buffer:ClusteredLighting placeholder perClusterLightIndices",
+    "buffer:Globe material placeholder UBO",
+    "buffer:Globe vector tile placeholder",
+    "buffer:LTC area lights placeholder",
+    "texture:Globe placeholder texture",
+    "texture:LTC LUT placeholder (1x1x2 rgba16float)",
+    "buffer:StarField uniforms",
+    "buffer:Sun uniforms",
+    "buffer:Terrain VB 0_0_0",
+    "computePipeline:BrdfLut compute",
+    "renderPipeline:Moon pipeline [bgra8unorm/depth24plus-stencil8]",
+    "renderPipeline:SkyAtmosphere fullscreen pipeline",
+  ],
+  requests: [
+    ["GET", "document", "/Apps/CesiumViewer/index.html"],
+    [
+      "GET",
+      "fetch",
+      "/Build/CesiumUnminified/Assets/Textures/SkyBox/tycho2t5_80_diffuse_px.jpg",
+    ],
+    ["GET", "script", "/Build/CesiumUnminified/Workers/chunk-{hash}.js"],
+    [
+      "GET",
+      "script",
+      "/Build/CesiumUnminified/Workers/createVerticesFromHeightmap.js",
+    ],
+    [
+      "GET",
+      "script",
+      "/Build/CesiumUnminified/Workers/incrementallyBuildTerrainPicker.js",
+    ],
+    [
+      "GET",
+      "script",
+      "/Build/CesiumUnminified/Workers/transferTypedArrayTest.js",
+    ],
+    ["GET", "script", "/Build/CesiumUnminified/index.js"],
+    [
+      "GET",
+      "xhr",
+      "/Build/CesiumUnminified/Assets/approximateTerrainHeights.json",
+    ],
+  ],
+  workers: [
+    ["/Build/CesiumUnminified/Workers/createVerticesFromHeightmap.js", 1],
+    ["/Build/CesiumUnminified/Workers/incrementallyBuildTerrainPicker.js", 1],
+    ["/Build/CesiumUnminified/Workers/transferTypedArrayTest.js", 1],
+  ],
+  pipelineNames: [
+    "Moon pipeline [bgra8unorm/depth24plus-stencil8]",
+    "StarField pipeline [bgra8unorm/depth24plus-stencil8]",
+    "Sun pipeline [bgra8unorm/depth24plus-stencil8, alphaBlend]",
+  ],
+  pipelineStableKeys: [
+    "Moon pipeline [bgra8unorm/depth24plus-stencil8]|ms:4|df:depth24plus-stencil8|tg:0:bgra8unorm:15:add.one.zero/add.one.zero,1:rgba16float:0:-|vx:0:12/vertex/[0@0/float32x3]|pl:#|pr:triangle-list/back///0|dz:0/less-equal/0/0/0////|mx:/0|vc:OVR_FAR_DEPTH_NDC=1|fc:OVR_FAR_DEPTH_NDC=1|sh:#.vs/#.fs",
+    "StarField pipeline [bgra8unorm/depth24plus-stencil8]|ms:4|df:depth24plus-stencil8|tg:0:bgra8unorm:15:add.one.one/add.one.one,1:rgba16float:0:-|vx:0:32/instance/[0@0/float32x3;1@12/float32;2@16/float32x3;3@28/float32]|pl:#|pr:triangle-list/none///0|dz:0/less-equal/0/0/0////|mx:/0|vc:OVR_FAR_DEPTH_NDC=1|sh:#.vertexMain/#.fragmentMain",
+    "Sun pipeline [bgra8unorm/depth24plus-stencil8, alphaBlend]|ms:4|df:depth24plus-stencil8|tg:0:bgra8unorm:15:add.src-alpha.one-minus-src-alpha/add.one.one-minus-src-alpha,1:rgba16float:0:-|vx:0:8/vertex/[0@0/float32x2]|pl:#|pr:triangle-list/none///0|dz:0/less-equal/0/0/0////|mx:/0|vc:OVR_FAR_DEPTH_NDC=1|sh:#.vs/#.fs",
+  ],
+});
+// What the banked verdicts named, verbatim.
+const HYDRO_ONLY_DIFFERENCES = [
+  "GPU census label only on tip: buffer:HydroFlowClipmap disabled placeholder ({n} B)",
+];
+const moonDifferences = (side) => [
+  `request class only on ${side}: GET xhr /Build/CesiumUnminified/Assets/Textures/Moon/ldem_normal_1k.png`,
+  `request class only on ${side}: GET xhr /Build/CesiumUnminified/Assets/Textures/Moon/lroc_color_poles_2k.jpg`,
+  "GPU census label only on tip: buffer:HydroFlowClipmap disabled placeholder ({n} B)",
+  `GPU census label only on ${side}: buffer:Moon uniforms`,
+  `GPU census label only on ${side}: texture:Moon normal map`,
+  `GPU census label only on ${side}: texture:Moon normal placeholder (flat)`,
+  `GPU census label only on ${side}: texture:Moon placeholder`,
+  `GPU census label only on ${side}: texture:Moon texture`,
+];
+// Each page: cell, page, the side its Moon rows were on (null: neither) and
+// the differences the banked verdict named.
+const INTAKE_PAGES = [
+  ["E-D", "scene", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-D-HDR", "scene", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-ID-2d", "scene", "base", moonDifferences("base")],
+  ["E-ID-cv", "scene", "base", moonDifferences("base")],
+  ["E-ID-model", "control", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-ID-model", "subject", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-ID-tileset", "control", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-ID-tileset", "subject", "tip", moonDifferences("tip")],
+  ["E-ID-classification", "control", null, HYDRO_ONLY_DIFFERENCES],
+  ["E-ID-classification", "subject", null, HYDRO_ONLY_DIFFERENCES],
+];
+
+/**
+ * A WebGPU identity page record of the trimmed reports: the common rows plus
+ * `labels` and `requests`, with the stage answer `stage`.
+ */
+function intakePage({ cell, page, labels = [], requests = [], stage }) {
+  const classes = [...INTAKE_COMMON.requests, ...requests].map(
+    ([method, resourceType, cls]) => ({
+      method,
+      resourceType,
+      class: cls,
+      count: 1,
+    }),
+  );
+  return {
+    run: 0,
+    cell,
+    renderer: "webgpu",
+    page,
+    kind: "capture",
+    notRun: null,
+    stage: { rendererType: "webgpu", ...stage },
+    readers: {
+      requests: { available: true, total: classes.length, classes },
+      workers: {
+        available: true,
+        classes: INTAKE_COMMON.workers.map(([cls, count]) => ({
+          class: cls,
+          count,
+        })),
+        count: INTAKE_COMMON.workers.length,
+        unseen: [],
+      },
+      pipelineKeys: {
+        available: true,
+        names: [...INTAKE_COMMON.pipelineNames],
+        stableKeys: [...INTAKE_COMMON.pipelineStableKeys],
+      },
+    },
+    census: {
+      byLabel: Object.fromEntries(
+        [...INTAKE_COMMON.labels, ...labels].map((label) => [
+          label,
+          { created: 1 },
+        ]),
+      ),
+    },
+  };
+}
+
+/** The intake (tip) and Batch 1723 (base) pages, each side with `stage`. */
+function intakeReports(stage) {
+  const side = (which) =>
+    INTAKE_PAGES.map(([cell, page, moonOn]) =>
+      intakePage({
+        cell,
+        page,
+        stage,
+        labels: [
+          ...(which === "tip" ? [HYDRO_LABEL] : []),
+          ...(moonOn === which ? MOON7.labels : []),
+        ],
+        requests: moonOn === which ? MOON7.requests : [],
+      }),
+    );
+  return { tip: side("tip"), base: side("base") };
+}
+
+test("default-identity-census: the negative control, the Batch 1724 intake against Batch 1723 at frame 0, still fails on all ten pages naming the HydroFlowClipmap placeholder", () => {
+  const { tip, base } = intakeReports({ frameNumberAtStage: 0 });
+  const verdicts = defaultIdentityCensusVerdicts(tip, base);
+  assert.equal(verdicts.length, 10);
+  for (const [index, verdict] of verdicts.entries()) {
+    const [cell, page, , named] = INTAKE_PAGES[index];
+    assert.equal(verdict.id, ID(page, "webgpu", cell, 0));
+    assert.equal(verdict.pass, false, verdict.id);
+    assert.equal(verdict.notRun, undefined, `${verdict.id}: ${verdict.reason}`);
+    assert.ok(
+      verdict.differences.includes(HYDRO_ONLY_DIFFERENCES[0]),
+      `${verdict.id} names the placeholder`,
+    );
+    assert.deepEqual(verdict.differences, named, verdict.id);
+  }
+  // As banked (no frame number on either side) every page reads NOT RUN.
+  const banked = intakeReports({});
+  for (const verdict of defaultIdentityCensusVerdicts(
+    banked.tip,
+    banked.base,
+  )) {
+    assert.equal(verdict.notRun, true, verdict.id);
+    assert.match(verdict.reason, /base page carries no frame number/);
+    assert.match(verdict.reason, /tip page carries no frame number/);
+  }
+});
+
+test("default-identity-census: no exemption, a pair that differs only by the Moon's seven rows at frame 0 fails naming the seven", () => {
+  const stage = { frameNumberAtStage: 0 };
+  const plain = intakePage({ cell: "E-D", page: "scene", stage });
+  const moon = intakePage({
+    cell: "E-D",
+    page: "scene",
+    stage,
+    labels: MOON7.labels,
+    requests: MOON7.requests,
+  });
+  for (const [tip, base, side] of [
+    [plain, moon, "base"],
+    [moon, plain, "tip"],
+  ]) {
+    const verdict = censusOf(tip, base);
+    assert.equal(verdict.pass, false);
+    assert.equal(verdict.notRun, undefined, verdict.reason);
+    assert.deepEqual(
+      verdict.differences,
+      moonDifferences(side).filter((row) => !row.includes("HydroFlowClipmap")),
+    );
+    assert.equal(verdict.differences.length, 7);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Through the probe, over the fake browser.
 // ---------------------------------------------------------------------------
 
@@ -1297,6 +1616,91 @@ test("through the probe: a base report taken without the readers reads NOT RUN, 
       verdict.reason,
       /base page carries no record of the requests reader/,
     );
+  }
+});
+
+// The page's own render loop, as CesiumWidget runs it: once the page has
+// assigned its Viewer, each animation frame draws (the scene's frame number
+// goes up) only while `useDefaultRenderLoop` is true.
+const OWN_LOOP_FRAMES = 4;
+const OWN_LOOP_PAGE_CODE = `
+  globalThis.viewer = globalThis.__appViewer;
+  for (let frame = 0; frame < ${OWN_LOOP_FRAMES}; frame++) {
+    const viewer = globalThis.viewer;
+    if (viewer.useDefaultRenderLoop === true) {
+      viewer.scene.frameState.frameNumber++;
+    }
+  }`;
+
+/** The e2e fake whose page assigns a Viewer with its loop on, then runs it. */
+const ownLoopFake = () => {
+  const fake = e2eFake();
+  return {
+    ...fake,
+    readerWorld: () => {
+      const { viewer, ...world } = fake.readerWorld();
+      viewer.useDefaultRenderLoop = true;
+      viewer.scene.requestRenderMode = true;
+      viewer.scene.frameState = { frameNumber: 0 };
+      return { ...world, __appViewer: viewer };
+    },
+    onPageLoad: (sandbox) => {
+      fake.onPageLoad(sandbox);
+      vm.runInContext(OWN_LOOP_PAGE_CODE, sandbox);
+    },
+  };
+};
+
+test("through the probe: an identity page holds its own loop from the Viewer's assignment, the stage records frame 0 and the census compares; a page without the hold drew its frames", async () => {
+  const ran = await p14Run(
+    "e2e-hold",
+    ["--cells", "E-D,E-F", "--no-wait-pipelines"],
+    ownLoopFake(),
+  );
+  const holdScripts = ran.log.scripts.filter(
+    (script) =>
+      typeof script?.content === "string" &&
+      script.content.includes(RENDER_LOOP_HOLD_MARKER),
+  );
+  assert.ok(holdScripts.length > 0, "the hold was installed");
+  for (const renderer of ["webgl", "webgpu"]) {
+    const identity = pageIn(ran.report, "E-D", renderer);
+    assert.ok(identity, `E-D on ${renderer}`);
+    assert.equal(identity.stage.frameNumberAtStage, 0, renderer);
+    assert.deepEqual(identity.stage.renderLoopHold, {
+      assignments: [
+        {
+          at: "viewer-assigned",
+          frameNumber: 0,
+          defaultRenderLoopWas: true,
+          requestRenderModeWas: true,
+          held: true,
+        },
+      ],
+    });
+  }
+  // The flight cell is not an identity cell: no hold, and its page's own
+  // loop drew every frame before the stage.
+  const flights = ran.report.pages.filter((page) => page.cell === "E-F");
+  assert.ok(flights.length > 0);
+  for (const flight of flights) {
+    assert.equal(flight.stage.frameNumberAtStage, OWN_LOOP_FRAMES);
+    assert.equal(flight.stage.renderLoopHold, null);
+  }
+  // Against a base report of the same build, the held pages are compared and
+  // pass.
+  const baseFile = `${tempRoot}/e2e-hold/out/landing-cells-report.json`;
+  const tip = await p14Run(
+    "e2e-hold-tip",
+    ["--cells", "E-D", "--no-wait-pipelines", "--base-report", baseFile],
+    ownLoopFake(),
+  );
+  const census = tip.verdicts.filter((v) =>
+    v.id.endsWith(DEFAULT_IDENTITY_CENSUS_VERDICT),
+  );
+  assert.equal(census.length, 2);
+  for (const verdict of census) {
+    assert.equal(verdict.pass, true, `${verdict.id}: ${verdict.reason}`);
   }
 });
 

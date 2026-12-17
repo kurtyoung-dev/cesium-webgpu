@@ -1470,13 +1470,17 @@ async function generateCesiumTypeScriptDefinitions() {
   // API Extractor adds a _2 suffix to declarations whose names match a global, such as
   // DOM's Event, and exports them as `export { Event_2 as Event }`. Restore the names
   // so hovers and error messages show them, unless the file refers to the global too.
+  // Comments are removed before the search: the generated declarations continue a
+  // description on lines without a leading `*`, and its words are not references.
+  // Some of the renamed exports are written indented.
   let source = readFileSync("Source/Cesium.d.ts").toString();
   const renamedExports = Array.from(
-    source.matchAll(/^export \{ (\w+)_2 as \1 \};?$/gm),
+    source.matchAll(/^[ \t]*export \{ (\w+)_2 as \1 \};?$/gm),
   );
   const codeLines = source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
     .split("\n")
-    .filter((line) => !/^\s*(\*|\/\*\*|\/\/)/.test(line));
+    .map((line) => line.replace(/\/\/.*$/, ""));
   for (const [exportLine, name] of renamedExports) {
     const reference = new RegExp(`(^|[^\\w.$])${name}\\b`);
     const otherReference = codeLines.find(

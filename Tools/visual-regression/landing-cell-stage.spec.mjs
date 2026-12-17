@@ -1,6 +1,6 @@
 // landing-cell-stage.spec.mjs - lane KT round 2 (Nurn). Pure Node: no browser, no GPU.
 //
-// @purpose Exercises landing-cell-stage.mjs in Node against real rigs and synthetic payloads, asserting payload construction, dial vocabulary and partition, the globeMaterial dial and the cloudsEnabled derivation, the stage answer's gpuAdapter (with its isFallbackAdapter flag) and contextCreation, the debugShowGBufferNormals scene dial, the renderer-mismatch refusal and the stage's re-exports of what moved to lib/landing-stage-contract.mjs (S12, with inertness mutants of the adapter read, the fallback flag, the overlay dial and the re-export); the dial-application, ocean, kernel and mode groups live in the sibling parts.
+// @purpose Exercises landing-cell-stage.mjs in Node against real rigs and synthetic payloads, asserting payload construction, dial vocabulary and partition, the globeMaterial dial and the cloudsEnabled derivation, the stage answer's gpuAdapter (with its isFallbackAdapter flag), contextCreation, frameNumberAtStage and renderLoopHold, the debugShowGBufferNormals scene dial, the renderer-mismatch refusal and the stage's re-exports of what moved to lib/landing-stage-contract.mjs (S12, with inertness mutants of the adapter read, the fallback flag, the overlay dial and the re-export); the dial-application, ocean, kernel and mode groups live in the sibling parts.
 // @status ACTIVE
 //
 // Written from BEHAVIOUR_CELOS.md covering behaviours S1, S2, S3, S4, and S5.
@@ -47,6 +47,7 @@ test.afterEach(() => {
   delete globalThis.__cloudProbe;
   delete globalThis._webgpuGlobeDebugMode;
   delete globalThis.__webgpuGlobeFragmentDebugRegistry;
+  delete globalThis.__landingRenderLoopHold;
 });
 
 // -----------------------------------------------------------------------------
@@ -551,6 +552,36 @@ test("D1: the stage answer carries the scene's record of how the context was cre
   assert.equal(creation.fallback.stage, "requestDevice");
   assert.equal(creation.attempts.length, 2);
   assert.equal(creation.attempts[1].stage, null);
+});
+
+test("D1: the stage answer carries the scene's frame number as the stage found it (null without a frame state) and a copy of the render-loop hold's record (null without the hold)", async () => {
+  for (const frameNumber of [0, 7]) {
+    const viewer = createFakeViewer();
+    viewer.scene.frameState = { frameNumber };
+    const staged = await stageOn(viewer);
+    assert.equal(staged.frameNumberAtStage, frameNumber);
+    assert.equal(staged.renderLoopHold, null);
+    // The same answer turned the page's loop off and froze its clock.
+    assert.equal(viewer.useDefaultRenderLoop, false);
+    assert.equal(staged.clock.frozen, true);
+  }
+  assert.equal((await stageOn(createFakeViewer())).frameNumberAtStage, null);
+  const row = {
+    at: "viewer-assigned",
+    frameNumber: 0,
+    defaultRenderLoopWas: true,
+    requestRenderModeWas: true,
+    held: true,
+  };
+  globalThis.__landingRenderLoopHold = { installed: true, assignments: [row] };
+  const held = createFakeViewer();
+  held.useDefaultRenderLoop = false;
+  held.scene.frameState = { frameNumber: 0 };
+  const staged = await stageOn(held);
+  assert.deepEqual(staged.renderLoopHold, { assignments: [row] });
+  assert.equal(staged.defaultRenderLoopWas, false);
+  globalThis.__landingRenderLoopHold.assignments[0].frameNumber = 9;
+  assert.equal(staged.renderLoopHold.assignments[0].frameNumber, 0);
 });
 
 // R-3: the adapter read carries the adapter's own fallback flag.

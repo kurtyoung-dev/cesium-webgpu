@@ -34,6 +34,7 @@ import {
   pagesOfCell,
 } from "./lib/landing-cell-table.mjs";
 import {
+  RENDER_LOOP_HOLD_INIT_SOURCE,
   installReaderInitScripts,
   readReaderRecords,
 } from "./lib/landing-init-scripts.mjs";
@@ -275,33 +276,49 @@ const IDENTITY_READERS_ON_THE_FAKE = {
 
 /**
  * The old golden plus the stated delta: every page of an identity cell gains
- * the `readers` record of IDENTITY_READERS_ON_THE_FAKE, and the worker census
- * init script comes in front of that page's onmessage sentinel.
+ * the `readers` record of IDENTITY_READERS_ON_THE_FAKE, the worker census
+ * init script comes in front of that page's onmessage sentinel and the
+ * render-loop hold's init script after it; and every staged page's stage
+ * answer gains `frameNumberAtStage` (0: the fake page drew no frame before the
+ * stage) and `renderLoopHold` (the hold's record on an identity page, empty
+ * because the fake world assigns no Viewer; null on any other page).
  */
 function goldenWithIdentityDelta(golden) {
   const expected = structuredClone(golden);
   let identityPages = 0;
   for (const page of expected.report.pages) {
-    if (LANDING_CELLS[page.cell]?.identity === true) {
+    const identity = LANDING_CELLS[page.cell]?.identity === true;
+    if (identity) {
       assert.equal(page.readers, undefined, "the old golden has no readers");
       page.readers = structuredClone(IDENTITY_READERS_ON_THE_FAKE);
       identityPages++;
     }
+    if (page.stage) {
+      assert.equal(page.stage.frameNumberAtStage, undefined);
+      page.stage.frameNumberAtStage = 0;
+      page.stage.renderLoopHold = identity ? { assignments: [] } : null;
+    }
   }
   const sentinel = sha(String(installOnmessageSentinel));
   const census = sha(WORKER_CENSUS_INIT_SOURCE);
+  const hold = sha(RENDER_LOOP_HOLD_INIT_SOURCE);
   const digests = [];
   let inserted = 0;
   for (const digest of expected.scriptDigests) {
     if (digest === sentinel) {
-      digests.push(census);
+      digests.push(census, digest, hold);
       inserted++;
+    } else {
+      digests.push(digest);
     }
-    digests.push(digest);
   }
-  assert.equal(inserted, identityPages, "one census script per identity page");
+  assert.equal(
+    inserted,
+    identityPages,
+    "one census script and one render-loop hold per identity page",
+  );
   expected.scriptDigests = digests;
-  expected.scriptCount += inserted;
+  expected.scriptCount += 2 * inserted;
   return { expected, identityPages };
 }
 

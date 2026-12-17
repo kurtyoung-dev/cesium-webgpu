@@ -23,6 +23,11 @@
  * the dial when the import resolves, and the row says so (`heldRenderLoop`).
  * The row records the scene's frame number at that moment.
  *
+ * ONE ASSIGNMENT, EVERY ACCESSOR. The init script chains to a `window.viewer`
+ * accessor already present (the identity cells' render-loop hold of
+ * `lib/landing-init-scripts.mjs`, which chains the same way), so a page with
+ * both gets both, whichever script was installed first.
+ *
  * THE OFF PAGE CARRIES NO DIAL. A switch cell's `off` page stages its rig
  * exactly as the rig alone; the probe reads the group's switch on it with
  * {@link readSwitchState}, which sets nothing, so the instrument verdict can
@@ -500,14 +505,22 @@ export function installSwitchDialsInit(arg) {
       };
     }
   };
-  let held;
+  // The accessor present before this script (the render-loop hold of
+  // lib/landing-init-scripts.mjs, when it was installed first) is chained, so
+  // one assignment reaches both; a plain value present is kept.
+  const previous = Object.getOwnPropertyDescriptor(w, "viewer");
+  const chained = !!previous && (!!previous.get || !!previous.set);
+  let held = previous && !chained ? previous.value : undefined;
   Object.defineProperty(w, "viewer", {
     configurable: true,
     enumerable: true,
     get() {
-      return held;
+      return chained && previous.get ? previous.get.call(w) : held;
     },
     set(value) {
+      if (chained && previous.set) {
+        previous.set.call(w, value);
+      }
       held = value;
       if (!value || state.assigned === true) {
         return;

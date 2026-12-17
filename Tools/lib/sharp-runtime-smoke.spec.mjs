@@ -14,9 +14,13 @@
 //
 // Each version in isolation passed, and the reverse load order passed. Only
 // newer-then-older failed. The repair is the `@huggingface/transformers@4.2.0`
-// -> `sharp 0.35.4` override in the root manifest, which collapses both
-// contexts onto one installed copy. This smoke is that override's canary: with
-// the override removed, npm nests 0.34.5 again and this file goes RED.
+// -> `"sharp": "$sharp"` override in the root manifest: Transformers' Sharp
+// follows the root devDependency's own range, which collapses both contexts
+// onto one installed copy. The override first pinned `0.35.4` exactly; once
+// the root range resolved 0.35.6, a fresh install nested 0.35.4 beside it
+// and this file went RED on its one-libvips check (both contexts' pixel
+// tests still passed). This smoke is that override's canary:
+// with the override removed, npm nests 0.34.5 again and this file goes RED.
 //
 // RR-2026-09-08-1 also records a second, independent defect that this file
 // works around rather than hides: **both** installed Sharp versions execute

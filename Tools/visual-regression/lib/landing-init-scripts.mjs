@@ -1,7 +1,7 @@
 /**
  * The page init scripts a landing cell's page needs, installed in one place,
  * and the records the opt-in ones leave to read back.
- * @purpose Installs the init scripts a landing cell's page runs before any page script (the WebGPU error gate, the GPU device census, the cloud probe harness, and for a cell that opts in the bind-group-layout census, the default-limits device dial, the engine engagement flags, the cloud reconstruction timeline and the cloud lifecycle recorder of lib/cloud-lifecycle-steps.mjs) and reads the opt-in records back (readCellInitRecords, the cloud lifecycle step last, since its teardown destroys the viewer), installs and reads the --readers page readers (installReaderInitScripts, readReaderRecords), so the probe holds no per-script branching and a cell without an opt-in field installs no new script and gets no new record field.
+ * @purpose Installs the init scripts a landing cell's page runs before any page script (the WebGPU error gate, the GPU device census, the cloud probe harness, and for a cell that opts in the bind-group-layout census, the default-limits device dial, the engine engagement flags, the cloud reconstruction timeline and the cloud lifecycle recorder of lib/cloud-lifecycle-steps.mjs) and reads the opt-in records back (readCellInitRecords, the cloud lifecycle step last, since its teardown destroys the viewer), installs and reads the --readers page readers (installReaderInitScripts, readReaderRecords), so the probe holds no per-script branching and a cell without an opt-in field installs no new script and gets no new record field; plus, for an identity cell, the render-loop hold (installRenderLoopHold): an init script that turns the Viewer's own render loop and request-render mode off the moment the page assigns `window.viewer`, chained to any `window.viewer` accessor another init script holds, and records the scene's frame number at each assignment.
  * @status ACTIVE
  *
  * OPT-INS ARE CELL TABLE FIELDS. `layoutCensus` (a non-empty list of bind
@@ -9,6 +9,22 @@
  * `deviceLimits: "webgpu-default"` installs `lib/device-limits-dial.mjs`. Both
  * go in front of the page's own scripts, because a layout created or a device
  * requested before the script ran would be invisible to it.
+ *
+ * THE RENDER-LOOP HOLD (identity cells). The CesiumViewer page builds its
+ * Viewer with the default render loop on, so without the hold it draws frames
+ * at its own clock and home camera until the stage turns the loop off, and
+ * what those frames create (textures, requests, pipelines) differs from run to
+ * run. The hold holds `window.viewer` as an accessor: when the page assigns a
+ * Viewer, the script sets `useDefaultRenderLoop` and
+ * `scene.requestRenderMode` false before the loop's first animation frame and
+ * records the scene's frame number then, in `__landingRenderLoopHold`. Every
+ * assignment is held (a renderer switch assigns a new Viewer). Two
+ * `Object.defineProperty` accessors on one name do not compose, so the hold
+ * reads the descriptor present when it installs and chains to it: the setter
+ * passes the value on to the earlier setter and the getter reads through the
+ * earlier getter, so the switch dials' init script
+ * (`lib/landing-switch-dials.mjs`, which chains the same way) and the hold
+ * both act on one assignment whichever is installed first.
  *
  * @module Tools/visual-regression/lib/landing-init-scripts
  */
@@ -83,6 +99,112 @@ export function wantsReconstructionTimeline(cell) {
  */
 export function wantsCloudStartupTrace(cell) {
   return cell?.cloudStartupTrace === true;
+}
+
+/** The global the render-loop hold keeps its record in (the fake browser's marker). */
+export const RENDER_LOOP_HOLD_MARKER = "__landingRenderLoopHold";
+
+/**
+ * Whether a cell's page holds the Viewer's own render loop from the moment the
+ * page assigns `window.viewer`: every identity cell.
+ *
+ * @param {object} cell A landing cell table entry.
+ * @returns {boolean}
+ */
+export function wantsRenderLoopHold(cell) {
+  return cell?.identity === true;
+}
+
+/**
+ * PAGE SIDE (init script). Hold `window.viewer` as an accessor, chained to the
+ * accessor already present, and on every assignment of a Viewer turn its
+ * default render loop and the scene's request-render mode off, recording the
+ * scene's frame number at that moment in `__landingRenderLoopHold.assignments`.
+ * Self-contained.
+ */
+export function installRenderLoopHoldInit() {
+  const w = /** @type {any} */ (globalThis);
+  const state = w.__landingRenderLoopHold || (w.__landingRenderLoopHold = {});
+  if (state.installed === true) {
+    return;
+  }
+  state.installed = true;
+  state.assignments = state.assignments || [];
+  const errorText = (error) =>
+    String(error && error.message ? error.message : error);
+  const holdLoop = (viewer, at) => {
+    const scene = viewer.scene;
+    const frameState = scene && scene.frameState;
+    const row = {
+      at,
+      frameNumber:
+        frameState && typeof frameState.frameNumber === "number"
+          ? frameState.frameNumber
+          : null,
+      defaultRenderLoopWas:
+        typeof viewer.useDefaultRenderLoop === "boolean"
+          ? viewer.useDefaultRenderLoop
+          : null,
+      requestRenderModeWas:
+        scene && typeof scene.requestRenderMode === "boolean"
+          ? scene.requestRenderMode
+          : null,
+    };
+    try {
+      viewer.useDefaultRenderLoop = false;
+      if (scene) {
+        scene.requestRenderMode = false;
+      }
+    } catch (error) {
+      row.reason = `assignment threw: ${errorText(error)}`;
+    }
+    row.held =
+      viewer.useDefaultRenderLoop === false &&
+      (!scene || scene.requestRenderMode === false);
+    state.assignments.push(row);
+  };
+  // The accessor (or value) present before this script: chained, never lost.
+  const previous = Object.getOwnPropertyDescriptor(w, "viewer");
+  const chained = !!previous && (!!previous.get || !!previous.set);
+  let held = previous && !chained ? previous.value : undefined;
+  if (held && typeof held === "object") {
+    holdLoop(held, "install");
+  }
+  Object.defineProperty(w, "viewer", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return chained && previous.get ? previous.get.call(w) : held;
+    },
+    set(value) {
+      if (chained && previous.set) {
+        previous.set.call(w, value);
+      }
+      held = value;
+      if (value && typeof value === "object") {
+        holdLoop(value, "viewer-assigned");
+      }
+    },
+  });
+}
+
+/** The render-loop hold as init-script source text. */
+export const RENDER_LOOP_HOLD_INIT_SOURCE = `(${installRenderLoopHoldInit.toString()})();`;
+
+/**
+ * Install the render-loop hold on a cell's page before it loads, when the cell
+ * wants it ({@link wantsRenderLoopHold}); otherwise install nothing.
+ *
+ * @param {object} page A Playwright page.
+ * @param {object} cell A landing cell table entry.
+ * @returns {Promise<boolean>} Whether the hold was installed.
+ */
+export async function installRenderLoopHold(page, cell) {
+  if (!wantsRenderLoopHold(cell)) {
+    return false;
+  }
+  await page.addInitScript({ content: RENDER_LOOP_HOLD_INIT_SOURCE });
+  return true;
 }
 
 /**

@@ -1959,7 +1959,7 @@ interface X extends AmbientShape {}
 CesiumJS uses `@private` to mean "not in the published API" but TypeScript correctly interprets it as class-scoped visibility. If a JS method is called cross-module:
 
 - **Tactical:** declare it `public` in a co-located `.d.ts`.
-- **Strategic:** change the JSDoc tag to `@internal` — zero runtime change, preserves doc-strip intent, avoids the TS visibility trap.
+- **Strategic:** change the JSDoc tag to `@ignore` — zero runtime change, keeps the member out of the docs and the generated typings, avoids the TS visibility trap. Not `@internal`: `Tools/jsdoc/cesiumTags.js` defines it twice and the later, upstream definition wins (a real export of its own package), so an `@internal` member is emitted into `packages/engine/index.d.ts`, where a type the typings cannot name fails `npm run build-ts`.
 
 ### Don't trim WIP-module interfaces during cast cleanup
 
