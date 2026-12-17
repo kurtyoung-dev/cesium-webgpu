@@ -48,6 +48,10 @@ struct VertexOutput {
   @location(5) normalWS: vec3<f32>,
   @location(6) vHidden: f32,
 //>>endif
+//>>ifdef POINT_CLOUD_EDL_DEPTH
+  // Positive eye-space distance to the point center, for eye-dome lighting.
+  @location(7) eyeDepth: f32,
+//>>endif
 };
 
 struct Uniforms {
@@ -167,11 +171,21 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   if (u.logDepth.w > 0.5) {
     output.position = csm_updatePositionDepth(output.position);
   }
+//>>ifdef POINT_CLOUD_EDL_DEPTH
+  // clipPos.w is the positive eye-space distance for a perspective projection.
+  output.eyeDepth = clipPos.w;
+//>>endif
   return output;
 }
 
 struct FragOut {
   @location(0) color: vec4<f32>,
+//>>ifdef POINT_CLOUD_EDL_DEPTH
+  // Eye-dome lighting's second target: the positive eye depth, which drives
+  // the edge shading, and the device depth this fragment writes, which the
+  // composite replays so the scene still occludes the points.
+  @location(1) eyeDepthAndDeviceDepth: vec2<f32>,
+//>>endif
   @builtin(frag_depth) depth: f32,
 }
 
@@ -318,7 +332,13 @@ fn fragmentMain(input: VertexOutput) -> FragOut {
   if (u.logDepth.w > 0.5) {
     fragDepth = csm_writeLogDepth(input.vLogDepth, u.logDepth.z);
   }
-  return FragOut(finalColor, fragDepth);
+  var fragOut: FragOut;
+  fragOut.color = finalColor;
+//>>ifdef POINT_CLOUD_EDL_DEPTH
+  fragOut.eyeDepthAndDeviceDepth = vec2<f32>(max(input.eyeDepth, 1.0e-4), fragDepth);
+//>>endif
+  fragOut.depth = fragDepth;
+  return fragOut;
 }
 
 // Per-point motion-vector emission for animated point clouds: rasterizes the

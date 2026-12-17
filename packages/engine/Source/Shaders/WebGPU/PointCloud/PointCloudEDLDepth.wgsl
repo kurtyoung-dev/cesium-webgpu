@@ -14,8 +14,12 @@
 // The @location(1) output + the pack write are gated behind the
 // POINT_CLOUD_EDL_DEPTH define. When the define is clear the shader is
 // byte-identical to a single-target color shader — the //>>else branch strips
-// the second output entirely. Only WebGPUPointCloudEyeDomeLighting compiles
-// this shader (with the define set) into the off-screen depth pipeline.
+// the second output entirely. Only the GPU-LOD replay draws with this shader
+// (`vertexMainLOD`, with the define set; WebGPUPointCloudEDLReplay.ts). An
+// ordinary point cloud replays through POINT_CLOUD_WGSL itself under the same
+// define, so it keeps the cloud's normal shading, style, clipping and shadows.
+// The GPU-LOD draw has no normals, style or shadows either, but it clips; this
+// shader does not, so a GPU-LOD cloud's replay ignores its clipping planes.
 
 struct VertexInput {
   @location(0) quadVertex: vec2<f32>,
@@ -37,11 +41,12 @@ struct VertexOutput {
   @location(4) eyeDepth: f32,
 };
 
-// Layout is byte-identical to WebGPUPointCloudRenderer's POINT_CLOUD_WGSL
-// `Uniforms` (304 bytes) so this depth variant BINDS THE SAME uniform buffer
-// the color draw already populated — no separate pack. We read the frustum
-// far plane from `logDepth.y` (floats 60..63 in that layout) to normalise the
-// packed eye-space depth into [0,1].
+// Layout is byte-identical to the leading 304 bytes of
+// WebGPUPointCloudRenderer's POINT_CLOUD_WGSL `Uniforms` (a 384-byte buffer),
+// so this depth variant BINDS THE SAME uniform buffer the color draw already
+// populated — no separate pack. We read the frustum far plane from
+// `logDepth.y` (floats 60..63 in that layout) to normalise the packed
+// eye-space depth into [0,1].
 struct Uniforms {
   mvpRelativeToEye: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,

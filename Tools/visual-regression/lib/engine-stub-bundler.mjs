@@ -302,6 +302,7 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUPointCloudPickAndStyle",
     ],
   ],
+  ["WebGPUPointCloudEyeDomeLighting", ["WebGPUPointCloudEDLReplay"]],
   ["PickingRayHelpers", ["PickingRayIntersection", "PickingRayDrillPick"]],
   ["WebGPUSceneFramebuffer", ["WebGPUSampleCount", "WebGPUDepthConfig"]],
   ["WebGPURenderTarget", ["WebGPUDepthConfig", "WebGPUDeviceInvalidationBus"]],

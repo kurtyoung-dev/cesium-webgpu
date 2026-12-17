@@ -42786,3 +42786,80 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
   - the `@example` of `Scene#clusteredLightingEnabled` in `Scene.js`, which is published.
 - **A related gap, older than Batch 1736.** With `renderScheduler` private, the published `RenderLayerCollection` and `RenderLayer` have no published route from `Scene`.
 - **Closes when:** `LightCollection` (and, if `RenderLayer` stays published, `RenderScheduler`) is declared in the engine typings, `Scene#lights` is public again, and `npm run build-ts` still exits 0. Queue row `AR-015` covers the undeclared TypeScript exports, but its criteria do not name this member.
+### NEW-WEBGPU-PNTS-EDL-REPLAY-DROPS-AUX-ATTRIBUTES — under eye-dome lighting, WebGPU redrew a point cloud without its normals, style, clipping planes and shadows — **CLOSED** (Batch 1737; engine, WebGPU; measured on the Draco scene)
+
+- **What a page saw.** A legacy point cloud with eye-dome lighting on was drawn by WebGPU:
+  - without normal shading;
+  - without its style's colour;
+  - with every point its style hides still drawn;
+  - at the uniform point size, not the style's;
+  - with its clipping planes ignored, so clipped points came back;
+  - without the shadows it receives.
+  WebGL keeps all six, because its eye-dome lighting shader is derived from the cloud's own program (`Scene/PointCloudEyeDomeLighting.js`, `getECShaderProgram`).
+- **When.** Eye-dome lighting runs when `PointCloudShading.attenuation` and `eyeDomeLighting` are both true. `eyeDomeLighting` defaults to true (`Scene/PointCloudShading.js:61`) and `attenuation` to false (`:30`), so a page meets this once it turns attenuation on.
+- **Why.**
+  - The ordinary WebGPU draw reads a per-point aux buffer (normal, style size, style colour) under `//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS`. It hides points, tints by the style colour and shades by the normal, and its fragment stage applies shadows and clipping planes (`Renderer/WebGPU/WebGPUPointCloudShaders.ts`).
+  - Under eye-dome lighting, the WebGPU EDL renderer turns that draw off and redraws the points into its own off-screen targets. That redraw's colour is what reaches the screen.
+  - The redraw used a separate shader, `Shaders/WebGPU/PointCloud/PointCloudEDLDepth.wgsl`. It coloured a point as `input.colorAndAlpha * u.highlightColor`, had no aux inputs, and applied only the atmosphere blend. It bound the quad and instance buffers only, with one pipeline for every cloud, and the cloud's EDL source carried no aux buffer.
+- **Fix.**
+  - The redraw of an ordinary (non-LOD) point cloud now draws through the point draw shader itself (`POINT_CLOUD_WGSL`), compiled under `POINT_CLOUD_EDL_DEPTH`. That define only adds what the eye-dome targets need: the eye depth from the vertex stage and a second colour target. The shader's own shading, style, hiding, clipping and shadows run unchanged.
+  - A cloud with normals or a style gets the aux variant (`POINT_CLOUD_HAS_AUX_ATTRS`), and the renderer hands its aux buffer to the EDL source; the redraw binds it in slot 2.
+  - The redraw's pipelines and draw moved into a companion, `Renderer/WebGPU/WebGPUPointCloudEDLReplay.ts`; the host `WebGPUPointCloudEyeDomeLighting.ts` went from 1,608 to 1,460 lines.
+  - With the define off, the point draw's module preprocesses to the same text as before.
+- **Spec.** `packages/engine/Specs/Renderer/WebGPU/WebGPUPointCloudEDLReplaySpec.mjs` (runs in `test-model-webgpu`), four cases:
+  - a cloud with aux attributes is redrawn with its aux buffer in slot 2, through a three-buffer pipeline whose module reads the normal;
+  - a cloud without them is redrawn with two buffers and no slot 2;
+  - the redraw's shader carries the shading, style, hiding, clipping, shadows and both eye-dome targets;
+  - the ordinary module is unchanged with the define off.
+  Mutants: four, each killed by its own case and restored byte-equal: E1 makes the aux buffer unreachable (`false && ...`, the inertness mutant: the redraw binds slot 2 never, as before the fix); E2 points the ordinary redraw back at `PointCloudEDLDepth.wgsl`; E3 removes the eye-dome target from the point draw shader; E4 compiles the eye depth under the aux define instead of `POINT_CLOUD_EDL_DEPTH`.
+- **Measured** (Edge, the Draco sample, `pointcloud-draco-normals-edl`; mean brightness of lit pixels, left / right / top / bottom):
+  - WebGL: 55.5 / 69.7 / 77.1 / 53.0.
+  - WebGPU before the fix: 131.0 / 127.1 / 122.4 / 128.7 (flat). Cross-backend difference 8.00 %.
+  - WebGPU after the fix: 49.4 / 75.4 / 83.6 / 45.4: the lit side now follows WebGL (right and top lit, left and bottom in shade). Cross-backend difference 4.79 %.
+  - The same cloud with eye-dome lighting off (`pointcloud-draco-normals`): 0 pixels changed on either renderer against the same scene before this batch (cross-backend 5.24 %, as before; what remains there is `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`).
+  - `pointcloud-timedynamic-edl` (styled, no normals): 0 pixels changed on either renderer against main's point-cloud code; cross-backend 0.50 %, PASS as before.
+- **Review.** Eofor (separate reviewer, read-only). The first cut was NO-GO on one blocker: the spec's own third case was red, because the shader wrote the eye-dome value over four lines and the case pins one expression; mutant E3 was killed only by that already-red case. The final cut puts the value on one line, and Eofor's re-check of it is GO: the spec passes 4 of 4 from a green baseline, each mutant is killed by its own case, and Naga validates the four variants and the raw source. Its other findings:
+  - Mutants that survive the spec: the renderer never handing over the aux buffer, and the ordinary draw losing its depth write. The Edge leg catches both: the eye-dome scene's lit side, and pixel identity with eye-dome lighting off. Three more survive with nothing to catch them (row `KIT-PNTS-EDL-REPLAY-SPEC-GAPS`, below).
+  - The WebGPU redraw receives shadows; WebGL's does not (`Scene/PointCloudEyeDomeLighting.js:118-123`). WebGPU exceeds WebGL here, which R-2026-12-03-M4 allows; recorded, not changed.
+  - The decomposition is recorded in `ES6_MODERNIZATION_STATUS.md`. The GPU-LOD clipping gap is the next row.
+  - Five comments in the touched files were stale or wrong, and this batch rewrites them (comment-only, by the comment-only gate's own comparison).
+  - Notes, not acted on: the non-LOD `vertexMain` of `PointCloudEDLDepth.wgsl` has no caller now but is still compiled on the first eye-dome frame; one preflight branch cannot be reached; the spec imports `@cesium/core` and so needs a build, like its siblings; `NEW-GA-P0-145` (eye-dome lighting does nothing in orthographic, 2D and Columbus views) now has a second site, `WebGPUPointCloudShaders.ts` (the eye depth); a fixture line number cited only in a message drifts.
+- **Related.**
+  - `NEW-WEBGPU-PNTS-EDL-LOD-REPLAY-NO-CLIPPING`: the GPU-LOD redraw still uses `PointCloudEDLDepth.wgsl` and ignores clipping planes.
+  - `PNTS-MODEL-PATH-EDL-INERT`: the 3D Tiles model path, which never reaches this renderer.
+  - `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`: the two renderers' shading formulas still differ when both shade.
+
+### NEW-WEBGPU-PNTS-EDL-LOD-REPLAY-NO-CLIPPING — under eye-dome lighting, WebGPU redraws a GPU-LOD point cloud without its clipping planes — **OPEN** (engine, WebGPU; read from source, not measured)
+
+- **What a page would see.** A point cloud large enough for GPU LOD (`enableGPULOD`, above the renderer's point-count threshold), with eye-dome lighting on and clipping planes set: the points the planes clip come back.
+- **Why.** The ordinary GPU-LOD draw (`POINT_CLOUD_LOD_WGSL` in `Renderer/WebGPU/WebGPUPointCloudShaders.ts`) applies clipping planes in its fragment stage. Under eye-dome lighting it is turned off and the points are redrawn through `vertexMainLOD` of `Shaders/WebGPU/PointCloud/PointCloudEDLDepth.wgsl` (built in `Renderer/WebGPU/WebGPUPointCloudEDLReplay.ts`), which has no clipping. The GPU-LOD draw has no normals, style or shadows of its own, so clipping is the only thing the redraw drops.
+- **Closes when:** the GPU-LOD redraw is derived from `POINT_CLOUD_LOD_WGSL` under `POINT_CLOUD_EDL_DEPTH`, as the ordinary redraw now is from `POINT_CLOUD_WGSL`; a spec shows the redraw's shader clips and fails with the fix made unreachable; and a GPU-LOD cloud with a clipping plane, captured with eye-dome lighting on, shows the clip on WebGPU.
+
+### KIT-SANDCASTLE2-SWEEP-FAILS-EVERY-DEMO-ON-SANDBOXED-FRAME-MESSAGE — the end-of-wave Sandcastle2 sweep fails every Viewer demo on one console message — **OPEN** (probe kit; measured at the wave-end gate's third sitting, 2026-12-17)
+
+- **What happened.** The third sitting of the end-of-wave gate for Batches 1717 to 1736 (main at Batch 1736) got these results:
+  - It built the variants, Sandcastle2 and the TypeScript typings (all exit 0).
+  - The variant smoke test passed.
+  - The Sandcastle2 sweep on WebGL then failed all 123 demos it reached. 114 of the 123 failed on the same console error: "Blocked script execution in 'about:blank' because the document's frame is sandboxed and the 'allow-scripts' permission is not set."
+  - The seat stopped the sitting at 12:52 rather than spend about 2.5 hours on an all-FAIL sweep with the landing clone frozen. The partial sweep is banked in `cesium-webgpu-worker-archive/landing-1213/wave-end-tip-s3-1217/gate.txt`.
+- **Where the frame is.** The Viewer's InfoBox is an `about:blank` iframe sandboxed without `allow-scripts` (`packages/widgets/Source/InfoBox/InfoBox.js:66`). It has not changed in this wave beyond its imports.
+- **The leading explanation, not yet tested.**
+  - The sweep injects init scripts into every frame (`Tools/visual-regression/sandcastle-smoke.mjs:232` and `:236`).
+  - Chromium blocks them in the InfoBox frame and reports the block as a console error, which the sweep counts as fatal (`:229`).
+  - Supporting evidence: the Sandcastle2 subset run of 2026-09-17 had none of these messages. The landing-cells pages of the `w3-identity` runs carry two of them on both arms. Edge here is 159.0.4402.55.
+- **Not a de-scoring.** The sweep's red stands as measured. Suppressing the message is a change to the sweep's filter, and it needs a recorded seat call based on evidence:
+  - one demo run with the init scripts and the InfoBox, and one without either;
+  - the message's frame URL, which the sweep does not record today.
+- **Closes when:**
+  - the message's origin is shown, and the sweep records where each console error came from;
+  - the sweep tells an instrument message from a demo error;
+  - a full end-of-wave sitting completes on main.
+
+### KIT-PNTS-EDL-REPLAY-SPEC-GAPS — three ways to break the WebGPU eye-dome redraw pass every check — **OPEN** (probe kit and engine specs; found by mutation at Batch 1737's review)
+
+- **What survives.** Each of these passes `WebGPUPointCloudEDLReplaySpec.mjs`, and no capture in the kit exercises it:
+  - the eye depth never written by the vertex stage, so the eye-dome pass reads an unset depth;
+  - the aux buffer's stride changed;
+  - an aux attribute's offset changed.
+- **Why it matters.** A cloud with normals or a style would then be drawn with the wrong normal, colour or size under eye-dome lighting, which is the defect Batch 1737 closed.
+- **Closes when:** spec cases pin the vertex stage's eye-depth write and the aux layout the redraw's pipeline declares against the layout the ordinary draw uses. Each case must fail with its mutant and pass without it.

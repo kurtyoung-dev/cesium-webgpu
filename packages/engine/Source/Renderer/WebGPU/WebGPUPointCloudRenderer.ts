@@ -794,9 +794,10 @@ function updateWebGPUPointCloud(
   // Tag the color command with the raw GPU resources the Eye-Dome-Lighting
   // feature renderer needs to re-draw these points into its off-screen depth
   // framebuffer. This is a plain reference assignment with no behavior change;
-  // the EDL renderer only reads it when the user has turned
-  // `pointCloudShading.eyeDomeLighting` on (default off), so the default draw
-  // path is byte-identical whether or not this tag is present.
+  // the EDL renderer only reads it when `pointCloudShading.attenuation` and
+  // `pointCloudShading.eyeDomeLighting` are both on (attenuation defaults to
+  // off), so the default draw path is the same whether or not this tag is
+  // present.
   const defaultEdlSource = cache.defaultEdlSource ?? {
     uniformBuffer: null,
     quadVertexBuffer: null,
@@ -809,6 +810,10 @@ function updateWebGPUPointCloud(
   defaultEdlSource.quadVertexBuffer = cache.quadVertexBuffer;
   defaultEdlSource.instanceBuffer = cache.instanceBuffer;
   defaultEdlSource.instanceCount = cache.instanceCount;
+  defaultEdlSource.auxInstanceBuffer =
+    cache.hasAuxAttrs && cache.auxInstanceBuffer
+      ? cache.auxInstanceBuffer
+      : null;
   defaultEdlSource.effectsBindGroup = effectsBG;
   defaultEdlSource.effectsBindGroupLayout =
     cache.sharedLayouts.effectsBindGroupLayout;

@@ -28,14 +28,19 @@
  *
  * # Off-gate (parity-neutral when disabled)
  *
- * Everything here runs ONLY when the user turns on
- * `pointCloudShading.eyeDomeLighting` (default false). With EDL off:
+ * Everything here runs ONLY when a point cloud's shading turns on both
+ * `attenuation` (default false) and `eyeDomeLighting` (default true). With
+ * EDL off:
  *   - `PointCloudEyeDomeLighting.update` never delegates the EDL path (the
  *     3D-Tileset gate in `Cesium3DTileset.js` short-circuits), so `update()`
  *     below is never called → no metadata work or command interception.
- *   - The depth shader is compiled with the `POINT_CLOUD_EDL_DEPTH` define
- *     which is add-only; at `defines=0` the point draw shaders and every other
- *     WGSL module preprocess byte-identically.
+ *   - The replay draws through the point draw shader itself
+ *     (`POINT_CLOUD_WGSL`, in its aux variant for a cloud with normals or a
+ *     style) under the `POINT_CLOUD_EDL_DEPTH` define, which only adds the
+ *     second target, so the replay keeps the cloud's normal shading, style,
+ *     clipping and shadows. With the define off, the point draw shader's
+ *     eye-dome blocks drop out and no other WGSL module changes. GPU-LOD
+ *     clouds replay through `PointCloudEDLDepth.wgsl`.
  *   - Pass-local preparation first scans its existing command bucket and
  *     returns before cache/texture access when no tagged candidate exists.
  *
@@ -51,17 +56,22 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { gpuData } from "./webgpuTypeHelpers.js";
-import { ShaderSourceId, ShaderDefine } from "./WebGPUShaderDefines.js";
-import { makeDeviceShaderModuleCacheAccessor } from "./WebGPUCollectionRendererBase.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import {
   getSceneClearDepth,
   getSceneDepthFormat,
-  resolveSceneDepthStencil,
 } from "./WebGPUDepthConfig.js";
-import PointCloudEDLDepthWGSL from "../../Shaders/WebGPU/PointCloud/PointCloudEDLDepth.js";
 import PointCloudEDLBlendWGSL from "../../Shaders/WebGPU/Advanced/PointCloudEDL.js";
 import type { PointCloudEDLSource } from "./WebGPUPointCloudRenderer.js";
+import {
+  encodePointCloudEDLReplayDraw,
+  ensureDepthPipeline,
+  ensureDepthPipelineAux,
+  ensureDepthUniformBindGroup,
+  ensureLodDepthPipeline,
+  getPointCloudEDLShaderModuleCache,
+} from "./WebGPUPointCloudEDLReplay.js";
 import {
   POINT_CLOUD_EDL_TILE_STENCIL_MASK,
   acquireWebGPUPointCloudEDLUniformSlice,
@@ -84,7 +94,6 @@ import {
 // The blend uniform block (`EDLUniforms`) is 8 floats / 32 bytes:
 // texelSize.xy, strength, radius, nearPlane, farPlane, _pad0, _pad1.
 const BLEND_UNIFORM_FLOATS = 8;
-const getPointCloudEDLShaderModuleCache = makeDeviceShaderModuleCacheAccessor();
 
 let edlFailureLastReportTime = -Infinity;
 
@@ -132,7 +141,7 @@ export interface WebGPUPointCloudEDLCommandMetadata {
  * Per-context cache of EDL GPU resources. Allocated lazily the first frame EDL
  * is active; torn down by `destroy()` on toggle-off / device loss.
  */
-interface PointCloudEDLCache {
+export interface PointCloudEDLCache {
   device: GPUDevice;
   resourceGeneration: number;
   colorFormat: GPUTextureFormat;
@@ -154,6 +163,8 @@ interface PointCloudEDLCache {
   depthUniformBGL: GPUBindGroupLayout | null;
   depthEffectsBGL: GPUBindGroupLayout | null;
   depthPipeline: GPURenderPipeline | null;
+  // The replay of a cloud with normals or a style (aux buffer in slot 2).
+  depthPipelineAux: GPURenderPipeline | null;
   lodDepthPipeline: GPURenderPipeline | null;
   lodDepthStorageBGL: GPUBindGroupLayout | null;
   // Per-source uniform bind groups, keyed by the source's uniform buffer so a
@@ -217,132 +228,6 @@ function getBlendSampler(cache: PointCloudEDLCache): GPUSampler {
     });
   }
   return cache.blendSampler;
-}
-
-/**
- * Build (once) the depth-writing point pipeline. Dual color targets:
- *   slot 0 — point color (scene color format)
- *   slot 1 — eye-space + exact scene device depth (rg32float)
- * Depth-stencil matches the point draw's `depth24plus-stencil8` / less-equal.
- */
-function ensureDepthPipeline(
-  cache: PointCloudEDLCache,
-  effectsBGL: GPUBindGroupLayout,
-): void {
-  if (cache.depthPipeline && cache.depthEffectsBGL === effectsBGL) {
-    return;
-  }
-  cache.depthPipeline = null;
-  cache.lodDepthPipeline = null;
-  cache.lodDepthStorageBGL = null;
-  cache.depthEffectsBGL = effectsBGL;
-  const device = cache.device;
-  if (!cache.depthShaderModule) {
-    const moduleCache = getPointCloudEDLShaderModuleCache(device);
-    cache.depthShaderModule = moduleCache.getOrCreate(
-      ShaderSourceId.POINT_CLOUD_EDL_DEPTH,
-      PointCloudEDLDepthWGSL,
-      ShaderDefine.POINT_CLOUD_EDL_DEPTH,
-      "PointCloudEDL depth shader",
-    );
-  }
-  if (!cache.depthUniformBGL) {
-    cache.depthUniformBGL = makeBindGroupLayout(
-      device,
-      "PointCloudEDL depth uniform BGL",
-      // VERTEX_FRAGMENT: FS reads log-depth controls and atmosphere inputs.
-      [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
-    );
-  }
-  cache.depthPipeline = device.createRenderPipeline({
-    label: "PointCloudEDL depth pipeline",
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [cache.depthUniformBGL, effectsBGL],
-    }),
-    vertex: {
-      module: cache.depthShaderModule,
-      entryPoint: "vertexMain",
-      buffers: [
-        {
-          arrayStride: 8,
-          stepMode: "vertex",
-          attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }],
-        },
-        {
-          arrayStride: 40,
-          stepMode: "instance",
-          attributes: [
-            { shaderLocation: 1, offset: 0, format: "float32x3" },
-            { shaderLocation: 2, offset: 12, format: "float32x3" },
-            { shaderLocation: 3, offset: 24, format: "float32x4" },
-          ],
-        },
-      ],
-    },
-    fragment: {
-      module: cache.depthShaderModule,
-      entryPoint: "fragmentMain",
-      targets: [
-        // slot 0 — point color, standard alpha blend (matches on-screen draw).
-        {
-          format: cache.colorFormat,
-          blend: {
-            color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
-            alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
-          },
-        },
-        // slot 1 — raw eye-space + exact device depth (rg32float), no blend.
-        { format: "rg32float" },
-      ],
-    },
-    primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: resolveSceneDepthStencil(device, {
-      format: "depth24plus-stencil8",
-      depthWriteEnabled: true,
-      depthCompare: "less-equal",
-    }),
-  });
-}
-
-/** Build the storage/indirect sibling used by GPU-LOD point clouds. */
-function ensureLodDepthPipeline(
-  cache: PointCloudEDLCache,
-  effectsBGL: GPUBindGroupLayout,
-  storageBGL: GPUBindGroupLayout,
-): void {
-  ensureDepthPipeline(cache, effectsBGL);
-  if (cache.lodDepthPipeline && cache.lodDepthStorageBGL === storageBGL) {
-    return;
-  }
-  cache.lodDepthStorageBGL = storageBGL;
-  cache.lodDepthPipeline = cache.device.createRenderPipeline({
-    label: "PointCloudEDL LOD depth pipeline",
-    layout: cache.device.createPipelineLayout({
-      bindGroupLayouts: [cache.depthUniformBGL!, effectsBGL, storageBGL],
-    }),
-    vertex: {
-      module: cache.depthShaderModule!,
-      entryPoint: "vertexMainLOD",
-      buffers: [
-        {
-          arrayStride: 8,
-          stepMode: "vertex",
-          attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }],
-        },
-      ],
-    },
-    fragment: {
-      module: cache.depthShaderModule!,
-      entryPoint: "fragmentMain",
-      targets: [{ format: cache.colorFormat }, { format: "rg32float" }],
-    },
-    primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: resolveSceneDepthStencil(cache.device, {
-      format: "depth24plus-stencil8",
-      depthWriteEnabled: true,
-      depthCompare: "less-equal",
-    }),
-  });
 }
 
 /**
@@ -472,6 +357,7 @@ function ensureCache(
       depthUniformBGL: null,
       depthEffectsBGL: null,
       depthPipeline: null,
+      depthPipelineAux: null,
       lodDepthPipeline: null,
       lodDepthStorageBGL: null,
       depthUniformBindGroups: new WeakMap(),
@@ -511,6 +397,7 @@ function ensureCache(
     cache.width = 0; // force texture rebuild below
     cache.height = 0;
     cache.depthPipeline = null;
+    cache.depthPipelineAux = null;
     cache.lodDepthPipeline = null;
     cache.lodDepthStorageBGL = null;
     cache.blendBindGroups = new WeakMap();
@@ -575,6 +462,7 @@ function destroyEDLCache(cache: PointCloudEDLCache): void {
   cache.blendBindGroups = new WeakMap();
   cache.blendPipelines.clear();
   cache.depthPipeline = null;
+  cache.depthPipelineAux = null;
   cache.lodDepthPipeline = null;
   cache.lodDepthStorageBGL = null;
   cache.depthEffectsBGL = null;
@@ -625,26 +513,6 @@ function isSourceUsable(
   );
 }
 
-function ensureDepthUniformBindGroup(
-  cache: PointCloudEDLCache,
-  source: PointCloudEDLSource,
-): GPUBindGroup | null {
-  const uniformBuffer = source.uniformBuffer;
-  if (!uniformBuffer || !cache.depthUniformBGL) {
-    return null;
-  }
-  let bindGroup = cache.depthUniformBindGroups.get(uniformBuffer);
-  if (!bindGroup) {
-    bindGroup = cache.device.createBindGroup({
-      label: "PointCloudEDL depth uniform BG",
-      layout: cache.depthUniformBGL,
-      entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
-    });
-    cache.depthUniformBindGroups.set(uniformBuffer, bindGroup);
-  }
-  return bindGroup;
-}
-
 function ensureBlendBindGroup(
   cache: PointCloudEDLCache,
   uniformPage: GPUBuffer,
@@ -688,6 +556,12 @@ function preflightSource(
   ensureDepthPipeline(cache, effectsLayout);
   if (!cache.depthPipeline || !ensureDepthUniformBindGroup(cache, source)) {
     return false;
+  }
+  if (source.auxInstanceBuffer) {
+    ensureDepthPipelineAux(cache, effectsLayout);
+    if (!cache.depthPipelineAux) {
+      return false;
+    }
   }
   if (
     source.lodStorageBindGroup ||
@@ -1178,29 +1052,7 @@ function drawProcessorGroupOffscreen(
     const metadata = command._webgpuPointCloudEDL!;
     const source = metadata.source;
     firstMetadata ??= metadata;
-    ensureDepthPipeline(cache, source.effectsBindGroupLayout!);
-    const uniformBindGroup = ensureDepthUniformBindGroup(cache, source)!;
-    passEncoder.setBindGroup(0, uniformBindGroup);
-    passEncoder.setBindGroup(1, source.effectsBindGroup!);
-    passEncoder.setVertexBuffer(0, source.quadVertexBuffer!);
-    if (
-      source.lodStorageBindGroup &&
-      source.lodStorageBindGroupLayout &&
-      source.drawIndirectBuffer
-    ) {
-      ensureLodDepthPipeline(
-        cache,
-        source.effectsBindGroupLayout!,
-        source.lodStorageBindGroupLayout,
-      );
-      passEncoder.setPipeline(cache.lodDepthPipeline!);
-      passEncoder.setBindGroup(2, source.lodStorageBindGroup);
-      passEncoder.drawIndirect(source.drawIndirectBuffer, 0);
-    } else {
-      passEncoder.setPipeline(cache.depthPipeline!);
-      passEncoder.setVertexBuffer(1, source.instanceBuffer!);
-      passEncoder.draw(6, source.instanceCount, 0, 0);
-    }
+    encodePointCloudEDLReplayDraw(passEncoder, cache, source);
   }
   return firstMetadata;
 }

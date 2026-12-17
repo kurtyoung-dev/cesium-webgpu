@@ -47,9 +47,13 @@ globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
-// The point-cloud renderer is split into a host and companion modules; a read
-// of the host's path reads the host followed by its companions, as one source.
+// The point-cloud renderer and its eye-dome lighting are each split into a host
+// and companion modules; a read of a host's path reads the host followed by its
+// companions, as one source.
 const SPLIT_SOURCES = {
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudEyeDomeLighting.ts": [
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudEDLReplay.ts",
+  ],
   "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudRenderer.ts": [
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudShaders.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPipelinesAndBuffers.ts",

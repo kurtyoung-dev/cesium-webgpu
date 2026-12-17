@@ -280,9 +280,10 @@ interface PointCloudCache {
 /**
  * The raw GPU resources tagged onto a point-cloud color command so
  * `WebGPUPointCloudEyeDomeLighting` can re-issue the same instanced point draw
- * into its off-screen (color + packed-depth) framebuffer using the dual-output
- * depth shader. All fields alias the live `PointCloudCache` buffers — the EDL
- * renderer never mutates them.
+ * into its off-screen (color + packed-depth) framebuffer, through the point
+ * draw shader compiled for the eye-dome targets (`PointCloudEDLDepth.wgsl` for
+ * a GPU-LOD cloud). All fields alias the live `PointCloudCache` buffers; the
+ * EDL renderer never mutates them.
  */
 export interface PointCloudEDLSource {
   device?: GPUDevice | null;
@@ -291,6 +292,11 @@ export interface PointCloudEDLSource {
   quadVertexBuffer: GPUBuffer | null;
   instanceBuffer: GPUBuffer | null;
   instanceCount: number;
+  /**
+   * The per-point normal and style buffer the normal color draw binds in
+   * slot 2, or null when the cloud has neither normals nor a style.
+   */
+  auxInstanceBuffer?: GPUBuffer | null;
   /** Active atmosphere/effects resources used by the normal color draw. */
   effectsBindGroup?: GPUBindGroup | null;
   effectsBindGroupLayout?: GPUBindGroupLayout | null;
