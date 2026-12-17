@@ -253,13 +253,20 @@ function octDecodeToFloat32(data, range, zxy) {
 }
 
 /**
- * Flatten a Cartesian2/3/4 (or plain array) into a length-nc flat array.
- * Returns null if the input is falsy.
+ * Flatten a number, a Cartesian2/3/4 (or plain array) into a length-nc flat
+ * array. Returns null if the input is falsy.
  * @private
  */
 function _flattenVector(v, nc) {
   if (!defined(v)) {
     return null;
+  }
+  // A SCALAR attribute's offset and step are plain numbers
+  // (WEB3D_quantized_attributes, or a quantized Draco scalar).
+  if (typeof v === "number") {
+    const out = new Float64Array(nc);
+    out[0] = v;
+    return out;
   }
   if (
     Array.isArray(v) ||

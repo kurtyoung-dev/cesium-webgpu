@@ -1,6 +1,7 @@
 import {
   bumpGeometryRevision,
   createPrimitiveGeometryView,
+  ensureFloat32,
   extractPrimitiveGeometry,
   getPrimitiveGeometryCacheDiagnostics,
   resetPrimitiveGeometryCacheForSpecs,
@@ -238,6 +239,48 @@ describe("Scene/Model/ModelPrimitiveGeometry", function () {
       },
     });
     expect(geometry.positionData).toEqual(new Float32Array([1, 2, 3, 3, 4, 5]));
+  });
+
+  it("applies a scalar quantization offset and step given as plain numbers", function () {
+    // A property attribute's conversion, as ModelPropertyAttributeData makes it.
+    const decoded = ensureFloat32(
+      new Uint16Array([0, 2, 10]),
+      {
+        quantization: {
+          quantizedVolumeOffset: 5,
+          quantizedVolumeStepSize: 0.5,
+        },
+      },
+      1,
+    );
+    expect(decoded).toEqual(new Float32Array([5, 6, 10]));
+  });
+
+  it("dequantizes a feature ID whose offset and step are plain numbers", function () {
+    const position = {
+      semantic: "POSITION",
+      componentsPerAttribute: 3,
+      typedArray: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    };
+    const featureId = {
+      semantic: "_FEATURE_ID",
+      setIndex: 0,
+      componentsPerAttribute: 1,
+      typedArray: new Uint16Array([0, 4, 8]),
+      quantization: {
+        quantizedVolumeOffset: 1,
+        quantizedVolumeStepSize: 0.25,
+      },
+    };
+    const geometry = extractPrimitiveGeometry({
+      primitive: {
+        attributes: [position, featureId],
+        morphTargets: [],
+        indices: { typedArray: new Uint16Array([0, 1, 2]) },
+        primitiveType: 4,
+      },
+    });
+    expect(geometry.featureId0Data).toEqual(new Float32Array([1, 2, 3]));
   });
 
   it("invalidates once per source identity, conversion metadata, or revision change", function () {
