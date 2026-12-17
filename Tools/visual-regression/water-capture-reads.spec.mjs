@@ -25,10 +25,12 @@ import {
 
 const pairOf = (list, prefix, name) =>
   list.find((pair) => `${prefix}${pair.name}` === name);
-/** A relief land verdict reads its own land pair and every control page of the cell. */
+/** A relief land verdict reads its own land pair and its own setting's control pages. */
 const reliefLand = (proof, pair) => [
   pair.landPage,
-  ...proof.pairs.flatMap((p) => [p.landOffPage, p.seaPage, p.seaOffPage]),
+  pair.landOffPage,
+  pair.seaPage,
+  pair.seaOffPage,
 ];
 const READS = Object.freeze([
   ["lid-red", ({ proof }) => [proof.redPage]],

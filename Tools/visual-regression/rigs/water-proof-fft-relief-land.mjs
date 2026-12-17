@@ -5,7 +5,7 @@
 //
 // WHY THIS PLACE. The column rig's place, clock and wave epoch (rigs/water-proof-fft-column-seabed.mjs) with the terrain raised: the datum ELLIPSOID puts the sea at ellipsoidal height 0 and the flat terrain at +50 m stands above it everywhere, while the global water mask reads open Pacific there, so the coast mask does not keep the water off the land: only the ocean's depth and terrain tests can. Both camera heights are above the refraction-capture altitude (450 m).
 //
-// WHAT IT PROVES. With the globe painted red, the frame with the FFT ocean on must equal the frame with it off: no ocean pixel is drawn over terrain that rises above the water, at 600 m and 5 km, with the log depth buffer on and off, under the default depth test and `depthTestAgainstTerrain`. The same pages over the seabed (-20 m) are the positive control: there the ocean must be seen, or nothing of the cell is judged.
+// WHAT IT PROVES. With the globe painted red, the frame with the FFT ocean on must equal the frame with it off: no ocean pixel is drawn over terrain that rises above the water, at 600 m and 5 km, with the log depth buffer on and off, under the default depth test and `depthTestAgainstTerrain`. The same pages over the seabed (-20 m) are the positive control: there the ocean must be seen, or that setting's land frame is not judged.
 //
 // WHAT THE OFFLINE STAND-IN CANNOT PROVE. The land is one flat plane 50 m up, with no coast, no slope and no streamed tile mesh: land that stands less than 50 m above the water, or that meets it at a shore, is not staged. The thresholds are provisional until the Edge job measures them and the seat registers them.
 //

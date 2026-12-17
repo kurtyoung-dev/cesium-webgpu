@@ -1,6 +1,6 @@
 // landing-water-proof-verdicts.spec.mjs - the verdicts of the water proof cells, fed page records built as the landing probe writes them and frames saved as PNGs.
 //
-// @purpose Asserts lib/landing-water-proof-verdicts.mjs against page records shaped as probe-landing-cells.mjs `runLandingPage` writes them and small PNG captures read back with the real decoder: per proof kind a pass case shaped as the repaired water engine writes it and a negative control shaped as an unrepaired tree writes it (a red lattice below the lid boundary, red across a frame on the geoid sea, a force-red seabed frame equal to the plain one, a lamp whose contribution follows the pose, a depth-test disagreement at 600 m outside the round-2 region and a no-log frame that differs from its log-depth twin outside or only inside the round-2 region, a globe frame that differs from the hidden one, an ocean drawn over a land 50 m above the sea (a faint one fails only the frame agreement), a rebase cascade residual of 0.286, identical wave heights, a refused bluff read as allow, an ocean pass in the frozen window on a tree with the skip); a missing page, a page that did not run, a missing or unreadable capture and a tree without the feature are NOT RUN, never a pass, and so are a lamp that is not drawn, a lamp over a floor that moves under the pan, a globe cell whose force-red control shows no globe, and every land verdict of a relief cell one of whose seabed controls shows no ocean or one of whose land controls shows no globe; the rebase jump, the column's per-frustum row bands, the lamp pages' own means and the globe cell's displacement field are readings with no verdict; and inertness mutants that make the FFT-core availability guard, the page-not-run guard, the margin, the geoid gate of the red verdict, the seabed threshold and tolerance, the foam layer comparison and the baked-N pass-through unreachable.
+// @purpose Asserts lib/landing-water-proof-verdicts.mjs against page records shaped as probe-landing-cells.mjs `runLandingPage` writes them and small PNG captures read back with the real decoder: per proof kind a pass case shaped as the repaired water engine writes it and a negative control shaped as an unrepaired tree writes it (a red lattice below the lid boundary, red across a frame on the geoid sea, a force-red seabed frame equal to the plain one, a lamp whose contribution follows the pose, a depth-test disagreement at 600 m outside the round-2 region and a no-log frame that differs from its log-depth twin outside or only inside the round-2 region, a globe frame that differs from the hidden one, an ocean drawn over a land 50 m above the sea (a faint one fails only the frame agreement), a rebase cascade residual of 0.286, identical wave heights, a refused bluff read as allow, an ocean pass in the frozen window on a tree with the skip); a missing page, a page that did not run, a missing or unreadable capture and a tree without the feature are NOT RUN, never a pass, and so are a lamp that is not drawn, a lamp over a floor that moves under the pan, a globe cell whose force-red control shows no globe, and the land verdicts of a relief setting whose seabed control shows no ocean or whose land control shows no globe; the rebase jump, the column's per-frustum row bands, the lamp pages' own means and the globe cell's displacement field are readings with no verdict; and inertness mutants that make the FFT-core availability guard, the page-not-run guard, the margin, the geoid gate of the red verdict, the seabed threshold and tolerance, the foam layer comparison and the baked-N pass-through unreachable.
 // @status ACTIVE
 //
 // WHAT IS A COPY OF A REAL RULE. Every record below copies a shape the kit
@@ -55,8 +55,10 @@
 //     region passes;
 //   - the rebase jump as a reading (MJ) -> pushed as a verdict again it reads red;
 //   - the relief cell's land comparison (MRA) and red-kept comparison (MRR) ->
-//     an ocean drawn over the land passes; its controls' gate (MRC) -> a cell
-//     whose seabed control shows no ocean is judged and passes.
+//     an ocean drawn over the land passes; its controls' gate (MRC) -> a
+//     setting whose seabed control shows no ocean is judged and passes; the
+//     gate's scope (MRS) -> widened to the whole cell, an ocean over the land of
+//     a setting whose own controls hold reads NOT RUN instead of failing.
 //
 // Runner home: test-visual-probe-contracts.
 
@@ -3103,10 +3105,11 @@ test("relief (RL3): a faint ocean that leaves the land red-dominant fails agree 
   assertPass(byId(near, reliefId("relief-red-h600-default")));
 });
 
-test("relief (RL4): a seabed control that shows no ocean makes that control and EVERY land verdict of the cell NOT RUN, even over a land the ocean covers; the land's numbers stay as unjudged readings", () => {
+test("relief (RL4): a seabed control that shows no ocean makes that control and the land verdicts of ITS setting NOT RUN, even over a land the ocean covers; a setting whose own controls hold is judged, and an ocean over its land fails", () => {
   const result = waterProofReadings(
     reliefPages({
       "h5000-depthtest-sea": frame(LW, LH, RED),
+      "h5000-depthtest-land": oceanOverLand(0, 20),
       "h600-default-land": oceanOverLand(0, 30),
     }),
   );
@@ -3114,19 +3117,39 @@ test("relief (RL4): a seabed control that shows no ocean makes that control and 
     byId(result, reliefId("relief-ocean-drawn-h5000-depthtest")),
     /the ocean is not drawn at h5000-depthtest: .*0 of 57600 pixels/,
   );
-  for (const v of result.verdicts.filter(isLandVerdict)) {
+  const stopped = [
+    "relief-agree-h5000-depthtest",
+    "relief-red-h5000-depthtest",
+  ];
+  for (const name of stopped) {
+    const v = byId(result, reliefId(name));
     assertNotRun(
       v,
-      /the cell's controls do not hold.*the ocean is not drawn at h5000-depthtest/,
+      /the controls of h5000-depthtest do not hold.*the ocean is not drawn at h5000-depthtest/,
     );
     assert.equal(v.provisional, true, v.id);
   }
-  // The other controls are judged on their own pages.
+  // The land's numbers stay as unjudged readings.
+  const reading = readingOf(result, reliefId("relief-agree-h5000-depthtest"));
+  assert.equal(reading.judged, false);
+  assert.equal(reading.changedPx, LW * 20);
+  // The setting whose controls hold is judged: the ocean over its land fails.
+  assertFail(byId(result, reliefId("relief-agree-h600-default")));
+  assertFail(byId(result, reliefId("relief-red-h600-default")));
+  const judged = readingOf(result, reliefId("relief-agree-h600-default"));
+  assert.equal(judged.judged, true);
+  assert.equal(judged.changedPx, LW * 30);
+  // Every other setting passes, and the other controls are judged on their own pages.
+  for (const v of result.verdicts.filter(isLandVerdict)) {
+    if (
+      !stopped.map(reliefId).includes(v.id) &&
+      !/relief-(agree|red)-h600-default$/.test(v.id)
+    ) {
+      assertPass(v);
+    }
+  }
   assertPass(byId(result, reliefId("relief-ocean-drawn-h600-default")));
   assertPass(byId(result, reliefId("relief-globe-drawn-h5000-depthtest")));
-  const reading = readingOf(result, reliefId("relief-agree-h600-default"));
-  assert.equal(reading.judged, false);
-  assert.equal(reading.changedPx, LW * 30);
   // An ocean on less than the control's fraction is as good as none.
   const faint = waterProofReadings(
     reliefPages({
@@ -3138,11 +3161,15 @@ test("relief (RL4): a seabed control that shows no ocean makes that control and 
     /the ocean is not drawn/,
   );
   for (const v of faint.verdicts.filter(isLandVerdict)) {
-    assertNotRun(v, /the cell's controls do not hold/);
+    if (/-h600-depthtest-nolog$/.test(v.id)) {
+      assertNotRun(v, /the controls of h600-depthtest-nolog do not hold/);
+    } else {
+      assertPass(v);
+    }
   }
 });
 
-test("relief (RL5): a land page with the ocean off that shows no red globe makes that control and EVERY land verdict of the cell NOT RUN, 'the globe is not drawn'", () => {
+test("relief (RL5): a land page with the ocean off that shows no red globe makes that control and the land verdicts of its setting NOT RUN, 'the globe is not drawn'; the other settings pass", () => {
   const grey = frame(LW, LH, [90, 90, 90]);
   const result = waterProofReadings(
     reliefPages({ "h600-default-land-off": grey, "h600-default-land": grey }),
@@ -3152,12 +3179,16 @@ test("relief (RL5): a land page with the ocean off that shows no red globe makes
     /the globe is not drawn at h600-default/,
   );
   for (const v of result.verdicts.filter(isLandVerdict)) {
-    assertNotRun(v, /the globe is not drawn at h600-default/);
+    if (/-h600-default$/.test(v.id)) {
+      assertNotRun(v, /the globe is not drawn at h600-default/);
+    } else {
+      assertPass(v);
+    }
   }
   assertPass(byId(result, reliefId("relief-globe-drawn-h5000-default")));
 });
 
-test("relief (RL6): a missing or unreadable land page stops its own setting only; a missing control page stops every land verdict; frames of different sizes are NOT RUN", () => {
+test("relief (RL6): a missing or unreadable land page stops its own setting only; so does a missing or unread control page; frames of different sizes are NOT RUN", () => {
   const noLand = waterProofReadings(
     reliefPages().filter((p) => p.page !== "h600-depthtest-land"),
   );
@@ -3179,7 +3210,11 @@ test("relief (RL6): a missing or unreadable land page stops its own setting only
     /the ocean control of h5000-default cannot be read: page "h5000-default-sea-off" is missing/,
   );
   for (const v of noSeaOff.verdicts.filter(isLandVerdict)) {
-    assertNotRun(v, /page "h5000-default-sea-off" is missing/);
+    if (/-h5000-default$/.test(v.id)) {
+      assertNotRun(v, /page "h5000-default-sea-off" is missing/);
+    } else {
+      assertPass(v);
+    }
   }
   const stopped = waterProofReadings(
     reliefPages(
@@ -3188,10 +3223,14 @@ test("relief (RL6): a missing or unreadable land page stops its own setting only
     ),
   );
   for (const v of stopped.verdicts.filter(isLandVerdict)) {
-    assertNotRun(
-      v,
-      /the globe control of h600-default cannot be read: .*did not run/,
-    );
+    if (/-h600-default$/.test(v.id)) {
+      assertNotRun(
+        v,
+        /the globe control of h600-default cannot be read: .*did not run/,
+      );
+    } else {
+      assertPass(v);
+    }
   }
   const sized = waterProofReadings(
     reliefPages({ "h600-default-land": frame(LW, LH + 10, RED) }),
@@ -3256,10 +3295,14 @@ test("INERTNESS (MRR): with the red-kept comparison unreachable, an ocean drawn 
   );
 });
 
-test("INERTNESS (MRC): with the controls' gate unreachable, a cell whose seabed control shows no ocean is judged and passes", async () => {
+test("INERTNESS (MRC): with the controls' gate unreachable, a setting whose seabed control shows no ocean is judged and passes", async () => {
   const noOcean = reliefPages({ "h5000-depthtest-sea": frame(LW, LH, RED) });
   for (const v of waterProofReadings(noOcean).verdicts.filter(isLandVerdict)) {
-    assertNotRun(v, /the cell's controls do not hold/);
+    if (/-h5000-depthtest$/.test(v.id)) {
+      assertNotRun(v, /the controls of h5000-depthtest do not hold/);
+    } else {
+      assertPass(v);
+    }
   }
   const mutated = await importMutatedWith(MODULE_PATH, [
     [
@@ -3274,6 +3317,34 @@ test("INERTNESS (MRC): with the controls' gate unreachable, a cell whose seabed 
   for (const v of judged) {
     assert.equal(v.pass, true, `the mutant judges ${v.id}`);
     assert.notEqual(v.notRun, true);
+  }
+});
+
+test("INERTNESS (MRS): with the controls' scope widened to the whole cell, an ocean over the land of a setting whose own controls hold reads NOT RUN instead of failing", async () => {
+  const pages = reliefPages({
+    "h5000-depthtest-sea": frame(LW, LH, RED),
+    "h600-default-land": oceanOverLand(0, 30),
+  });
+  assertFail(
+    byId(waterProofReadings(pages), reliefId("relief-agree-h600-default")),
+  );
+  const mutated = await importMutatedWith(MODULE_PATH, [
+    [
+      RELIEF_MODULE,
+      [
+        [
+          "refusalsBySetting.get(pair.name) ?? []",
+          "[...refusalsBySetting.values()].flat()",
+        ],
+      ],
+    ],
+  ]);
+  const widened = mutated.waterProofReadings(pages);
+  for (const name of ["relief-agree-h600-default", "relief-red-h600-default"]) {
+    assertNotRun(
+      byId(widened, reliefId(name)),
+      /the ocean is not drawn at h5000-depthtest/,
+    );
   }
 });
 
@@ -3357,7 +3428,7 @@ function pagesReadBy(verdictId) {
     return [pair.shownPage, pair.hiddenPage, proof.controlPage];
   }
   // The relief cell: a control reads its own setting's pages; a land verdict
-  // its own land pair and every control page of the cell.
+  // its own land pair and its own setting's control pages.
   if (name.startsWith("relief-")) {
     const pairOf = (kind) =>
       proof.pairs.find((p) => `relief-${kind}-${p.name}` === name);
@@ -3368,10 +3439,7 @@ function pagesReadBy(verdictId) {
       return [pairOf("ocean-drawn").seaPage, pairOf("ocean-drawn").seaOffPage];
     }
     const land = pairOf("agree") ?? pairOf("red");
-    return [
-      land.landPage,
-      ...proof.pairs.flatMap((p) => [p.landOffPage, p.seaPage, p.seaOffPage]),
-    ];
+    return [land.landPage, land.landOffPage, land.seaPage, land.seaOffPage];
   }
   const twin = (proof.twins ?? []).find((t) => `column-${t.name}` === name);
   if (twin !== undefined) {

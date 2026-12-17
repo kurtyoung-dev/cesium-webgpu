@@ -548,8 +548,8 @@ export const WATER_PROOF_CELLS = Object.freeze({
   // controls per setting make a pass mean something: the land with the ocean
   // off must read red (the globe is drawn), and over the column rig's seabed
   // (-20 m) the frame with the ocean on must differ from the frame with it off
-  // (the ocean is drawn and the verdict can fail). If any control does not
-  // hold, no land frame of the cell is judged.
+  // (the ocean is drawn and the verdict can fail). If a setting's control does
+  // not hold, that setting's land frame is not judged.
   "E-FFT-relief": Object.freeze({
     rig: "water-proof-fft-relief-land",
     kind: "capture",

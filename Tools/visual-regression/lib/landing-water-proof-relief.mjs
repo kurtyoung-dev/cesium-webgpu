@@ -19,8 +19,9 @@
  *   land with the ocean off reads red over at least `controlMinFraction` of the frame) and
  *   `relief-ocean-drawn` (over the seabed the ocean-on frame differs from the ocean-off frame
  *   beyond `seaTolerance` on at least `seaMinChangedFraction` of it) are the controls; when one
- *   does not hold, it reads NOT RUN and so does every `relief-agree` and `relief-red` of the
- *   cell (the measured numbers stay as readings, `judged: false`). `relief-agree`: the land's
+ *   does not hold, it reads NOT RUN and so do the `relief-agree` and `relief-red` of its own
+ *   setting (the measured numbers stay as readings, `judged: false`); the other settings, whose
+ *   controls hold on their own pages, are judged. `relief-agree`: the land's
  *   ocean-on frame differs from its ocean-off frame on at most `maxChangedPx` pixels beyond
  *   `tolerance`. `relief-red`: no pixel red-dominant with the ocean off loses it with the ocean
  *   on (fraction of the frame within `red.maxFraction`). A pass says no ocean pixel reached the
@@ -81,14 +82,17 @@ export function proveReliefOceanHidden(ctx) {
   const unreadOf = (...loaded) =>
     loaded.flatMap((page) => (page.reason === undefined ? [] : [page.reason]));
   const push = (verdict) => ctx.verdicts.push(provisionalOf(ctx, verdict));
-  // The controls of every setting; any that does not hold stops the land.
-  const refusals = [];
-  const control = (id, refusal, judged) => {
+  // The controls of each setting; one that does not hold stops that setting's land.
+  const refusalsBySetting = new Map();
+  const control = (name, id, refusal, judged) => {
     if (refusal === null) {
       push({ id, pass: true, ...judged });
     } else {
       push(notRunVerdict(id, refusal));
-      refusals.push(refusal);
+      refusalsBySetting.set(name, [
+        ...(refusalsBySetting.get(name) ?? []),
+        refusal,
+      ]);
     }
   };
   for (const pair of proof.pairs) {
@@ -96,6 +100,7 @@ export function proveReliefOceanHidden(ctx) {
     const landOff = load(pair.landOffPage);
     if (landOff.reason !== undefined) {
       control(
+        pair.name,
         globeId,
         `the globe control of ${pair.name} cannot be read: ${landOff.reason}`,
       );
@@ -103,6 +108,7 @@ export function proveReliefOceanHidden(ctx) {
       const r = redFraction(landOff.image, { region: null, ...red });
       ctx.readings.push({ id: globeId, judged: true, ...r });
       control(
+        pair.name,
         globeId,
         r.measured !== true
           ? `the globe control of ${pair.name} cannot be read: ${r.reason}`
@@ -123,6 +129,7 @@ export function proveReliefOceanHidden(ctx) {
     const unread = unreadOf(sea, seaOff);
     if (unread.length > 0) {
       control(
+        pair.name,
         oceanId,
         `the ocean control of ${pair.name} cannot be read: ${unread.join("; ")}`,
       );
@@ -132,6 +139,7 @@ export function proveReliefOceanHidden(ctx) {
       });
       ctx.readings.push({ id: oceanId, judged: true, ...c });
       control(
+        pair.name,
         oceanId,
         c.measured !== true
           ? `the ocean control of ${pair.name} cannot be read: ${c.reason}`
@@ -148,12 +156,13 @@ export function proveReliefOceanHidden(ctx) {
       );
     }
   }
-  const refusal =
-    refusals.length === 0
-      ? null
-      : `the cell's controls do not hold, so no land frame is judged: ${refusals.join("; ")}`;
   // The land: the ocean-on frame against the ocean-off frame, and the red kept.
   for (const pair of proof.pairs) {
+    const refusals = refusalsBySetting.get(pair.name) ?? [];
+    const refusal =
+      refusals.length === 0
+        ? null
+        : `the controls of ${pair.name} do not hold, so its land frame is not judged: ${refusals.join("; ")}`;
     const agreeId = `${group}:relief-agree-${pair.name}`;
     const redId = `${group}:relief-red-${pair.name}`;
     const land = load(pair.landPage);
