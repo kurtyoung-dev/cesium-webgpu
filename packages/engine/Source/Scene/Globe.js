@@ -1273,6 +1273,7 @@ class Globe {
    *
    * @type {ToroidalHydroClipmap|undefined}
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   * @private
    */
   get toroidalHydroClipmap() {
     return this._toroidalHydroClipmap;
@@ -1347,8 +1348,8 @@ class Globe {
    * creates a toroidal hydrography clipmap by itself, over terrain that carries
    * a water mask or under a water classification provider, and removes it when
    * it is no longer needed. When <code>false</code>, a clipmap exists only if
-   * the page supplies one through {@link Globe#hydroClipmapUrl} or
-   * {@link Globe#toroidalHydroClipmap}. The property is read on both renderers.
+   * the page supplies one through {@link Globe#hydroClipmapUrl} or assigns one
+   * directly. The property is read on both renderers.
    *
    * @type {boolean}
    * @default false
@@ -1424,6 +1425,7 @@ class Globe {
    * Active two-ring ocean/tidal flow clipmap (`288 KiB` default VRAM).
    *
    * @type {HydroFlowClipmap|undefined}
+   * @private
    */
   get hydroFlowClipmap() {
     return this._hydroFlowClipmap;

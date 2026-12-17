@@ -42747,3 +42747,42 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
 - **WebGPU** (`Renderer/WebGPU/WebGPUPointCloudShaders.ts`, the fragment shader's `POINT_CLOUD_HAS_AUX_ATTRS` block) multiplies it by `0.3 + 0.7 * max(dot(n, l), 0)`, in world space. It ignores the light colour, and it skips shading when the normal is shorter than 0.1, so a zero normal draws at full brightness. On WebGL, a zero normal goes through `normalize` of zero, which is undefined in GLSL.
 - Normal shading is on by default for a point cloud with normals (`PointCloudShading.normalShading`), so any such point cloud shades differently on the two renderers, whatever its encoding.
 - **Closes when:** one formula is chosen and both renderers use it, or the difference is measured on a page and accepted by the maintainer. A change to either renderer's default picture is a default change and keeps the full bar.
+### BUILD-TS-DECLARATIONS-NAME-UNDECLARED-TYPES, addendum of 2026-12-17 (Batch 1736) — the six held lines land; `npm run build-ts` exits 0 on main — **CLOSED**
+
+- **Landed on the maintainer's word.** The maintainer's words (Thu 2026-12-17, seat id R-2026-12-17-M2): "yes you can land the doc comments cleanly". So the six `@private` lines held at Batch 1728 land now, without waiting for Astra's hand-over:
+  - `Scene.js`: `lights`, `graphicsContext`, `contextRegistry` and `renderScheduler`;
+  - `Globe.js`: `toroidalHydroClipmap` and `hydroFlowClipmap`.
+- **The link.** The `autoHydroClipmap` doc linked `{@link Globe#toroidalHydroClipmap}`, which is now private. It now says the page supplies a clipmap through `{@link Globe#hydroClipmapUrl}` "or assigns one directly", as Batch 1728's addendum asked. No other `{@link}` or `@see` in `packages/*/Source` names one of the six.
+- **Cleanly.**
+  - Both files are in Astra's live tree (`cesium-astra-20261215`, base Batch 1727).
+  - The seat's `s/merge-proof.mjs` merges three copies of each file with `git merge-file`, line endings normalised: her base, this change, and her working copy. Result: 0 conflicts in each. Main's HEAD with her copy also gives 0.
+  - Nothing was written to her clone.
+- **Checks.**
+  - Prettier, ESLint, the comment-marker guard and `tsc-engine` pass.
+  - `npm run build-ts` exits 0 with no `error TS`. At Batch 1728 it stopped at exactly these six.
+  - `test-c16` passes 186 of 186.
+- **Review.** Theodred (one read-only pass): GO, one major finding, no blocker.
+  - **Checks he re-ran.** He ran the seat's merge proof and also rebuilt Astra's side himself from her base plus her diff. Both give 0 conflicts, and her edits touch none of the six doc blocks. No `{@link}` or `@see` names the six members. `comment-marker-guard --strict` is clean on both files. Every use of the six members from outside their class is in a file TypeScript does not check, or goes through a cast.
+  - **Taken.**
+    - MAJOR F1: public pages use `scene.lights` (the clustered-lighting Sandcastle in both galleries, and the `Scene#clusteredLightingEnabled` example). It is private only until `LightCollection` has a declaration. That is the new row `NEW-API-SCENE-LIGHTS-PRIVATE-UNTIL-DECLARED` below.
+    - MINOR F6: `FEATURE_INVENTORY.md` called `Globe#toroidalHydroClipmap` an opt-in public property; it now says the member is private and a page may assign one.
+    - MINOR F8: the exit code. The seat's `s/check-1736.log` records `BUILD-TS exit 0; error TS lines: 0`.
+  - **Notes that stay notes.**
+    - F2: three galleries read the two Globe members for telemetry, which a private member allows.
+    - F3: no page uses `graphicsContext`, `contextRegistry` or `renderScheduler`.
+    - F4: with `renderScheduler` private, the published `RenderLayerCollection` and `RenderLayer` have no published route from `Scene`. The gap is older than this patch and is named in the new row.
+    - F5: "or assigns one directly" could name its target.
+    - F7: published docs that link undeclared types are older than this patch.
+    - F9: no `build-docs` run. Its main risk was a link to one of the six, and none remains.
+    - F10: hardening for the seat's `merge-proof.mjs`. Done before Astra's intake: the base is checked against her clone's HEAD, and a failed merge refuses.
+- The condition ("the six held lines land ... and `npm run build-ts` exits 0 on main") is met. The open items this row's Batch 1728 addendum named (the empty public enums, `WasmLoader.accelerationEnabled`, the two upstream-declared names) stay open there.
+
+### NEW-API-SCENE-LIGHTS-PRIVATE-UNTIL-DECLARED — `scene.lights` is marked private, but public pages use it — **OPEN** (API and typings; found by the review of Batch 1736, Theodred F1)
+
+- **Why it is private.** Batch 1736 marks `Scene#lights` `@private`, because the engine typings do not declare `LightCollection` and `npm run build-ts` failed on it. The same goes for `graphicsContext`, `contextRegistry` and `renderScheduler`, and for `Globe#toroidalHydroClipmap` and `hydroFlowClipmap`.
+- **Who uses it.** `scene.lights` is the only way a page adds supplementary lights, and public pages use it:
+  - `packages/sandcastle/gallery/webgpu-clustered-lighting/main.js:110`;
+  - `Apps/Sandcastle/gallery/WebGPU Clustered Lighting.html:181`;
+  - the `@example` of `Scene#clusteredLightingEnabled` in `Scene.js`, which is published.
+- **A related gap, older than Batch 1736.** With `renderScheduler` private, the published `RenderLayerCollection` and `RenderLayer` have no published route from `Scene`.
+- **Closes when:** `LightCollection` (and, if `RenderLayer` stays published, `RenderScheduler`) is declared in the engine typings, `Scene#lights` is public again, and `npm run build-ts` still exits 0. Queue row `AR-015` covers the undeclared TypeScript exports, but its criteria do not name this member.

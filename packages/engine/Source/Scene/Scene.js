@@ -1687,6 +1687,7 @@ class Scene {
      * `scene.lights` provides supplementary lights for advanced lighting scenarios.
      *
      * @type {LightCollection}
+     * @private
      *
      * @example
      * // Add a red point light
@@ -2892,6 +2893,7 @@ class Scene {
    *
    * @type {GraphicsContext}
    * @readonly
+   * @private
    */
   get graphicsContext() {
     return this._context;
@@ -2903,6 +2905,7 @@ class Scene {
    *
    * @type {ContextRegistry}
    * @readonly
+   * @private
    *
    * @example
    * const registry = scene.contextRegistry;
@@ -3719,6 +3722,7 @@ class Scene {
    *
    * @type {RenderScheduler}
    * @readonly
+   * @private
    *
    * @example
    * // Configure the Annotations layer to always render on top
