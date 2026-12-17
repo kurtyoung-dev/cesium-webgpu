@@ -4,7 +4,7 @@
 // module then reads the records they left. Each test is a sequence a developer
 // can run, and asserts that a lane reads fresh only when the bytes it serves
 // were built from the sources on disk.
-// @purpose Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle.
+// @purpose Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle; and worker builds into one output folder take turns.
 // @status ACTIVE
 //
 // The builds run in a child process whose working directory is the sandbox:
@@ -184,6 +184,22 @@ const BUILD_RELEASE = [
 //   `flavour`) and then the second rebuild starts; both are awaited together.
 //   Prints "FRESHNESS-OVERLAP {removed, inFlight, placed, outcomes, thrown}",
 //   with outcomes and `thrown` as for "watchTogether";
+// - ["turns"]: gives oneBuildAtATime four tasks: the first holds its folder
+//   until the task for another folder has settled and then throws; the second
+//   names the same folder spelled another way and holds it in turn; a third
+//   for that folder, spelled as an absolute path, is given once the second has
+//   started, so the first's turn has gone and the second's is the folder's
+//   only one. Prints the order they started and ended in and how the three
+//   tasks for the one folder settled, as "FRESHNESS-TURNS {log, first,
+//   firstThrown, second, secondThrown, third, thirdThrown}";
+// - ["workersWhileHeld", directory, sentinel, wait]: holds the turn of
+//   `directory`, spelled as an absolute path, and starts bundleWorkers into
+//   it, spelled as given. After `wait` ms, or once that build has settled if
+//   sooner, it records whether the build had settled, whether it had made
+//   `directory`/ThirdParty (its first write) and whether the file `sentinel`
+//   was still there; then it lets the turn go and awaits the build. Prints
+//   "FRESHNESS-HELD {settledWhileHeld, thirdPartyWhileHeld, sentinelWhileHeld,
+//   sentinelAfter, outcome, thrown}";
 // - ["records", tag, [path, ...]]: prints which of those record files exist,
 //   as "FRESHNESS-RECORDS tag [json]";
 // - ["contains", path, text]: prints "FRESHNESS-CONTAINS path true|false", or
@@ -196,7 +212,7 @@ const BUILD_RELEASE = [
 // - ["lane", laneKey]: prints the lane's decision as "FRESHNESS-LANE key decision".
 const DRIVER = `
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve as resolvePath } from "node:path";
 const build = await import(process.env.FRESHNESS_BUILD_MODULE);
 const { planSpecTestLane } = await import(process.env.FRESHNESS_PLAN_MODULE);
 const { checkSpecLaneFreshness, outputRecord, runStampedBuild, specRecord, testWorkersRecord } =
@@ -290,6 +306,107 @@ for (const [name, ...args] of JSON.parse(process.env.FRESHNESS_STEPS)) {
           placed,
           outcomes: outcomesOf(settled),
           thrown: thrownOf(settled),
+        }),
+    );
+    continue;
+  }
+  if (name === "turns") {
+    const log = [];
+    let letFirstGo = () => {};
+    const firstHeld = new Promise((done) => {
+      letFirstGo = done;
+    });
+    let letSecondGo = () => {};
+    const secondHeld = new Promise((done) => {
+      letSecondGo = done;
+    });
+    let secondStarted = () => {};
+    const secondHasStarted = new Promise((done) => {
+      secondStarted = done;
+    });
+    const first = settle(
+      build.oneBuildAtATime("turns/one", async () => {
+        log.push("first started");
+        await firstHeld;
+        log.push("first ended");
+        throw new Error("the first task failed");
+      }),
+    );
+    const second = settle(
+      build.oneBuildAtATime("turns/two/../one", async () => {
+        log.push("second started");
+        secondStarted();
+        await secondHeld;
+        log.push("second ended");
+      }),
+    );
+    await build.oneBuildAtATime("turns/other", async () => {
+      log.push("other started");
+    });
+    log.push("other settled");
+    letFirstGo();
+    await secondHasStarted;
+    const third = settle(
+      build.oneBuildAtATime(resolvePath("turns/one"), async () => {
+        log.push("third started");
+      }),
+    );
+    await new Promise((done) => setTimeout(done, 50));
+    log.push("second let go");
+    letSecondGo();
+    const [firstSettled, secondSettled, thirdSettled] = await Promise.all([
+      first,
+      second,
+      third,
+    ]);
+    console.log(
+      "FRESHNESS-TURNS " +
+        JSON.stringify({
+          log,
+          first: firstSettled.outcome,
+          firstThrown: firstSettled.thrown,
+          second: secondSettled.outcome,
+          secondThrown: secondSettled.thrown,
+          third: thirdSettled.outcome,
+          thirdThrown: thirdSettled.thrown,
+        }),
+    );
+    continue;
+  }
+  if (name === "workersWhileHeld") {
+    const [directory, sentinel, wait] = args;
+    let letGo = () => {};
+    const held = build.oneBuildAtATime(
+      resolvePath(directory),
+      () =>
+        new Promise((done) => {
+          letGo = done;
+        }),
+    );
+    let released = false;
+    let settledWhileHeld = false;
+    const workers = settle(build.bundleWorkers({ path: directory })).then(
+      (settled) => {
+        settledWhileHeld = !released;
+        return settled;
+      },
+    );
+    await Promise.race([workers, new Promise((done) => setTimeout(done, wait))]);
+    const thirdPartyWhileHeld = existsSync(directory + "/ThirdParty");
+    const sentinelWhileHeld = existsSync(sentinel);
+    released = true;
+    letGo();
+    await held;
+    const settled = await workers;
+    console.log(
+      "FRESHNESS-HELD " +
+        JSON.stringify({
+          settledWhileHeld,
+          thirdPartyWhileHeld,
+          sentinelWhileHeld,
+          sentinelAfter: existsSync(sentinel),
+          outcome: settled.outcome,
+          thrown: settled.thrown,
         }),
     );
     continue;
@@ -1675,6 +1792,73 @@ describe("builds", { concurrency: 3 }, () => {
         check.comparison.fresh,
         true,
         "the combined record is fresh",
+      );
+    }));
+
+  // How long the workers build is left with its folder's turn held. Long
+  // enough for the sandbox's workers build to finish several times over, so a
+  // build that did not wait for its turn has settled or at least removed the
+  // folder by then; a build that waits cannot settle however long it is.
+  const HELD_WAIT_MS = 2500;
+  test("builds: worker builds into one output folder take turns, so one never removes the Workers folder another is writing; a task that throws does not stop the next, and another folder does not wait", () =>
+    withBuildSandbox(async (root) => {
+      const sentinel = `${OUT_DEFAULT}/Workers/sentinel.txt`;
+      const child = runSteps(root, [
+        ["turns"],
+        ["write", sentinel, "written before the held turn\n"],
+        ["workersWhileHeld", OUT_DEFAULT, sentinel, HELD_WAIT_MS],
+      ]);
+      const turnsLine = /^FRESHNESS-TURNS (.*)$/m.exec(child.stdout);
+      assert.ok(turnsLine, "the turns step printed its result");
+      const turns = JSON.parse(turnsLine[1]);
+      assert.deepEqual(
+        turns.log,
+        [
+          "first started",
+          "other started",
+          "other settled",
+          "first ended",
+          "second started",
+          "second let go",
+          "second ended",
+          "third started",
+        ],
+        "the second task, given the first one's folder spelled another way, starts only once the first has ended; the third, given once the first's turn has gone, waits for the second; the task for another folder runs while the first holds its folder",
+      );
+      assert.equal(
+        turns.first,
+        "threw",
+        "the first task's failure reaches its caller",
+      );
+      assert.match(String(turns.firstThrown), /the first task failed/);
+      assert.equal(
+        turns.second,
+        "ok",
+        `the task after one that threw still runs and settles as itself; thrown: ${turns.secondThrown}`,
+      );
+      assert.equal(
+        turns.third,
+        "ok",
+        `the third task settles as itself; thrown: ${turns.thirdThrown}`,
+      );
+
+      const heldLine = /^FRESHNESS-HELD (.*)$/m.exec(child.stdout);
+      assert.ok(heldLine, "the held-turn step printed its result");
+      const { thrown, ...held } = JSON.parse(heldLine[1]);
+      assert.deepEqual(
+        held,
+        {
+          settledWhileHeld: false,
+          thirdPartyWhileHeld: false,
+          sentinelWhileHeld: true,
+          sentinelAfter: false,
+          outcome: "ok",
+        },
+        `while another task holds the output folder's turn, the workers build neither settles, nor writes, nor removes the Workers folder; once the turn is let go it removes the folder and builds; thrown: ${thrown}`,
+      );
+      assert.ok(
+        fs.existsSync(path.join(root, OUT_DEFAULT, "Workers/markerWorker.js")),
+        "the workers build wrote its worker once its turn came",
       );
     }));
 });

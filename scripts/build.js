@@ -603,6 +603,60 @@ export async function createCombinedSpecList() {
 }
 
 /**
+ * The worker builds running or waiting for each output folder, by the
+ * folder's resolved path: the settling of the last one given that folder.
+ *
+ * @type {Map<string, Promise<void>>}
+ */
+const outputFolderTurns = new Map();
+
+/**
+ * Runs `task` once every task given the same output folder before it has
+ * settled, and returns what `task` returns. Tasks for different folders do
+ * not wait for each other, and a task that throws does not stop the ones
+ * after it.
+ *
+ * @template T
+ * @param {string} folder The output folder, relative to the working directory or absolute.
+ * @param {() => Promise<T>} task
+ * @returns {Promise<T>}
+ */
+export function oneBuildAtATime(folder, task) {
+  const key = path.resolve(folder);
+  const run = (outputFolderTurns.get(key) ?? Promise.resolve()).then(task);
+  const turn = run.then(
+    () => {},
+    () => {},
+  );
+  outputFolderTurns.set(key, turn);
+  turn.then(() => {
+    if (outputFolderTurns.get(key) === turn) {
+      outputFolderTurns.delete(key);
+    }
+  });
+  return run;
+}
+
+/**
+ * Bundles the workers into `options.path`, as `bundleWorkersInFolder` below
+ * does, one call a folder at a time. When it writes its ESM output, that build
+ * removes the `Workers` folder of its output first, so two calls that
+ * overlapped on one folder would each remove what the other is writing; on
+ * Windows the later removal is then refused (`EPERM` on `scandir`). Calling
+ * a rebuild of `startCesiumWatchBuild` again before its last call has settled
+ * makes such calls.
+ *
+ * @param {Parameters<typeof bundleWorkersInFolder>[0]} options
+ * @returns {ReturnType<typeof bundleWorkersInFolder>}
+ */
+export function bundleWorkers(options) {
+  return oneBuildAtATime(options.path, () => bundleWorkersInFolder(options));
+}
+
+/**
+ * Builds the workers into `options.path` without waiting for other calls
+ * into the same folder; callers use `bundleWorkers`.
+ *
  * @param {object} options
  * @param {string} options.path output directory
  * @param {boolean} [options.iife=false] true if the worker output should be inlined into a top-level iife file, ie. in Cesium.js
@@ -612,7 +666,7 @@ export async function createCombinedSpecList() {
  * @param {boolean} [options.incremental=false] true if build output should be cached for repeated builds
  * @param {boolean} [options.write=true] true if build output should be written to disk. If false, the files that would have been written as in-memory buffers
  */
-export async function bundleWorkers(options) {
+async function bundleWorkersInFolder(options) {
   // Copy ThirdParty workers
   const thirdPartyWorkers = await globby([
     "packages/engine/Source/ThirdParty/Workers/**.js",
