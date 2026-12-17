@@ -1448,7 +1448,7 @@ Changes of the same landing that have no switch (a page that sets nothing gets t
 - TILE-ARCH-SHADER-STRATEGY: monolithic shader trade-off silently drops KHR extensions; gates ~30% of Phase 7 items (BACKLOG-§Phase 8)
 - FEAT-3DT2-02 property-texture + feature-ID WGSL sampling audit incomplete (FEAT-3DT2-02)
 - ~~FEAT-3DT2-03 ellipsoid-aware RTE — non-WGS84 (Mars/Moon) tilesets are positionally wrong~~ — ✅ RESOLVED (Batch 496 `PARITY-RTE-ELLIPSOID-AWARE`; premise revised Q19/Batch 549): the RTE encode is ellipsoid-independent (camera-relative ECEF, no radii), so tile positions were never displaced; the real gap was the CSM cascade ground-clamp using hardcoded WGS84 — now threads `scene.ellipsoid.radii`. See ISSUES_AND_FIXED_BUGS §3.2. (FEAT-3DT2-03)
-- FEAT-3DT2-05 Draco/KTX2/meshopt WebGPU end-to-end audit pending (FEAT-3DT2-05)
+- FEAT-3DT2-05 Draco/KTX2/meshopt WebGPU end-to-end audit pending (FEAT-3DT2-05). Done in part: on WebGPU the CPU dequantizer (`ModelPrimitiveGeometry.js` `ensureFloat32`) decodes oct-encoded attributes, so a Draco glTF's normals on the default path (`DracoLoader.dequantizeInWorker` false) draw as on WebGL (Batch 1731, row NEW-WEBGPU-DRACO-OCT-NORMALS-NOT-DECODED); KTX2, meshopt and the other Draco attributes are not audited.
 - Tile↔Hi-Z wiring: dispatcher exists but consumes ViewportExecutor command lists, not tile bounding volumes (Phase-8a)
 
 ### C.3 glTF Models + KHR Extensions

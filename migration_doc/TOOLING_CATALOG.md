@@ -2878,7 +2878,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | prepareCesiumOutputDirectory.spec.mjs | spec | ACTIVE | 2026-08-29 | 3 | Regression that `clean:false` never removes files already on disk while `clean:true` still wipes the directory, so a failed rebuild cannot leave a served bundle directory both wiped and unreplaced. |
 | shaderSourceToJavaScript.spec.mjs | spec | ACTIVE | 2026-09-01 | 8 | Contract for the shader source-to-JS-module serializer: literal escapes, quotes, CRLF/lone-CR/U+2028 round-trips through real ESM evaluation. |
 | specBundleFreshness.spec.mjs | spec | ACTIVE | 2026-11-14 | 4 | Coverage of the spec-bundle freshness sentinel: added/removed/changed spec files must flip the manifest comparison stale and name the offender. |
-| specBundleFreshnessBuilds.spec.mjs | spec | ACTIVE | 2026-12-01 | 3 | Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle; and worker builds into one output folder take turns. |
+| specBundleFreshnessBuilds.spec.mjs | spec | ACTIVE | 2026-12-17 | 3 | Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle; and worker builds into one output folder take turns. |
 
 ### scripts/archive/ (1)
 

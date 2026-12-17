@@ -6,6 +6,7 @@ import {
   resetPrimitiveGeometryCacheForSpecs,
   resetPrimitiveGeometryView,
 } from "../../../Source/Scene/Model/ModelPrimitiveGeometry.js";
+import { AttributeCompression, Cartesian2, Cartesian3 } from "@cesium/core";
 
 describe("Scene/Model/ModelPrimitiveGeometry", function () {
   function createFixture() {
@@ -78,6 +79,165 @@ describe("Scene/Model/ModelPrimitiveGeometry", function () {
       revisionHitCount: 0,
       walkHitCount: 100,
     });
+  });
+
+  // Oct-encodes unit vectors with the Core encoder, two values a vertex, in
+  // the order the decoder is told to read them back.
+  function octEncode(vectors, range, zxy) {
+    const encoded = new Uint16Array(vectors.length * 2);
+    const pair = new Cartesian2();
+    vectors.forEach(function (vector, i) {
+      // Stored as (y, z, x) when the decoder swizzles its result with .zxy.
+      const stored = zxy
+        ? new Cartesian3(vector.y, vector.z, vector.x)
+        : Cartesian3.clone(vector);
+      AttributeCompression.octEncodeInRange(stored, range, pair);
+      encoded[2 * i] = pair.x;
+      encoded[2 * i + 1] = pair.y;
+    });
+    return encoded;
+  }
+
+  const OCT_VECTORS = [
+    new Cartesian3(0.0, 0.0, 1.0),
+    new Cartesian3(1.0, 0.0, 0.0),
+    new Cartesian3(0.0, -1.0, 0.0),
+    Cartesian3.normalize(new Cartesian3(1.0, 2.0, -3.0), new Cartesian3()),
+    Cartesian3.normalize(new Cartesian3(-2.0, -1.0, -1.0), new Cartesian3()),
+    Cartesian3.normalize(new Cartesian3(-0.5, 0.25, 0.75), new Cartesian3()),
+  ];
+
+  function createOctFixture(zxy) {
+    const range = 1023;
+    const normal = {
+      semantic: "NORMAL",
+      componentsPerAttribute: 3,
+      typedArray: octEncode(OCT_VECTORS, range, zxy),
+      quantization: {
+        octEncoded: true,
+        octEncodedZXY: zxy,
+        normalizationRange: range,
+      },
+    };
+    const position = {
+      semantic: "POSITION",
+      componentsPerAttribute: 3,
+      typedArray: new Float32Array(OCT_VECTORS.length * 3),
+    };
+    const primitive = {
+      attributes: [position, normal],
+      morphTargets: [],
+      indices: { typedArray: new Uint16Array([0, 1, 2, 3, 4, 5]) },
+      primitiveType: 4,
+    };
+    return { runtimePrimitive: { primitive }, normal };
+  }
+
+  function expectDecoded(normalData, vectors) {
+    expect(normalData).toBeInstanceOf(Float32Array);
+    expect(normalData.length).toBe(vectors.length * 3);
+    vectors.forEach(function (vector, i) {
+      const decoded = Cartesian3.unpack(normalData, 3 * i, new Cartesian3());
+      // Ten bits a component: within a few thousandths of the encoded vector.
+      expect(Cartesian3.distance(decoded, vector)).toBeLessThan(0.005);
+      expect(Math.abs(Cartesian3.magnitude(decoded) - 1.0)).toBeLessThan(1e-6);
+    });
+  }
+
+  it("decodes oct-encoded normals to unit vectors, three floats a vertex", function () {
+    const geometry = extractPrimitiveGeometry(
+      createOctFixture(false).runtimePrimitive,
+    );
+    expectDecoded(geometry.normalData, OCT_VECTORS);
+  });
+
+  it("decodes oct-encoded normals stored in zxy order back to xyz", function () {
+    const geometry = extractPrimitiveGeometry(
+      createOctFixture(true).runtimePrimitive,
+    );
+    expectDecoded(geometry.normalData, OCT_VECTORS);
+  });
+
+  it("decodes an oct-encoded (0, 0) to the zero vector, as czm_octDecode does", function () {
+    const fixture = createOctFixture(false);
+    fixture.normal.typedArray[0] = 0;
+    fixture.normal.typedArray[1] = 0;
+    const geometry = extractPrimitiveGeometry(fixture.runtimePrimitive);
+    expect(Array.from(geometry.normalData.subarray(0, 3))).toEqual([0, 0, 0]);
+    expectDecoded(geometry.normalData.subarray(3), OCT_VECTORS.slice(1));
+  });
+
+  it("rebuilds the geometry when an oct-encoded attribute's range or order changes", function () {
+    const fixture = createOctFixture(false);
+    const first = extractPrimitiveGeometry(fixture.runtimePrimitive);
+    expect(extractPrimitiveGeometry(fixture.runtimePrimitive)).toBe(first);
+    fixture.normal.quantization.octEncodedZXY = true;
+    const reordered = extractPrimitiveGeometry(fixture.runtimePrimitive);
+    expect(reordered).not.toBe(first);
+    expect(reordered.normalData[0]).not.toEqual(first.normalData[0]);
+    fixture.normal.quantization.normalizationRange = 511;
+    const rescaled = extractPrimitiveGeometry(fixture.runtimePrimitive);
+    expect(rescaled).not.toBe(reordered);
+  });
+
+  it("decodes 8-bit oct-encoded normals at range 255, as a point cloud's NORMAL_OCT16P", function () {
+    const encoded = octEncode(OCT_VECTORS, 255, false);
+    const normal = {
+      semantic: "NORMAL",
+      componentsPerAttribute: 3,
+      typedArray: Uint8Array.from(encoded),
+      quantization: {
+        octEncoded: true,
+        octEncodedZXY: false,
+        normalizationRange: 255,
+      },
+    };
+    const position = {
+      semantic: "POSITION",
+      componentsPerAttribute: 3,
+      typedArray: new Float32Array(OCT_VECTORS.length * 3),
+    };
+    const geometry = extractPrimitiveGeometry({
+      primitive: {
+        attributes: [position, normal],
+        morphTargets: [],
+        indices: { typedArray: new Uint16Array([0, 1, 2, 3, 4, 5]) },
+        primitiveType: 4,
+      },
+    });
+    expect(geometry.normalData.length).toBe(OCT_VECTORS.length * 3);
+    OCT_VECTORS.forEach(function (vector, i) {
+      const decoded = Cartesian3.unpack(
+        geometry.normalData,
+        3 * i,
+        new Cartesian3(),
+      );
+      // Eight bits a component: within about a hundredth.
+      expect(Cartesian3.distance(decoded, vector)).toBeLessThan(0.02);
+    });
+  });
+
+  it("keeps the volume offset and step for a quantized attribute that is not oct-encoded, whatever its range", function () {
+    const position = {
+      semantic: "POSITION",
+      componentsPerAttribute: 3,
+      typedArray: new Uint16Array([0, 0, 0, 4, 8, 16]),
+      quantization: {
+        octEncoded: false,
+        normalizationRange: 65535,
+        quantizedVolumeOffset: [1, 2, 3],
+        quantizedVolumeStepSize: [0.5, 0.25, 0.125],
+      },
+    };
+    const geometry = extractPrimitiveGeometry({
+      primitive: {
+        attributes: [position],
+        morphTargets: [],
+        indices: { typedArray: new Uint16Array([0, 1, 0]) },
+        primitiveType: 4,
+      },
+    });
+    expect(geometry.positionData).toEqual(new Float32Array([1, 2, 3, 3, 4, 5]));
   });
 
   it("invalidates once per source identity, conversion metadata, or revision change", function () {

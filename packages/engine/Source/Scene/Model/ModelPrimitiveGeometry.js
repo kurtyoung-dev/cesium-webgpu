@@ -146,6 +146,9 @@ function captureAttributeSignature(attribute) {
     byteStride: attribute?.byteStride,
     quantization,
     quantizationRevision: getGeometryRevision(quantization),
+    octEncoded: quantization?.octEncoded,
+    octEncodedZXY: quantization?.octEncodedZXY,
+    normalizationRange: quantization?.normalizationRange,
     offset,
     offsetRevision: getGeometryRevision(offset),
     offset0: vectorComponent(offset, 0),
@@ -185,6 +188,13 @@ function attributeSignatureMatches(signature, attribute) {
   }
   if (!defined(quantization)) {
     return true;
+  }
+  if (
+    signature.octEncoded !== quantization.octEncoded ||
+    signature.octEncodedZXY !== quantization.octEncodedZXY ||
+    signature.normalizationRange !== quantization.normalizationRange
+  ) {
+    return false;
   }
 
   const offset = quantization.quantizedVolumeOffset;
@@ -1032,6 +1042,10 @@ function normalizedDivisor(data) {
 /**
  * Convert a glTF vertex attribute to Float32Array, honoring:
  *
+ *   0. `attribute.quantization.octEncoded` (a normal stored by Draco's
+ *      octahedron transform, or a point cloud's oct-encoded normal) — decodes
+ *      two values a vertex to a unit vector, three floats a vertex, as
+ *      `czm_octDecode` does in the WebGL vertex shader.
  *   1. `attribute.quantization` (KHR_mesh_quantization) — applies
  *      per-component `quantizedVolumeOffset + raw * quantizedVolumeStepSize`
  *      to bring positions/normals/tangents back to their authored range.
@@ -1062,6 +1076,21 @@ function ensureFloat32(data, attr, componentsPerAttribute) {
 
   const quant = attr && attr.quantization;
   const nc = componentsPerAttribute || 1;
+
+  // Oct-encoded vectors carry two values a vertex and no volume offset or
+  // step, so the branches below would cast them as they are.
+  if (
+    quant &&
+    quant.octEncoded === true &&
+    typeof quant.normalizationRange === "number" &&
+    quant.normalizationRange > 0
+  ) {
+    return octDecodeToFloat32(
+      data,
+      quant.normalizationRange,
+      quant.octEncodedZXY === true,
+    );
+  }
 
   // KHR_mesh_quantization — dequantize with per-component offset + step.
   if (quant) {
@@ -1147,6 +1176,51 @@ function ensureFloat32(data, attr, componentsPerAttribute) {
   // that the shader is expected to treat as integer-valued floats (rare
   // for POSITION/NORMAL/TEXCOORD but legitimate for some custom semantics).
   return new Float32Array(data);
+}
+
+/**
+ * Decodes oct-encoded unit vectors, two values a vertex in
+ * [0, `range`], to three floats a vertex: the CPU form of
+ * `czm_octDecode(encoded, range)`, with (0, 0) decoded to the zero vector, and
+ * of its `.zxy` swizzle when `zxy` is set.
+ *
+ * @param {TypedArray} data Two encoded values a vertex.
+ * @param {number} range The largest encoded value.
+ * @param {boolean} zxy True when the decoded vector is stored as (y, z, x),
+ *   so the result is the decoded vector's (z, x, y).
+ * @returns {Float32Array}
+ * @private
+ */
+function octDecodeToFloat32(data, range, zxy) {
+  const count = Math.floor(data.length / 2);
+  const out = new Float32Array(count * 3);
+  for (let i = 0; i < count; i++) {
+    const encodedX = data[2 * i];
+    const encodedY = data[2 * i + 1];
+    if (encodedX === 0 && encodedY === 0) {
+      continue;
+    }
+    let x = (encodedX / range) * 2.0 - 1.0;
+    let y = (encodedY / range) * 2.0 - 1.0;
+    const z = 1.0 - Math.abs(x) - Math.abs(y);
+    if (z < 0.0) {
+      const foldedX = (1.0 - Math.abs(y)) * (x >= 0.0 ? 1.0 : -1.0);
+      y = (1.0 - Math.abs(x)) * (y >= 0.0 ? 1.0 : -1.0);
+      x = foldedX;
+    }
+    const inverseLength = 1.0 / Math.sqrt(x * x + y * y + z * z);
+    const o = 3 * i;
+    if (zxy) {
+      out[o] = z * inverseLength;
+      out[o + 1] = x * inverseLength;
+      out[o + 2] = y * inverseLength;
+    } else {
+      out[o] = x * inverseLength;
+      out[o + 1] = y * inverseLength;
+      out[o + 2] = z * inverseLength;
+    }
+  }
+  return out;
 }
 
 /**
