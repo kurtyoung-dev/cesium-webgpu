@@ -268,7 +268,10 @@ fn fragmentMain(input: VertexOutput) -> FragOut {
       dot(normalize(input.normalWS), normalize(u.lightDirAndNormalShading.xyz)),
       0.0,
     );
-    finalColor = vec4<f32>(finalColor.rgb * (0.3 + 0.7 * ndl), finalColor.a);
+    // The WebGL point cloud's shading: a Lambert term with a 0.4 ambient
+    // floor. WebGL also multiplies by the light colour, which is white for
+    // the default sun; this block has no light colour to apply.
+    finalColor = vec4<f32>(finalColor.rgb * max(ndl, 0.4), finalColor.a);
   }
 //>>endif
 

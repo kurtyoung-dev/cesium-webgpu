@@ -31,10 +31,10 @@ export default Object.freeze({
   expectedMismatch: [
     {
       gate: "crossBackend",
-      expect: "FAIL",
+      expect: "PASS",
       trackedBy: "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES",
       rationale:
-        "Measured red at the first captures (Edge 159, the Draco sample): a cross-backend difference of 5.24 % against the 2 % threshold. Both renderers decode the normals and shade by them, by different formulas (NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES): WebGPU's shading has more contrast than WebGL's (mean lit brightness left / right / top / bottom 47.9 / 70.3 / 78.1 / 43.9 against 52.9 / 65.2 / 72.3 / 50.8). A PASS here means that row was fixed and this record needs updating.",
+        "Measured PASS (Edge 159, the Draco sample): 0.97 % against the 2 % threshold, once the WebGPU point draw shades a normal as the WebGL point cloud does, a Lambert term with a 0.4 floor (it was 0.3 + 0.7 times the Lambert term: 5.24 %). Mean lit brightness left / right / top / bottom: WebGPU 52.7 / 65.3 / 72.3 / 50.7, WebGL 52.9 / 65.2 / 72.3 / 50.8. A FAIL here is a regression of NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES.",
     },
   ],
   legacyOrder: 10,

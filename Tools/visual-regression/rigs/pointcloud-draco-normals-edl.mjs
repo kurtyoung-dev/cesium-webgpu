@@ -31,10 +31,10 @@ export default Object.freeze({
   expectedMismatch: [
     {
       gate: "crossBackend",
-      expect: "FAIL",
+      expect: "PASS",
       trackedBy: "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES",
       rationale:
-        "Measured red: with WebGPU's eye-dome redraw drawing through the point draw shader, the cross-backend difference is 4.79 % against the 2 % threshold (8.00 % when that redraw had no normals). What remains is the shading-formula difference that pointcloud-draco-normals shows with eye-dome lighting off (NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES): WebGPU's lit side follows WebGL's with more contrast (mean lit brightness left / right / top / bottom 49.4 / 75.4 / 83.6 / 45.4 against 55.5 / 69.7 / 77.1 / 53.0). A PASS here means that row was fixed and this record needs updating.",
+        "Measured PASS: 0.56 % against the 2 % threshold with eye-dome lighting on, once WebGPU's eye-dome redraw draws through the point draw shader (8.00 % before) and that shader shades a normal as WebGL does (4.79 % before). Mean lit brightness left / right / top / bottom: WebGPU 55.5 / 69.7 / 77.2 / 53.0, WebGL 55.5 / 69.7 / 77.1 / 53.0. A FAIL here is a regression of one of those two.",
     },
   ],
   legacyOrder: 11,
