@@ -1,7 +1,7 @@
 {
   "$schema": "../baseline-manifest.schema.json",
   "schemaVersion": 1,
-  "updatedAt": "2026-08-21T05:50:49.600Z",
+  "updatedAt": "2026-12-17T21:32:42.089Z",
   "entries": {
     "globe-default:webgl": {
       "scene": "globe-default",
@@ -52,21 +52,21 @@
       "renderer": "webgl",
       "provenanceClass": "accepted-current",
       "image": "voxel-box-procedural.webgl.png",
-      "imageSha256": "fb148af0101b3945f7c7808db4ac181b619ab7e0df80ff9b8a143e89530677a8",
+      "imageSha256": "9bd2815a32ac1b3963bfc28ef9bd8227ddf3ca62caa78796b859ee466f9287fa",
       "width": 799,
       "height": 752,
-      "sourceCommit": "cfecd8ab35cab6edb46f83e377701184754fa489",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "4f218cdec7818a6a04d51a67daf19da0b68d4665b3619b82146fb39828da73b7",
+      "sceneIdentity": "d3ed9de22b0f5ee037b349a2c82c2d340a1fb850103fe66374fc0295c264a650",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:30:40.631Z",
+      "capturedAt": "2026-12-17T21:29:30.211Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.49%/0.55%, PNG pairs reviewed by orchestrator)",
-        "reviewedAt": "2026-08-21T05:30:40.631Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the voxel path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:29:30.211Z"
       }
     },
     "voxel-box-procedural:webgpu": {
@@ -74,21 +74,21 @@
       "renderer": "webgpu",
       "provenanceClass": "accepted-current",
       "image": "voxel-box-procedural.webgpu.png",
-      "imageSha256": "65b27654314072d31f69df391db106d02fdb91c2ca02c609930cefdeb42a8445",
+      "imageSha256": "c7d1bdad380d45dcfce1d3fbcbb46e0c59185f4dca54a710c5cbf0e986d49fc2",
       "width": 799,
       "height": 752,
-      "sourceCommit": "cfecd8ab35cab6edb46f83e377701184754fa489",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "4f218cdec7818a6a04d51a67daf19da0b68d4665b3619b82146fb39828da73b7",
+      "sceneIdentity": "d3ed9de22b0f5ee037b349a2c82c2d340a1fb850103fe66374fc0295c264a650",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:30:40.631Z",
+      "capturedAt": "2026-12-17T21:29:30.211Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.49%/0.55%, PNG pairs reviewed by orchestrator)",
-        "reviewedAt": "2026-08-21T05:30:40.631Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the voxel path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:29:30.211Z"
       }
     },
     "pointcloud-timedynamic-edl:webgl": {
@@ -96,21 +96,21 @@
       "renderer": "webgl",
       "provenanceClass": "accepted-current",
       "image": "pointcloud-timedynamic-edl.webgl.png",
-      "imageSha256": "c68c067eff1a4da64590da1fb7f17313478bdb79b0e481d3410a8f928cd5d819",
+      "imageSha256": "011e59671a8e41ab06d82eda43053d8cecc2db72786a3f163dae318049af5d91",
       "width": 799,
       "height": 752,
-      "sourceCommit": "be98eca59b05fe76b20f7547ebf9a7ec83555a94",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "5e4b156762654eef6908e880a9a8292262fd258946f13e84d272a6fb578ebcf6",
+      "sceneIdentity": "83764766605423634dc58c67ebf2bf844d5511b0ebca018d8603d96d30fc2b88",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:33:33.591Z",
+      "capturedAt": "2026-12-17T21:31:09.829Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.55%, PNG pair reviewed by orchestrator)",
-        "reviewedAt": "2026-08-21T05:33:33.591Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity. Batch 1737 redraws a point cloud under eye-dome lighting through the point draw shader; this scene has no normals, and its WebGPU image is unchanged by that. Re-captured at Batch 1739 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:31:09.829Z"
       }
     },
     "pointcloud-timedynamic-edl:webgpu": {
@@ -118,21 +118,21 @@
       "renderer": "webgpu",
       "provenanceClass": "accepted-current",
       "image": "pointcloud-timedynamic-edl.webgpu.png",
-      "imageSha256": "1ff11a721a746cae39f73282b16a7d3cd7d008f0312f4f6b85182ddad10d14e8",
+      "imageSha256": "9778684b7d5137ade5692ca02114868911be38fa7dcd7a644c8076f80867f0ab",
       "width": 799,
       "height": 752,
-      "sourceCommit": "be98eca59b05fe76b20f7547ebf9a7ec83555a94",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "5e4b156762654eef6908e880a9a8292262fd258946f13e84d272a6fb578ebcf6",
+      "sceneIdentity": "83764766605423634dc58c67ebf2bf844d5511b0ebca018d8603d96d30fc2b88",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:33:33.591Z",
+      "capturedAt": "2026-12-17T21:31:09.829Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.55%, PNG pair reviewed by orchestrator)",
-        "reviewedAt": "2026-08-21T05:33:33.591Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity. Batch 1737 redraws a point cloud under eye-dome lighting through the point draw shader; this scene has no normals, and its WebGPU image is unchanged by that. Re-captured at Batch 1739 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:31:09.829Z"
       }
     },
     "gsplat-sh-unit-cube:webgl": {
@@ -140,21 +140,21 @@
       "renderer": "webgl",
       "provenanceClass": "accepted-current",
       "image": "gsplat-sh-unit-cube.webgl.png",
-      "imageSha256": "9ac3824c2f9d37e939bf30d60d36b922384a9c6c9387c1a3d3271a4f5a3ab6ab",
+      "imageSha256": "2922e58bf127081f914eb34979edb1e31bb00d169cea45ffa0a4c7e1f432b5ec",
       "width": 799,
       "height": 752,
-      "sourceCommit": "3679b50fb69e77bef8b02d23b09e79658c2d6fdc",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "5492c88b07888726a38fcc9b0c7bb943360e6df2f695487db8d1f16b8f8de575",
+      "sceneIdentity": "62fc0c4fc0d993de28cbcbb30864e8c2c5418eb71f827c0521037bbaeb39b700",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:50:49.600Z",
+      "capturedAt": "2026-12-17T21:30:18.642Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.40% meeting the C15-G8-derived PASS expectation; first-run red was an environment 404 on untracked ThirdParty WASM, diagnosed and repaired)",
-        "reviewedAt": "2026-08-21T05:50:49.600Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the splat path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:30:18.642Z"
       }
     },
     "gsplat-sh-unit-cube:webgpu": {
@@ -162,21 +162,109 @@
       "renderer": "webgpu",
       "provenanceClass": "accepted-current",
       "image": "gsplat-sh-unit-cube.webgpu.png",
-      "imageSha256": "5546807f344696f0cfdeeb0993a7490a46c04492d498f247f6d3e46d337e6846",
+      "imageSha256": "8aa3542aacd5b68e78c18cfc0018b83ad97d5a75d1f326eabc956348a364a128",
       "width": 799,
       "height": 752,
-      "sourceCommit": "3679b50fb69e77bef8b02d23b09e79658c2d6fdc",
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
       "sourceDirty": false,
-      "sceneIdentity": "5492c88b07888726a38fcc9b0c7bb943360e6df2f695487db8d1f16b8f8de575",
+      "sceneIdentity": "62fc0c4fc0d993de28cbcbb30864e8c2c5418eb71f827c0521037bbaeb39b700",
       "browserClass": "msedge",
-      "browserVersion": "151.0.4129.93",
+      "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-08-21T05:50:49.600Z",
+      "capturedAt": "2026-12-17T21:30:18.642Z",
       "review": {
         "status": "approved",
-        "reviewedBy": "orchestrator (cesium-webgpu-agent, maintainer-directed session 2026-08-21)",
-        "rationale": "C18-V2 first reviewed baseline (frozen-build program 2026-08-21, cross-backend 0.40% meeting the C15-G8-derived PASS expectation; first-run red was an environment 404 on untracked ThirdParty WASM, diagnosed and repaired)",
-        "reviewedAt": "2026-08-21T05:50:49.600Z"
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the splat path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
+        "reviewedAt": "2026-12-17T21:30:18.642Z"
+      }
+    },
+    "pointcloud-draco-normals:webgl": {
+      "scene": "pointcloud-draco-normals",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-draco-normals.webgl.png",
+      "imageSha256": "00b72f41e7183077cb69e7c02752fc014613f51bb4ea43c76c5cefcd10b28c56",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceDirty": false,
+      "sceneIdentity": "1f3709f5ec8ac9fd9487948b92fbecfb192d976e2de667e64e3c6cc3622be5d8",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-17T21:31:49.952Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: a legacy point cloud with Draco oct-encoded normals, eye-dome lighting off (Batch 1738), shaded by WebGL's formula on both renderers since Batch 1739 (cross-backend 0.97 %, PASS on Edge 159; reviewed GO).",
+        "reviewedAt": "2026-12-17T21:31:49.952Z"
+      }
+    },
+    "pointcloud-draco-normals:webgpu": {
+      "scene": "pointcloud-draco-normals",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-draco-normals.webgpu.png",
+      "imageSha256": "3640186d4a794f8c91cb8ff091fdd6b1986556b51de3585a78b2e3875f60864e",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceDirty": false,
+      "sceneIdentity": "1f3709f5ec8ac9fd9487948b92fbecfb192d976e2de667e64e3c6cc3622be5d8",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-17T21:31:49.952Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: a legacy point cloud with Draco oct-encoded normals, eye-dome lighting off (Batch 1738), shaded by WebGL's formula on both renderers since Batch 1739 (cross-backend 0.97 %, PASS on Edge 159; reviewed GO).",
+        "reviewedAt": "2026-12-17T21:31:49.952Z"
+      }
+    },
+    "pointcloud-draco-normals-edl:webgl": {
+      "scene": "pointcloud-draco-normals-edl",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-draco-normals-edl.webgl.png",
+      "imageSha256": "c9e45d90b95884e212d232e2163180eaa022773c102b0e76426013619195c0bf",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceDirty": false,
+      "sceneIdentity": "d754c25385f67ff776b1372463c74b6cb8d47b64d3d07b0c9fed584517c48571",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-17T21:32:42.089Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: the same cloud with eye-dome lighting on (Batch 1738), after Batch 1737's fix of the WebGPU redraw and Batch 1739's shading formula (cross-backend 0.56 %, PASS on Edge 159; reviewed GO).",
+        "reviewedAt": "2026-12-17T21:32:42.089Z"
+      }
+    },
+    "pointcloud-draco-normals-edl:webgpu": {
+      "scene": "pointcloud-draco-normals-edl",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-draco-normals-edl.webgpu.png",
+      "imageSha256": "83ff48d6c03c9b8c6839950079e260efb4f14299c0589e13abfe90798060ab10",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceDirty": false,
+      "sceneIdentity": "d754c25385f67ff776b1372463c74b6cb8d47b64d3d07b0c9fed584517c48571",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-17T21:32:42.089Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: the same cloud with eye-dome lighting on (Batch 1738), after Batch 1737's fix of the WebGPU redraw and Batch 1739's shading formula (cross-backend 0.56 %, PASS on Edge 159; reviewed GO).",
+        "reviewedAt": "2026-12-17T21:32:42.089Z"
       }
     }
   }
