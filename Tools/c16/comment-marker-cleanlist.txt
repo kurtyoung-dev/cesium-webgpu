@@ -448,6 +448,7 @@ packages/engine/Source/Scene/Model/ModelAnimationChannel.js
 packages/engine/Source/Scene/Model/ModelAnimationCollection.js
 packages/engine/Source/Scene/Model/ModelArticulation.js
 packages/engine/Source/Scene/Model/ModelArticulationStage.js
+packages/engine/Source/Scene/Model/ModelAttributeConversion.js
 packages/engine/Source/Scene/Model/ModelClippingPlanesPipelineStage.js
 packages/engine/Source/Scene/Model/ModelClippingPolygonsPipelineStage.js
 packages/engine/Source/Scene/Model/ModelColorPipelineStage.js
@@ -462,6 +463,7 @@ packages/engine/Source/Scene/Model/ModelMaterialInfo.js
 packages/engine/Source/Scene/Model/ModelMatrixUpdateStage.js
 packages/engine/Source/Scene/Model/ModelNode.js
 packages/engine/Source/Scene/Model/ModelPrimitiveGeometry.js
+packages/engine/Source/Scene/Model/ModelPrimitiveGeometrySignature.js
 packages/engine/Source/Scene/Model/ModelPrimitiveImagery.js
 packages/engine/Source/Scene/Model/ModelReader.js
 packages/engine/Source/Scene/Model/ModelRenderResources.js

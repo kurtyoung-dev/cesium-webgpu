@@ -1,5 +1,5 @@
 // model-split-companions.spec.mjs
-// @purpose Completeness of the model renderer, model pipeline cache and metadata WGSL stage splits: every runtime export of each companion module has a structural reading (its kind and the engine files that import it by name) or a stated reason, the export lists taken from the bundled modules; the kit bundler's SPLIT_COMPANIONS rows, the comment-marker clean list and the tool readers that key a moved sentinel by file all name the files the moved code lives in.
+// @purpose Completeness of the model renderer, model pipeline cache, metadata WGSL stage and model primitive geometry splits: every runtime export of each companion module has a structural reading (its kind and the engine files that import it by name) or a stated reason, the export lists taken from the bundled modules; the kit bundler's SPLIT_COMPANIONS rows, the comment-marker clean list and the tool readers that key a moved sentinel by file all name the files the moved code lives in.
 // @status ACTIVE
 //
 // What this shows: each export the split added is still a module export of
@@ -50,9 +50,13 @@ const SPLITS = {
     "WebGPUModelShaderComposition",
   ],
   MetadataWGSLPipelineStage: ["MetadataWGSLCodegenHelpers"],
+  ModelPrimitiveGeometry: [
+    "ModelAttributeConversion",
+    "ModelPrimitiveGeometrySignature",
+  ],
 };
 const fileOf = (stem) =>
-  stem.startsWith("Metadata")
+  stem.startsWith("Metadata") || stem.startsWith("Model")
     ? path.join(engineSource, "Scene/Model", `${stem}.js`)
     : path.join(webgpu, `${stem}.ts`);
 const COMPANIONS = Object.values(SPLITS).flat();
@@ -169,6 +173,29 @@ const READINGS = {
         "used within its own module only; exported as the split laid it out",
     },
     zeroLiteral: { main: "function | MetadataWGSLPipelineStage.js" },
+  },
+  "ModelAttributeConversion.js": {
+    default: {
+      reason:
+        "the default export the generated engine index names; its members are the named exports read here",
+    },
+    ensureFloat32: { main: "function | ModelPrimitiveGeometry.js" },
+    getComponentTypeName: { main: "function | ModelPrimitiveGeometry.js" },
+    normalizeColorData: { main: "function | ModelPrimitiveGeometry.js" },
+  },
+  "ModelPrimitiveGeometrySignature.js": {
+    bumpGeometryRevision: { main: "function | ModelPrimitiveGeometry.js" },
+    captureGeometrySignature: { main: "function | ModelPrimitiveGeometry.js" },
+    default: {
+      reason:
+        "the default export the generated engine index names; its members are the named exports read here",
+    },
+    geometryDeepWalkMatches: { main: "function | ModelPrimitiveGeometry.js" },
+    geometryRevisionFastPathMatches: {
+      main: "function | ModelPrimitiveGeometry.js",
+    },
+    getGeometryRevision: { main: "function | ModelPrimitiveGeometry.js" },
+    getSourceAttributes: { main: "function | ModelPrimitiveGeometry.js" },
   },
   "WebGPUModelBuffersAndCustomShaders.ts": {
     applyCustomShaderTranslucency: {
@@ -700,6 +727,23 @@ Object.assign(READINGS["MetadataWGSLCodegenHelpers.js"].default, {
       ]),
   ),
 });
+
+// The primitive geometry companions' default exports, read the same way.
+for (const moduleName of [
+  "ModelAttributeConversion.js",
+  "ModelPrimitiveGeometrySignature.js",
+]) {
+  Object.assign(READINGS[moduleName].default, {
+    members: Object.fromEntries(
+      Object.keys(READINGS[moduleName])
+        .filter((name) => name !== "default")
+        .map((name) => [
+          name,
+          { reason: "the named export of the same name, read above" },
+        ]),
+    ),
+  });
+}
 
 const stemOfModule = (moduleName) => moduleName.replace(/\.(ts|js)$/, "");
 const readings = {};

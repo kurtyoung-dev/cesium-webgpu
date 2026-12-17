@@ -385,6 +385,10 @@ export const SPLIT_COMPANIONS = new Map([
   ["WebGPUGlobeSurfaceWaterUB", ["WebGPUAlignmentAndMathUtils"]],
   ["WebGPUNagaTranspiler", ["WebGPUAlignmentAndMathUtils"]],
   ["EllipsoidalOceanQuadtree", ["EllipsoidalOceanQuadtreeSeams"]],
+  [
+    "ModelPrimitiveGeometry",
+    ["ModelAttributeConversion", "ModelPrimitiveGeometrySignature"],
+  ],
 ]);
 
 /**
