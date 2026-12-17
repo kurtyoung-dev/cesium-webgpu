@@ -188,10 +188,10 @@ const ZERO_COVERAGE_VARIANTS = Object.freeze({
 /**
  * The subject identity cells: one subject each (a glTF model, a 3D tileset,
  * cumulus billboards of a CloudCollection, the WebGPU volumetric fog, a
- * classification primitive over the tileset), identity cells like E-D, on
- * every renderer the rig declares. Each runs two pages: `control`, the rig
- * with the subject switched off (a subject dial of
- * `lib/landing-subject-dials.mjs` set to null, or the fog off), then
+ * classification primitive over the tileset, the Moon), identity cells like
+ * E-D, on every renderer the rig declares. Each runs two pages: `control`, the
+ * rig with the subject switched off (a subject dial of
+ * `lib/landing-subject-dials.mjs` set to null, or the fog or the Moon off), then
  * `subject`, the rig as declared; the probe diffs `subject` against `control`
  * per renderer and run (`controlPage`, receipt `variantControl`), which is how
  * a report shows the subject in the frame. A subject that is not ready or not
@@ -269,6 +269,21 @@ const SUBJECT_IDENTITY_CELLS = Object.freeze({
     variants: Object.freeze({
       control: Object.freeze({ classification: null }),
       subject: Object.freeze({}),
+    }),
+  }),
+  // The Moon, framed from the ground at a pinned clock, against the same view
+  // with the Moon hidden. An identity page holds its render loop before the
+  // first frame, so the Moon's requests, textures and pipelines reach its
+  // census only on a page that has the Moon in view.
+  "E-ID-moon": Object.freeze({
+    rig: "moon-full-pinned",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    variants: Object.freeze({
+      control: Object.freeze({ moonShow: false }),
+      subject: Object.freeze({ moonShow: true }),
     }),
   }),
 });

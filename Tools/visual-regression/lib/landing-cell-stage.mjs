@@ -1,7 +1,7 @@
 /**
  * Stages any landing-cell rig on a CesiumViewer page, on either renderer: its
  * clock, its camera and every dial it declares, each read back.
- * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled; plus, through lib/landing-stage-extensions.mjs, the water and scene dials of lib/water-scene-dials.mjs (applied after the stage, before the reconstruction step and the wait) and an object-valued synthetic terrain of lib/synthetic-terrain-provider.mjs (installed before it), each read back into the same dials record; plus the scene's G-buffer normal overlay (debugShowGBufferNormals) and, in every answer, the GPU adapter's identity (gpuAdapter), the scene's record of how its context was created (contextCreation), the scene's frame number as the stage starts, before it pins anything (frameNumberAtStage), and the render-loop hold's record (renderLoopHold); plus the refusal a WebGPU-only probe uses for a page that ran on another renderer (refuseRendererMismatch); the dial vocabulary and that refusal live in lib/landing-stage-contract.mjs and are re-exported here.
+ * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own; a rig camera may carry a field of view in degrees, read back), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled; plus, through lib/landing-stage-extensions.mjs, the water and scene dials of lib/water-scene-dials.mjs (applied after the stage, before the reconstruction step and the wait) and an object-valued synthetic terrain of lib/synthetic-terrain-provider.mjs (installed before it), each read back into the same dials record; plus the scene's G-buffer normal overlay (debugShowGBufferNormals) and, in every answer, the GPU adapter's identity (gpuAdapter), the scene's record of how its context was created (contextCreation), the scene's frame number as the stage starts, before it pins anything (frameNumberAtStage), and the render-loop hold's record (renderLoopHold); plus the refusal a WebGPU-only probe uses for a page that ran on another renderer (refuseRendererMismatch); the dial vocabulary and that refusal live in lib/landing-stage-contract.mjs and are re-exported here.
  * @status ACTIVE
  *
  * WHY A NEW STAGE AND NOT `lib/cloud-rig-stage.mjs`. The landing cells span a
@@ -98,6 +98,14 @@
  * and compared with `SceneMode[value]` (reported by name). A morph that
  * throws or leaves the mode unchanged reads applied: false, and the scene dial
  * is blocking. The camera is placed after the mode, in the mode it landed in.
+ *
+ * THE FIELD OF VIEW. A rig camera may carry `fov`, a field of view in degrees
+ * (more than 0 and less than 180; anything else throws in Node). The page sets
+ * the camera frustum's `fov` to it after placing the camera and reads it back
+ * into the camera record's `observed.fov`; Cesium spans it across the wider
+ * of the frame's two sides. A frustum with no field of view (2D) leaves the
+ * camera record `applied: false` with the reason. A camera without `fov`
+ * keeps the page's own.
  *
  * THE GLOBE FRAGMENT DEBUG MODE. `globeFragmentDebug` (a mode name from
  * `lib/globe-fragment-debug-dial.mjs`, or `"none"`; anything else is refused
@@ -224,7 +232,8 @@ const isFiniteNumber = (value) =>
  *   and that is not a `cloud*` property, or an `imagery` / `terrain` /
  *   `globeMaterial` value the stage cannot build.
  * @throws {TypeError} For a camera that is neither null nor the degrees form
- *   with finite lon, lat and height.
+ *   with finite lon, lat and height, or whose `fov` is not a field of view in
+ *   degrees (more than 0 and less than 180).
  */
 export function landingStagePayload(rig) {
   const id = rig?.id ?? "(unnamed)";
@@ -237,6 +246,14 @@ export function landingStagePayload(rig) {
           `rig ${id}: the landing stage needs a finite camera.${key} (or camera: null), got ${String(camera[key])}`,
         );
       }
+    }
+    if (
+      camera.fov !== undefined &&
+      !(isFiniteNumber(camera.fov) && camera.fov > 0 && camera.fov < 180)
+    ) {
+      throw new TypeError(
+        `rig ${id}: the landing stage's camera.fov is a field of view in degrees, more than 0 and less than 180, got ${String(camera.fov)}`,
+      );
     }
   }
   const scene = {};
@@ -839,6 +856,17 @@ export async function stageLandingCellInPage(payload) {
       lat: C.Math.toDegrees(carto.latitude),
       height: carto.height,
     };
+    if (cam.fov !== undefined) {
+      const frustum = viewer.camera.frustum;
+      if (typeof frustum.fov === "number") {
+        frustum.fov = C.Math.toRadians(cam.fov);
+        cameraRecord.observed.fov = C.Math.toDegrees(frustum.fov);
+      } else {
+        cameraRecord.applied = false;
+        cameraRecord.reason =
+          "the camera's frustum has no field of view in this scene mode";
+      }
+    }
   }
 
   // The adapter the context was created on (vendor, architecture, device,

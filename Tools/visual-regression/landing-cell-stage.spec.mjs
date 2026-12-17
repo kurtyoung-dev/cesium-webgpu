@@ -250,6 +250,30 @@ test("S2: camera with non-finite degrees throws TypeError", () => {
   }
 });
 
+test("S2: a camera's fov must be a field of view in degrees; a valid one is carried to the page, and a camera without one carries none", () => {
+  for (const fov of [NaN, 0, -1, 180, 200, Infinity, "3", null]) {
+    assert.throws(
+      () =>
+        landingStagePayload({
+          id: "fov-rig",
+          camera: { lon: 0, lat: 0, height: 100, fov },
+        }),
+      (err) => err instanceof TypeError && /camera\.fov/.test(err.message),
+      `fov ${String(fov)}`,
+    );
+  }
+  const narrow = landingStagePayload({
+    id: "fov-rig",
+    camera: { lon: 0, lat: 0, height: 100, fov: 3 },
+  });
+  assert.equal(narrow.camera.fov, 3);
+  const plain = landingStagePayload({
+    id: "no-fov-rig",
+    camera: { lon: 0, lat: 0, height: 100 },
+  });
+  assert.equal("fov" in plain.camera, false);
+});
+
 test("S2: camera that is null is accepted without error", () => {
   const payload = landingStagePayload({ id: "null-cam-rig", camera: null });
   assert.equal(payload.camera, null);

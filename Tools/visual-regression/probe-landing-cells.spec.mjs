@@ -187,9 +187,10 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // weights at three phases). The two opt-in cold weather-map pages and their
   // two settled peers each add one WebGPU scene, and the three single-deck
   // specialisation cells (E-ON-full, E-ON-full-night, E-ON-full-orbit) one each.
-  // The five subject identity cells add a control and a subject page per
+  // The six subject identity cells add a control and a subject page per
   // renderer each: E-ID-model and E-ID-fog two WebGPU pages, E-ID-tileset,
-  // E-ID-cumulus and E-ID-classification four pages (two renderers).
+  // E-ID-cumulus, E-ID-classification and E-ID-moon four pages (two
+  // renderers).
   // The transmission cell E-KHR-transmission (lib/landing-transmission-cells.mjs)
   // adds six variant pages per renderer: twelve.
   // The five Horizon-3 cells (E-H3-atmo-twilight, E-H3-atmo-night,
@@ -200,7 +201,7 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // cells of the second contributor's opt-in switches add 36 more
   // (E-SW-flow-advection, E-SW-draco-wait-for-decoder and
   // E-SW-skip-settled-scans on both renderers, the other twelve on WebGPU).
-  assert.equal(plan.length, 460);
+  assert.equal(plan.length, 464);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

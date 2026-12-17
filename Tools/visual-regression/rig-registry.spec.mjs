@@ -61,7 +61,8 @@ const REGISTRY_CENSUS = {
   // One more: the globe-material-lighting switch cell's Grid globe material rig (rigs/globe-material-grid.mjs), tagged globe.
   // One more: the Draco truck and label of the Draco loader and settled-scan switch cells (rigs/draco-truck-label-pinned.mjs), tagged billboard.
   // One more: the relief cell's land 50 m above the sea (rigs/water-proof-fft-relief-land.mjs, landing cell E-FFT-relief), tagged water.
-  total: 338,
+  // One more: the full Moon from the ground (rigs/moon-full-pinned.mjs, landing cell E-ID-moon), tagged saved-view.
+  total: 339,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -99,7 +100,8 @@ const REGISTRY_CENSUS = {
     "orbital-ladder": 4,
     // default-2d-pinned and default-columbus-pinned (the identity rigs for
     // landing cells E-ID-2d and E-ID-cv) joined the three default views.
-    "saved-view": 9,
+    // moon-full-pinned (landing cell E-ID-moon) joined them.
+    "saved-view": 10,
     // The Sandcastle2 Video demo joined the three legacy-gallery demos for
     // `probe-stub-texture-uploads.mjs`.
     // The Sandcastle2 global water and weather demo (lane A salvage of the
