@@ -42693,3 +42693,57 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
 - **Parity (Principle 5).** WebGL already applies scalar offsets on the GPU, so this brings the WebGPU CPU path into line. No shader, command property or scene wiring changes.
 - **Not measured on a page.** No default page and no test asset draws such an attribute on WebGPU. `BoxWeb3dQuantizedAttributes` has a quantized scalar, but it is a custom attribute (`_SCALAR_TEST`) that the WebGPU draw does not take through this path. The row's condition ("applied, with a spec") is met by the spec.
 - **Review.** Avranc (one read-only pass): GO, no blocker, major or minor finding. He re-derived the premise: the same two loaders, the same two one-component callers, and no double application. `DequantizationPipelineStage` is skipped for the native renderer (`ModelRuntimePrimitive.js:304`), and the WebGPU files use the offset and step only as cache keys. Notes: a number with more than one component fills the first and zeroes the rest, and no loader produces that; a number for only one of offset and step still falls back to the cast, as before; 0 is read correctly; the doc comment says "falsy" where the test is `defined`, wording older than this patch.
+### NEW-WEBGPU-PNTS-LEGACY-DRACO-NORMALS-NO-ZXY, addendum of 2026-12-17 (Batch 1735) — a legacy Draco point cloud's oct normals decode in zxy order on WebGPU, with a spec — **CLOSED**
+
+- **The defect, re-derived.**
+  - WebGL builds a legacy point cloud's vertex shader in `Scene/PointCloud.js`. It reads a Draco normal as `czm_octDecode(a_normal, range).zxy` and an oct16P normal as `czm_octDecode(a_normal)`.
+  - The Draco decode sets `_isOctEncodedDraco` and `_octEncodedRange` (`(1 << quantizationBits) - 1`) on the point cloud. It hands the normals on as `parsedContent.normals = { typedArray }`: two values a point, with no flag.
+  - On WebGPU, `PointCloud.update` passes the point cloud itself to the feature renderer (`fr.update(this, frameState)`). `evaluatePointCloudAuxAttributes` (`Renderer/WebGPU/WebGPUPointCloudPickAndStyle.ts`) passed only the range to `decodePointCloudNormals`, so a Draco normal came out in xyz order.
+  - The legacy path is drawn by `TimeDynamicPointCloud`; a PNTS tileset goes through the model path, which Batch 1731 fixed.
+  - The decode also turned an oct pair of zeros into (0, 0, -1), where `czm_octDecode` returns the zero vector.
+- **Fix.** `decodePointCloudNormals` takes `dracoOrder` and writes an oct normal as (z, x, y) when it is set. A pair of zeros stays the zero vector. `evaluatePointCloudAuxAttributes` passes the point cloud's `_isOctEncodedDraco === true`. The model path's decode (Batch 1731) already did both.
+- **Spec.** `WebGPUWave5B2ParitySpec.mjs` has three new cases. The oracle is `czm_octDecode` transcribed from the GLSL:
+  - ten-bit Draco normals at range 1023, through `evaluatePointCloudAuxAttributes`: four points equal the oracle's `.zxy`, and (1023, 512) reads about +y;
+  - the negative control: oct16P normals, and three-value normals under a Draco flag, keep xyz order;
+  - an oct pair of zeros decodes to the zero vector.
+- **Checks.** Prettier, ESLint, the comment-marker guard and tsc-engine pass. The spec runs 9 of 9 in Node (`node --test`, as `test-model-webgpu` runs it). Mutants (`s/mutants-1735.json`), each killed as expected, each file restored to its hash:
+  - Z1, the inertness mutant: the flag never reaches the decode;
+  - Z2: the reorder is unreachable;
+  - Z3, inertness for the zero pair: the branch is unreachable;
+  - Z4, against the negative control: every oct normal is reordered.
+- **Browser leg.** The one legacy point-cloud page in the kit is the wave-end scene `pointcloud-timedynamic-edl`. It is styled (point size 8), so `evaluatePointCloudAuxAttributes` runs on it, but its frames carry no normals. The seat captured it with `capture-and-diff` on the build from Batch 1734's tree (`pc-1735-pre`) and on the build with the fix (`pc-1735-post`). Result: on both builds every gate passes (historical WebGL 0.05 per cent, historical WebGPU 0.07 per cent, cross-backend 0.50 per cent, the WebGPU error gate clean), and both renderers' frames are identical, pre against post (0 pixels changed, by the seat's comparison `s/cmp-1735.mjs`). Reports and PNGs: the worker archive, `landing-1213/edge-1724/pc-1735-pre` and `pc-1735-post`.
+- **Node lines.** Against Batch 1734's: new 0, gone 0, both 5 (main's known reds).
+- **Parity (Principle 5).** WebGL already decodes these normals in its vertex shader, so this brings the WebGPU CPU decode into line with it. No shader, command property or scene wiring changes.
+- **Not measured on a page.** No page in the kit draws a legacy point cloud with Draco normals. The row's second condition ("the WebGPU decode swizzles as WebGL does, with a spec") is met. The missing page is the row below.
+- **Review.** Gwindor (one read-only pass): GO, no blocker or major finding.
+  - **The premise, re-derived.** The flags are set on the `PointCloud` before it is dispatched, and `fr.update(this)` passes that same object to `evaluatePointCloudAuxAttributes`. The model-path bridge is unchanged and needs no change, because its normals arrive decoded by `octDecodeToFloat32` (Batch 1731).
+  - **An independent measurement.** He decoded the in-tree `pointCloudDraco.pnts` (8-bit octahedral normals) in Node with the clone's `draco3d` and compared the result with Draco's own decode. With the patch, the normals are at most 1.594 degrees off (mean 0.734). In the order used before the fix, they are at most 120.6 degrees off (mean 85.8).
+  - **An oct pair of zeros.** Cesium's `octEncodeInRange` produces (0, 0) for normals within about 0.2 degrees of -Z with negative x and y. Draco's encoder never did in his tests. `czm_octDecode` returns zero for (0, 0), and so does the decode now.
+  - **Taken.**
+    - MINOR F1: the point-cloud shading formulas differ. That is the new row `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES` below, and the KIT row says a red from the formula is not a decode red.
+    - MINOR F2: the browser leg cannot see the fix, so this row claims the decode, not the drawn result. The draft already said so.
+    - NOTE F3: the KIT row now names the `Apps/SampleData` copy of the sample, which is byte-identical to the specs' copy.
+    - NOTE F5: the two oct decodes (`WebGPUPointCloudPickAndStyle.ts` and `ModelAttributeConversion.js`) are in the seat's duplicates register.
+  - **Notes that stay notes.**
+    - F4: Draco's oct values run from 0 to 2^bits - 2, but both renderers divide by 2^bits - 1. That shared offset explains the residual of about 0.7 degrees, and it is not a parity defect.
+    - F7: a wrapper reaching the `_pointCloud?._parsedContent` fallback would have its flags read off the wrapper. No Source code makes one today.
+  - **F8, the seat's own breach of worker-rules item 22.** The seat dispatched the review while its check chain was still building and writing git-ignored output (the build, the post capture, the Node lines) into the clone. The tracked tuple did not change; the reviewer's re-hash matched it.
+
+### KIT-NO-LEGACY-DRACO-NORMALS-POINT-CLOUD-SCENE — no page in the kit draws a legacy point cloud with Draco normals — **OPEN** (kit; found by the seat at Batch 1735)
+
+- **The gap.**
+  - The kit's one legacy point-cloud scene is `pointcloud-timedynamic-edl`, and its frames (`Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudTimeDynamic`) carry positions and colours only.
+  - `Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudDraco/pointCloudDraco.pnts` (a byte-identical copy is in `Specs/Data`) carries Draco positions, colours and normals, and has the same RTC centre. `TimeDynamicPointCloud` makes every frame a legacy `PointCloud`, so drawing this file puts Batch 1735's decode on both renderers, with normal shading on by default.
+  - The two renderers shade a normal by different formulas (row `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`). A cross-backend red on such a page may come from the formula, not the decode. The negative control below separates the two.
+- **The constraint.**
+  - `scenes/subsystem-parity-setup.js` is hashed into the scene identity (`setupFileSha256`) of the accepted voxel, point-cloud and splat baselines.
+  - A dial added there would make all three stale.
+  - So the scene needs its own setup file, or the same commit re-promotes the three baselines.
+- **Closes when:** a rig draws a legacy point cloud with Draco normals on both renderers. Its cross-backend difference is measured twice: on a build with the fix, and on a build whose decode ignores the Draco order (the negative control). The fix brings WebGPU measurably closer to WebGL. Any difference that remains and comes from the shading formula belongs to `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`.
+
+### NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES — a legacy point cloud's normal shading uses a different formula on each renderer — **OPEN** (engine, point clouds; read, not measured; found by the review of Batch 1735, Gwindor F1)
+
+- **WebGL** (`Scene/PointCloud.js`, the vertex shader it builds) multiplies the colour by `max(czm_getLambertDiffuse(czm_lightDirectionEC, normalEC), 0.4) * czm_lightColor`, in eye space.
+- **WebGPU** (`Renderer/WebGPU/WebGPUPointCloudShaders.ts`, the fragment shader's `POINT_CLOUD_HAS_AUX_ATTRS` block) multiplies it by `0.3 + 0.7 * max(dot(n, l), 0)`, in world space. It ignores the light colour, and it skips shading when the normal is shorter than 0.1, so a zero normal draws at full brightness. On WebGL, a zero normal goes through `normalize` of zero, which is undefined in GLSL.
+- Normal shading is on by default for a point cloud with normals (`PointCloudShading.normalShading`), so any such point cloud shades differently on the two renderers, whatever its encoding.
+- **Closes when:** one formula is chosen and both renderers use it, or the difference is measured on a page and accepted by the maintainer. A change to either renderer's default picture is a default change and keeps the full bar.

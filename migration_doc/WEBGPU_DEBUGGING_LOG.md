@@ -24940,3 +24940,11 @@ pick does not depend on it, because that shader keeps the stored colour's alpha 
 - **Root cause:** both loaders give a scalar's `quantizedVolumeOffset` and `quantizedVolumeStepSize` as plain numbers. `_flattenVector` read arrays and Cartesians and returned null for a number, so `ensureFloat32` skipped the volume path and cast the data.
 - **Fix applied:** `_flattenVector` reads a number as the first component, as it reads a Cartesian's `x`. Two spec cases pin it: a property attribute's conversion, and a feature ID through `extractPrimitiveGeometry`.
 - **Files modified:** the two files above.
+
+### 20261217.6 — On WebGPU a legacy point cloud's Draco normals were decoded in xyz order, where WebGL reads them in zxy order
+
+- **File(s) affected:** `packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPickAndStyle.ts` (`decodePointCloudNormals`, called by `evaluatePointCloudAuxAttributes` for the legacy `PointCloud` drawn by `TimeDynamicPointCloud`); spec `packages/engine/Specs/Renderer/WebGPU/WebGPUWave5B2ParitySpec.mjs`.
+- **Symptom:** read, not seen on a page: no page in the kit draws a legacy point cloud with Draco normals. Such a point cloud would be lit by the wrong normal on WebGPU, which shades each point by its normal by default.
+- **Root cause:** the Draco decode in `Scene/PointCloud.js` sets `_isOctEncodedDraco` and `_octEncodedRange` on the point cloud and passes the normals on as two values a point, with no flag. WebGL reads them as `czm_octDecode(a_normal, range).zxy`. `evaluatePointCloudAuxAttributes` passed only the range, so the CPU decode wrote (x, y, z). It also turned an oct pair of zeros into (0, 0, -1), where `czm_octDecode` returns the zero vector.
+- **Fix applied:** `decodePointCloudNormals` takes `dracoOrder` and writes (z, x, y) when it is set, and leaves a pair of zeros as the zero vector. `evaluatePointCloudAuxAttributes` passes the point cloud's `_isOctEncodedDraco`. Three spec cases pin it against a transcription of `czm_octDecode`. Row `NEW-WEBGPU-PNTS-LEGACY-DRACO-NORMALS-NO-ZXY` in `DEFERRED_WORK.md`; the page that would show it is row `KIT-NO-LEGACY-DRACO-NORMALS-POINT-CLOUD-SCENE`.
+- **Files modified:** the two files above.

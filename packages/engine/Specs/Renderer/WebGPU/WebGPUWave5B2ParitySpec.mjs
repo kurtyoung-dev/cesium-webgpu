@@ -285,6 +285,118 @@ test("Wave 5B-2: PointCloud aux attributes decode oct16P normals, realize style,
   assert.equal(pickData[4], 0.5);
 });
 
+// The WebGL reference: `czm_octDecode` (Shaders/Builtin/Functions/octDecode.glsl),
+// transcribed. `PointCloud.js` reads a legacy Draco normal as its `.zxy`.
+function czmOctDecode(sx, sy, range) {
+  if (sx === 0 && sy === 0) {
+    return [0, 0, 0];
+  }
+  const ex = (sx / range) * 2 - 1;
+  const ey = (sy / range) * 2 - 1;
+  let v = [ex, ey, 1 - Math.abs(ex) - Math.abs(ey)];
+  if (v[2] < 0) {
+    const signNotZero = (a) => (a >= 0 ? 1 : -1);
+    v = [
+      (1 - Math.abs(ey)) * signNotZero(ex),
+      (1 - Math.abs(ex)) * signNotZero(ey),
+      v[2],
+    ];
+  }
+  const len = Math.hypot(v[0], v[1], v[2]);
+  return [v[0] / len, v[1] / len, v[2] / len];
+}
+
+function assertNormalsNear(data, stride, expected, label) {
+  for (let i = 0; i < expected.length; i++) {
+    for (let c = 0; c < 3; c++) {
+      const got = data[i * stride + c];
+      assert.ok(
+        Math.abs(got - expected[i][c]) < 1e-5,
+        `${label}: point ${i} component ${c} is ${got}, expected ${expected[i][c]}`,
+      );
+    }
+  }
+}
+
+test("PointCloud aux attributes read a legacy Draco point cloud's oct normals in zxy order, as WebGL does", () => {
+  // Ten-bit Draco normals, as the legacy loader records them.
+  const range = 1023;
+  const encoded = new Uint16Array([1023, 512, 300, 800, 512, 0, 100, 950]);
+  const aux = evaluatePointCloudAuxAttributes(
+    { _isOctEncodedDraco: true, _octEncodedRange: range },
+    { positions: new Float32Array(12), normals: { typedArray: encoded } },
+    4,
+  );
+  assert.ok(aux !== null);
+  const expected = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y, z] = czmOctDecode(encoded[i * 2], encoded[i * 2 + 1], range);
+    expected.push([z, x, y]);
+  }
+  assertNormalsNear(aux.data, 8, expected, "Draco zxy");
+  // (1023, 512) decodes to about +x, which Draco's order makes about +y.
+  assert.ok(aux.data[1] > 0.99, `expected about +y, got ${aux.data[1]}`);
+});
+
+test("PointCloud aux attributes keep oct16P and three-value normals in xyz order", () => {
+  const oct = new Uint8Array([255, 128, 40, 200]);
+  const octAux = evaluatePointCloudAuxAttributes(
+    { _octEncodedRange: 0 },
+    {
+      positions: new Float32Array(6),
+      normals: { typedArray: oct, octEncoded: true },
+    },
+    2,
+  );
+  assert.ok(octAux !== null);
+  assertNormalsNear(
+    octAux.data,
+    8,
+    [czmOctDecode(255, 128, 255), czmOctDecode(40, 200, 255)],
+    "oct16P",
+  );
+
+  // A Draco flag never reorders normals that are not oct-encoded.
+  const xyzAux = evaluatePointCloudAuxAttributes(
+    { _isOctEncodedDraco: true, _octEncodedRange: 1023 },
+    {
+      positions: new Float32Array(6),
+      normals: { typedArray: new Float32Array([1, 0, 0, 0, 0, 2]) },
+    },
+    2,
+  );
+  assert.ok(xyzAux !== null);
+  assertNormalsNear(
+    xyzAux.data,
+    8,
+    [
+      [1, 0, 0],
+      [0, 0, 1],
+    ],
+    "xyz",
+  );
+});
+
+test("PointCloud normal decode reads an oct pair of zeros as the zero vector, as czm_octDecode does", () => {
+  const decoded = decodePointCloudNormals(
+    {
+      normals: {
+        typedArray: new Uint8Array([0, 0, 128, 128]),
+        octEncoded: true,
+      },
+    },
+    2,
+    255.0,
+  );
+  assert.ok(decoded !== null);
+  assertNormalsNear(
+    decoded,
+    3,
+    [[0, 0, 0], czmOctDecode(128, 128, 255)],
+    "zero pair",
+  );
+});
+
 test("Wave 5B-2: WebGPUPickDepthFramebuffer allocates 0 B until update() and exposes pick depth marker", () => {
   let created = 0;
   let destroyed = 0;

@@ -79,11 +79,17 @@ function signNotZero(v: number): number {
 
 /**
  * Decode per-point normals from parsed `.pnts` content into model-local unit XYZ triples.
+ *
+ * Two values per point are an oct-encoded normal. As in `czm_octDecode`, a pair
+ * of zeros decodes to the zero vector. Draco's oct encoding of a `.pnts` normal
+ * decodes in zxy order, so `dracoOrder` reorders the result the way WebGL reads
+ * it.
  */
 export function decodePointCloudNormals(
   parsedContent: ParsedContentWithAux | undefined,
   pointCount: number,
   octEncodedRange = 255.0,
+  dracoOrder = false,
 ): Float32Array | null {
   const normalsDesc = parsedContent?.normals;
   const raw = normalsDesc?.typedArray;
@@ -99,8 +105,14 @@ export function decodePointCloudNormals(
   if (isOct) {
     const count = Math.min(pointCount, Math.floor(raw.length / 2));
     for (let i = 0; i < count; i++) {
-      const ex = (raw[i * 2] / denom) * 2.0 - 1.0;
-      const ey = (raw[i * 2 + 1] / denom) * 2.0 - 1.0;
+      const sx = raw[i * 2];
+      const sy = raw[i * 2 + 1];
+      if (sx === 0 && sy === 0) {
+        // The output is already zero-filled.
+        continue;
+      }
+      const ex = (sx / denom) * 2.0 - 1.0;
+      const ey = (sy / denom) * 2.0 - 1.0;
       const z = 1.0 - Math.abs(ex) - Math.abs(ey);
       let x = ex;
       let y = ey;
@@ -109,9 +121,15 @@ export function decodePointCloudNormals(
         y = (1.0 - Math.abs(ex)) * signNotZero(ey);
       }
       const len = Math.hypot(x, y, z) || 1.0;
-      out[i * 3] = x / len;
-      out[i * 3 + 1] = y / len;
-      out[i * 3 + 2] = z / len;
+      if (dracoOrder) {
+        out[i * 3] = z / len;
+        out[i * 3 + 1] = x / len;
+        out[i * 3 + 2] = y / len;
+      } else {
+        out[i * 3] = x / len;
+        out[i * 3 + 1] = y / len;
+        out[i * 3 + 2] = z / len;
+      }
     }
     return out;
   }
@@ -146,6 +164,8 @@ export function evaluatePointCloudAuxAttributes(
     parsedContent,
     pointCount,
     (pointCloud as { _octEncodedRange?: number })._octEncodedRange ?? 255.0,
+    (pointCloud as { _isOctEncodedDraco?: boolean })._isOctEncodedDraco ===
+      true,
   );
   const hasNormals = normals !== null;
   if ((!hasStyle && !hasNormals) || pointCount <= 0) {
