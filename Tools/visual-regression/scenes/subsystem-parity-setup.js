@@ -9,12 +9,13 @@
  * 2026-07. This file turns each of those probes' certified scene construction
  * into a re-runnable capture-and-diff scene.
  *
- * ONE FILE, THREE SCENES. `scenes.json` points all three scenes at this file
- * and selects the subsystem through `setupParams.subsystem`; the scene
- * identity hash covers `setupParams`, so the three stay distinct entries in
- * `baseline/manifest.json`. The alternative — three near-identical files —
+ * ONE FILE, FOUR SCENES. `scenes.json` points all four scenes at this file
+ * and selects the subsystem through `setupParams.subsystem` (and a point
+ * cloud's frames through `setupParams.pointCloudFrames`); the scene identity
+ * hash covers `setupParams`, so the scenes stay distinct entries in
+ * `baseline/manifest.json`. The alternative — near-identical files —
  * would have duplicated the isolation, clock-pinning and camera-sync
- * suppression below three times, and those are exactly the parts that must not
+ * suppression below once per scene, and those are exactly the parts that must not
  * drift between the scenes.
  *
  * WHY EACH SCENE ISOLATES ITSELF RATHER THAN INHERITING PAGE STATE. The runner
@@ -398,10 +399,24 @@ const POINT_CLOUD_DATES = [
   "2018-07-19T15:18:02.5Z",
 ];
 
-const POINT_CLOUD_URIS = [0, 1, 2, 3, 4].map(
-  (index) =>
-    `/Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudTimeDynamic/${index}.pnts`,
-);
+/**
+ * The frames a point-cloud scene can draw, chosen by `params.pointCloudFrames`.
+ * `timedynamic`, the default, is the time-dynamic sample: positions and colours.
+ * `draco-normals` draws the Draco sample in every interval: Draco-compressed
+ * positions, colours and oct-encoded normals, around the same RTC centre, so
+ * the same framing holds. `TimeDynamicPointCloud` makes each frame a legacy
+ * `PointCloud`, so both renderers decode and shade its normals on that path.
+ * `params.pointCloudEdl` (default true) turns eye-dome lighting on or off.
+ */
+const POINT_CLOUD_FRAME_SETS = Object.freeze({
+  timedynamic: [0, 1, 2, 3, 4].map(
+    (index) =>
+      `/Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudTimeDynamic/${index}.pnts`,
+  ),
+  "draco-normals": new Array(5).fill(
+    "/Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudDraco/pointCloudDraco.pnts",
+  ),
+});
 
 /**
  * The sample's known ECEF location and extent, hard-coded for the same reason
@@ -415,7 +430,23 @@ const POINT_CLOUD_SPHERE = new Cesium.BoundingSphere(
   4.1,
 );
 
-async function setUpPointCloudScene(sceneName, pinnedTime) {
+async function setUpPointCloudScene(
+  sceneName,
+  pinnedTime,
+  frameSet,
+  eyeDomeLighting,
+) {
+  if (!Object.hasOwn(POINT_CLOUD_FRAME_SETS, frameSet)) {
+    throw new Error(
+      `subsystem-parity-setup: unknown pointCloudFrames "${frameSet}"`,
+    );
+  }
+  if (typeof eyeDomeLighting !== "boolean") {
+    throw new Error(
+      "subsystem-parity-setup: pointCloudEdl must be true or false",
+    );
+  }
+  const uris = POINT_CLOUD_FRAME_SETS[frameSet];
   // The scene's pinned clock IS its frame selector: `TimeDynamicPointCloud`
   // resolves which `.pnts` to render from the clock, so a pinned time outside
   // the first interval would silently capture a different frame than the one
@@ -430,7 +461,7 @@ async function setUpPointCloudScene(sceneName, pinnedTime) {
   const clouds = viewers.map((viewer) => {
     const intervals = Cesium.TimeIntervalCollection.fromIso8601DateArray({
       iso8601Dates: POINT_CLOUD_DATES,
-      dataCallback: (interval, index) => ({ uri: POINT_CLOUD_URIS[index] }),
+      dataCallback: (interval, index) => ({ uri: uris[index] }),
     });
     viewer.clock.startTime = Cesium.JulianDate.fromIso8601(
       POINT_CLOUD_DATES[0],
@@ -448,7 +479,7 @@ async function setUpPointCloudScene(sceneName, pinnedTime) {
       shading: {
         attenuation: true,
         maximumAttenuation: 10,
-        eyeDomeLighting: true,
+        eyeDomeLighting,
         eyeDomeLightingStrength: 1.0,
         eyeDomeLightingRadius: 2.0,
       },
@@ -622,7 +653,12 @@ if (SUBSYSTEM === "voxel") {
   return setUpVoxelScene(SCENE_NAME, params.voxelDimension);
 }
 if (SUBSYSTEM === "pointcloud") {
-  return setUpPointCloudScene(SCENE_NAME, PINNED_TIME);
+  return setUpPointCloudScene(
+    SCENE_NAME,
+    PINNED_TIME,
+    params.pointCloudFrames ?? "timedynamic",
+    params.pointCloudEdl ?? true,
+  );
 }
 if (SUBSYSTEM === "gsplat") {
   return setUpSplatScene(SCENE_NAME);

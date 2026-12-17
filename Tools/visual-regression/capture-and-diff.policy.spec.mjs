@@ -481,7 +481,7 @@ test("every shipped scene's expectations are valid and its identity is unique", 
   }
 });
 
-test("the three subsystem scenes are self-sufficient and deterministic", () => {
+test("the subsystem scenes are self-sufficient and deterministic", () => {
   const config = JSON.parse(
     readFileSync(path.join(HERE, "scenes.json"), "utf8"),
   );
@@ -494,12 +494,12 @@ test("the three subsystem scenes are self-sufficient and deterministic", () => {
   );
   assert.deepEqual(
     subsystemScenes.map((scene) => scene.setupParams.subsystem).sort(),
-    ["gsplat", "pointcloud", "voxel"],
+    ["gsplat", "pointcloud", "pointcloud", "pointcloud", "voxel"],
   );
 
   for (const scene of subsystemScenes) {
     // Determinism: a pinned clock, and no lon/lat camera in the manifest —
-    // all three poses are ECEF and are written to BOTH viewers by the setup.
+    // every pose is ECEF and is written to BOTH viewers by the setup.
     assert.match(scene.setupParams.pinnedTimeIso, /^\d{4}-\d{2}-\d{2}T/);
     assert.equal(scene.camera, null);
     // Every scene must say what it expects of the cross-backend gate. A new
@@ -514,7 +514,7 @@ test("the three subsystem scenes are self-sufficient and deterministic", () => {
   // Offline: the scenes fetch in-repo paths and nothing else. An absolute URL
   // or an ion asset id would make the suite's result depend on the network,
   // which is the failure mode this assertion exists to catch early — long
-  // before a run in an offline lane returns three blank canvases.
+  // before a run in an offline lane returns blank canvases.
   assert.doesNotMatch(
     setupSource,
     /https?:\/\//,
@@ -532,6 +532,7 @@ test("the three subsystem scenes are self-sufficient and deterministic", () => {
   const repositoryRoot = path.resolve(HERE, "../..");
   for (const asset of [
     "Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudTimeDynamic/0.pnts",
+    "Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudDraco/pointCloudDraco.pnts",
     "Specs/Data/Cesium3DTiles/GaussianSplats/sh_unit_cube/tileset.json",
   ]) {
     assert.ok(

@@ -126,6 +126,48 @@
           "rationale": "Derived, not assumed: after C15-G5 landed spherical harmonics in WGSL, Batch 895 measured sh_unit_cube at 0.000% cross-backend mismatch under exact per-channel equality on probe-gsplat-parity, and this suite's per-channel tolerance of 16 is strictly more forgiving. The caveats are the page (split-screen viewers, different canvas size and post-process state) rather than the renderer, so a FAIL here is a finding to file, not a threshold to widen."
         }
       ]
+    },
+    {
+      "name": "pointcloud-draco-normals",
+      "description": "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES - the scene pointcloud-timedynamic-edl draws, with the Draco sample (Apps/SampleData PointCloudDraco/pointCloudDraco.pnts: Draco positions, colours and oct-encoded normals, around the same RTC centre) in every interval. TimeDynamicPointCloud makes the frame a legacy PointCloud, so both renderers decode its normals on that path (WebGL as czm_octDecode(...).zxy in the vertex shader, WebGPU on the CPU) and shade the points by them (normal shading is on by default). Same style, clock and camera as pointcloud-timedynamic-edl, with eye-dome lighting off, so this scene measures the normals on the ordinary draw; pointcloud-draco-normals-edl measures them under eye-dome lighting.",
+      "setupFile": "scenes/subsystem-parity-setup.js",
+      "setupParams": {
+        "subsystem": "pointcloud",
+        "sceneName": "pointcloud-draco-normals",
+        "pinnedTimeIso": "2018-07-19T15:18:00Z",
+        "pointCloudFrames": "draco-normals",
+        "pointCloudEdl": false
+      },
+      "camera": null,
+      "expectedMismatch": [
+        {
+          "gate": "crossBackend",
+          "expect": "FAIL",
+          "trackedBy": "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES",
+          "rationale": "Measured red at the first captures (Edge 159, the Draco sample): a cross-backend difference of 5.24 % against the 2 % threshold. Both renderers decode the normals and shade by them, by different formulas (NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES): WebGPU's shading has more contrast than WebGL's (mean lit brightness left / right / top / bottom 47.9 / 70.3 / 78.1 / 43.9 against 52.9 / 65.2 / 72.3 / 50.8). A PASS here means that row was fixed and this record needs updating."
+        }
+      ]
+    },
+    {
+      "name": "pointcloud-draco-normals-edl",
+      "description": "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES - the scene pointcloud-draco-normals draws, with eye-dome lighting on as in pointcloud-timedynamic-edl. Under eye-dome lighting both renderers redraw the points into an off-screen target: WebGL with a shader derived from the cloud's own program, WebGPU through its point draw shader compiled for the eye-dome targets, so on both the points keep their normal shading and style.",
+      "setupFile": "scenes/subsystem-parity-setup.js",
+      "setupParams": {
+        "subsystem": "pointcloud",
+        "sceneName": "pointcloud-draco-normals-edl",
+        "pinnedTimeIso": "2018-07-19T15:18:00Z",
+        "pointCloudFrames": "draco-normals",
+        "pointCloudEdl": true
+      },
+      "camera": null,
+      "expectedMismatch": [
+        {
+          "gate": "crossBackend",
+          "expect": "FAIL",
+          "trackedBy": "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES",
+          "rationale": "Measured red: with WebGPU's eye-dome redraw drawing through the point draw shader, the cross-backend difference is 4.79 % against the 2 % threshold (8.00 % when that redraw had no normals). What remains is the shading-formula difference that pointcloud-draco-normals shows with eye-dome lighting off (NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES): WebGPU's lit side follows WebGL's with more contrast (mean lit brightness left / right / top / bottom 49.4 / 75.4 / 83.6 / 45.4 against 55.5 / 69.7 / 77.1 / 53.0). A PASS here means that row was fixed and this record needs updating."
+        }
+      ]
     }
   ]
 }

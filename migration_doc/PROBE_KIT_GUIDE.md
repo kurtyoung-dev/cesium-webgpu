@@ -479,7 +479,7 @@ Every row inside the generated region is SHIPPED at the tree it was generated fr
 | --- | --- |
 | kit pieces under `lib/` (outside `lib/metrics/`) | 289 |
 | metrics under `lib/metrics/` | 62 |
-| rigs under `rigs/` | 339 |
+| rigs under `rigs/` | 341 |
 | top-level `probe-*.mjs` | 644 |
 | top-level scripts on the runtime (`runProbe`) | 100 |
 | top-level scripts launching a browser directly | 579 |
@@ -1244,7 +1244,7 @@ Every row inside the generated region is SHIPPED at the tree it was generated fr
 | `wave12-multi-biome-matrix` | webgpu, webgl | `Apps/CesiumViewer/index.html` | Rig record for probe-wave12-multi-biome-matrix.mjs: 8-biome global matrix at 1024x768 on WebGPU and WebGL2 exercising Wave 12 flight, maritime buoyancy, volumetric plume, and L1 SH probe volumes. |
 | `wave15-perf-visual-gauntlet` | webgpu, webgl | `Apps/CesiumViewer/index.html` | Rig record for probe-wave15-perf-visual-gauntlet.mjs: 1024x768 WebGPU and WebGL2 verification of 9 Oklab-tuned biome presets, golden-hour 3D scene, vramBudgetReport, and pipelineWarmupStats syncDelta === 0. |
 
-#### `wave-end` (10)
+#### `wave-end` (12)
 
 | rig | renderers | page | purpose |
 | --- | --- | --- | --- |
@@ -1254,6 +1254,8 @@ Every row inside the generated region is SHIPPED at the tree it was generated fr
 | `gsplat-sh-unit-cube` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "gsplat-sh-unit-cube" (scenes.json), the source generateScenesJson() regenerates byte-identically. |
 | `high-density-5k-spheres` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "high-density-5k-spheres" (scenes.json), the source generateScenesJson() regenerates byte-identically. |
 | `mid-distance-12mm` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "mid-distance-12mm" (scenes.json), the source generateScenesJson() regenerates byte-identically. |
+| `pointcloud-draco-normals` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "pointcloud-draco-normals" (scenes.json): a legacy point cloud whose normals are Draco oct-encoded, drawn and shaded on both renderers. |
+| `pointcloud-draco-normals-edl` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "pointcloud-draco-normals-edl" (scenes.json): the legacy Draco point cloud with normals, drawn under eye-dome lighting on both renderers. |
 | `pointcloud-timedynamic-edl` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "pointcloud-timedynamic-edl" (scenes.json), the source generateScenesJson() regenerates byte-identically. |
 | `voxel-box-procedural` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "voxel-box-procedural" (scenes.json), the source generateScenesJson() regenerates byte-identically. |
 | `wgs84-close` | webgl, webgpu | url `http://localhost:8080/Apps/WebGPUTest/split-screen-comparison.html` | Rig record for the wave-end scene "wgs84-close" (scenes.json), the source generateScenesJson() regenerates byte-identically. |

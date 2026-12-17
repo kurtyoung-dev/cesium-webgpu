@@ -42729,7 +42729,7 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
     - F7: a wrapper reaching the `_pointCloud?._parsedContent` fallback would have its flags read off the wrapper. No Source code makes one today.
   - **F8, the seat's own breach of worker-rules item 22.** The seat dispatched the review while its check chain was still building and writing git-ignored output (the build, the post capture, the Node lines) into the clone. The tracked tuple did not change; the reviewer's re-hash matched it.
 
-### KIT-NO-LEGACY-DRACO-NORMALS-POINT-CLOUD-SCENE — no page in the kit draws a legacy point cloud with Draco normals — **OPEN** (kit; found by the seat at Batch 1735)
+### KIT-NO-LEGACY-DRACO-NORMALS-POINT-CLOUD-SCENE — no page in the kit draws a legacy point cloud with Draco normals — **CLOSED** (Batch 1738; kit; found by the seat at Batch 1735)
 
 - **The gap.**
   - The kit's one legacy point-cloud scene is `pointcloud-timedynamic-edl`, and its frames (`Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudTimeDynamic`) carry positions and colours only.
@@ -42740,6 +42740,14 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
   - A dial added there would make all three stale.
   - So the scene needs its own setup file, or the same commit re-promotes the three baselines.
 - **Closes when:** a rig draws a legacy point cloud with Draco normals on both renderers. Its cross-backend difference is measured twice: on a build with the fix, and on a build whose decode ignores the Draco order (the negative control). The fix brings WebGPU measurably closer to WebGL. Any difference that remains and comes from the shading formula belongs to `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`.
+- **Closed at Batch 1738.**
+  - The rig `pointcloud-draco-normals` draws the Draco sample through `TimeDynamicPointCloud` on both renderers with eye-dome lighting off; `pointcloud-draco-normals-edl` draws it with eye-dome lighting on.
+  - Measured on Edge 159 (mean lit brightness, left / right / top / bottom):
+    - WebGL: 52.9 / 65.2 / 72.3 / 50.8.
+    - WebGPU with Batch 1735's decode: 47.9 / 70.3 / 78.1 / 43.9. Its lit and shaded sides are WebGL's. Cross-backend difference 5.24 %.
+    - WebGPU with the decode ignoring the Draco order (the negative control, a mutant of that fix): 44.3 / 70.7 / 39.3 / 78.7, with top and bottom swapped. Cross-backend difference 7.25 %.
+  - The 5.24 % that remains comes from the shading formula: row `NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES`. Both rigs pre-register their cross-backend FAIL as tracked by that row, with these values in the rationale; a PASS would print as UNMET.
+  - The constraint: the dial went into `scenes/subsystem-parity-setup.js` (`pointCloudEdl`, default true, and the `draco-normals` frame set). The three baselines it makes stale, and the two new scenes' first baselines, are promoted on the committed tip in Batch 1739 and pushed with this batch, so origin never carries a scene without its baselines. `cloud-scenes-contract.spec.mjs` asks for the entry and its baselines in one commit; promotion refuses a dirty tree, so the seat landed them as two commits in one push.
 
 ### NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES — a legacy point cloud's normal shading uses a different formula on each renderer — **OPEN** (engine, point clouds; read, not measured; found by the review of Batch 1735, Gwindor F1)
 
@@ -42863,3 +42871,11 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
   - an aux attribute's offset changed.
 - **Why it matters.** A cloud with normals or a style would then be drawn with the wrong normal, colour or size under eye-dome lighting, which is the defect Batch 1737 closed.
 - **Closes when:** spec cases pin the vertex stage's eye-depth write and the aux layout the redraw's pipeline declares against the layout the ordinary draw uses. Each case must fail with its mutant and pass without it.
+### NEW-CLOUD-AUTO-FRAME-TIME-RULED-NOT-BUILT — cloud quality `auto` still picks its tier by camera height; the maintainer ruled it should follow frame time — **OPEN** (engine, clouds, WebGPU; read at main, found by the review round of 2026-12-17)
+
+- **The ruling.** R-2026-11-17-M5 (`MAINTAINER_RULINGS_2026-10-22.md:587-600`): cloud quality `auto` follows frame time, not altitude alone. It is to be built in the performance round, with its gain shown by a probe reading and captures of every tier before a default changes what a user sees.
+- **What main does.** `auto` is the default (`Scene/CloudVolumetrics.js`, `cloudVolumetricQuality`, `@default "auto"`). The tier resolver maps `auto` to altitude bands only: far is low, near is high, between is medium (`Renderer/WebGPU/WebGPUCloudTierPresets.ts:290-294`). Nothing in the cloud code or `WebGPUPerformanceManager.ts` reads a frame time to choose a tier.
+- **A record that assumes otherwise.** The lead in this file's cloud-timing row (the one ending "the probe does not record the tier a run settled on") says `auto` follows frame time. At main it does not; a run's tier depends only on the camera height.
+- **Related pieces that exist but have no caller.** `Renderer/WebGPU/WebGPUFSRUpscaler.ts` is used only by its spec; `WebGPUTSRCompute.ts` resolves at full resolution. A frame-time controller could act on render scale as well as on the tier.
+- **Why it matters.** On the flight cell the cloud pass is the largest GPU cost in the seat's timings. Both comparisons of 2026-12-17 (other engines; geospatial products) rank a closed-loop frame-time controller first among what to adopt: Unreal, Filament and Flight Simulator 2024 adjust resolution or detail to a frame-time target.
+- **Closes when:** `auto` moves between tiers on a measured GPU frame time with hysteresis (so it does not oscillate), records the tier it settled on where a probe can read it, and its effect is shown by a probe reading and captures of every tier, before the change reaches a default page (the ruling's own condition). WebGL: clouds are WebGPU-only, so there is no WebGL port to owe.

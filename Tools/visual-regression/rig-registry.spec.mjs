@@ -62,9 +62,10 @@ const REGISTRY_CENSUS = {
   // One more: the Draco truck and label of the Draco loader and settled-scan switch cells (rigs/draco-truck-label-pinned.mjs), tagged billboard.
   // One more: the relief cell's land 50 m above the sea (rigs/water-proof-fft-relief-land.mjs, landing cell E-FFT-relief), tagged water.
   // One more: the full Moon from the ground (rigs/moon-full-pinned.mjs, landing cell E-ID-moon), tagged saved-view.
-  total: 339,
+  // Two more: a legacy point cloud with Draco oct-encoded normals, without and with eye-dome lighting (rigs/pointcloud-draco-normals.mjs and pointcloud-draco-normals-edl.mjs), tagged wave-end.
+  total: 341,
   byTag: {
-    "wave-end": 10,
+    "wave-end": 12,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
     // when `orbital-fulldisc-6608km` and its `-imagery` sibling joined it:
     // the orbital full-disc recipe camera every banded orbital capture on
