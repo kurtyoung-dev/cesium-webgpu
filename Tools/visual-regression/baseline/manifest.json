@@ -1,7 +1,7 @@
 {
   "$schema": "../baseline-manifest.schema.json",
   "schemaVersion": 1,
-  "updatedAt": "2026-12-17T21:32:42.089Z",
+  "updatedAt": "2026-12-18T12:34:31.196Z",
   "entries": {
     "globe-default:webgl": {
       "scene": "globe-default",
@@ -55,18 +55,18 @@
       "imageSha256": "9bd2815a32ac1b3963bfc28ef9bd8227ddf3ca62caa78796b859ee466f9287fa",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "d3ed9de22b0f5ee037b349a2c82c2d340a1fb850103fe66374fc0295c264a650",
+      "sceneIdentity": "b5b41edc2a8622881133edf8b9748a636c4a36751a175c98328da1efe91a330b",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:29:30.211Z",
+      "capturedAt": "2026-12-18T12:31:02.624Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the voxel path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:29:30.211Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; the voxel path of the setup is unchanged. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:31:02.624Z"
       }
     },
     "voxel-box-procedural:webgpu": {
@@ -77,18 +77,18 @@
       "imageSha256": "c7d1bdad380d45dcfce1d3fbcbb46e0c59185f4dca54a710c5cbf0e986d49fc2",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "d3ed9de22b0f5ee037b349a2c82c2d340a1fb850103fe66374fc0295c264a650",
+      "sceneIdentity": "b5b41edc2a8622881133edf8b9748a636c4a36751a175c98328da1efe91a330b",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:29:30.211Z",
+      "capturedAt": "2026-12-18T12:31:02.624Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the voxel path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:29:30.211Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; the voxel path of the setup is unchanged. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:31:02.624Z"
       }
     },
     "pointcloud-timedynamic-edl:webgl": {
@@ -99,18 +99,18 @@
       "imageSha256": "011e59671a8e41ab06d82eda43053d8cecc2db72786a3f163dae318049af5d91",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "83764766605423634dc58c67ebf2bf844d5511b0ebca018d8603d96d30fc2b88",
+      "sceneIdentity": "01f621cdcd0997594c969a9e37159d4f1c2558427172d8c8939a2bb1e74b0f94",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:31:09.829Z",
+      "capturedAt": "2026-12-18T12:32:48.702Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity. Batch 1737 redraws a point cloud under eye-dome lighting through the point draw shader; this scene has no normals, and its WebGPU image is unchanged by that. Re-captured at Batch 1739 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:31:09.829Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud has no normals, so the shading change does not reach it. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:32:48.702Z"
       }
     },
     "pointcloud-timedynamic-edl:webgpu": {
@@ -121,18 +121,18 @@
       "imageSha256": "9778684b7d5137ade5692ca02114868911be38fa7dcd7a644c8076f80867f0ab",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "83764766605423634dc58c67ebf2bf844d5511b0ebca018d8603d96d30fc2b88",
+      "sceneIdentity": "01f621cdcd0997594c969a9e37159d4f1c2558427172d8c8939a2bb1e74b0f94",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:31:09.829Z",
+      "capturedAt": "2026-12-18T12:32:48.702Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity. Batch 1737 redraws a point cloud under eye-dome lighting through the point draw shader; this scene has no normals, and its WebGPU image is unchanged by that. Re-captured at Batch 1739 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:31:09.829Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud has no normals, so the shading change does not reach it. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:32:48.702Z"
       }
     },
     "gsplat-sh-unit-cube:webgl": {
@@ -143,18 +143,18 @@
       "imageSha256": "2922e58bf127081f914eb34979edb1e31bb00d169cea45ffa0a4c7e1f432b5ec",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "62fc0c4fc0d993de28cbcbb30864e8c2c5418eb71f827c0521037bbaeb39b700",
+      "sceneIdentity": "f5551009350f20b24a0fe68ff3522c967bd67863d4003423984060a990a605d4",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:30:18.642Z",
+      "capturedAt": "2026-12-18T12:31:57.408Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the splat path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:30:18.642Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; the splat path of the setup is unchanged. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:31:57.408Z"
       }
     },
     "gsplat-sh-unit-cube:webgpu": {
@@ -165,18 +165,18 @@
       "imageSha256": "8aa3542aacd5b68e78c18cfc0018b83ad97d5a75d1f326eabc956348a364a128",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "62fc0c4fc0d993de28cbcbb30864e8c2c5418eb71f827c0521037bbaeb39b700",
+      "sceneIdentity": "f5551009350f20b24a0fe68ff3522c967bd67863d4003423984060a990a605d4",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:30:18.642Z",
+      "capturedAt": "2026-12-18T12:31:57.408Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "Its setup file (scenes/subsystem-parity-setup.js) changed in Batch 1738 (a Draco point-cloud frame set and an eye-dome lighting dial), which moves its scene identity; the splat path of the setup is unchanged. Re-captured at Batch 1739 on Edge 159 and compared with the accepted image.",
-        "reviewedAt": "2026-12-17T21:30:18.642Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; the splat path of the setup is unchanged. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:31:57.408Z"
       }
     },
     "pointcloud-draco-normals:webgl": {
@@ -187,18 +187,18 @@
       "imageSha256": "00b72f41e7183077cb69e7c02752fc014613f51bb4ea43c76c5cefcd10b28c56",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "1f3709f5ec8ac9fd9487948b92fbecfb192d976e2de667e64e3c6cc3622be5d8",
+      "sceneIdentity": "b03be794877cfdc59a4c657dfdb822c437ecd13c69aa37f32d8aa211ff6e37a6",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:31:49.952Z",
+      "capturedAt": "2026-12-18T12:33:38.600Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "First baseline: a legacy point cloud with Draco oct-encoded normals, eye-dome lighting off (Batch 1738), shaded by WebGL's formula on both renderers since Batch 1739 (cross-backend 0.97 %, PASS on Edge 159; reviewed GO).",
-        "reviewedAt": "2026-12-17T21:31:49.952Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud's normals are non-zero, so the shading change leaves it as it was. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:33:38.600Z"
       }
     },
     "pointcloud-draco-normals:webgpu": {
@@ -209,18 +209,18 @@
       "imageSha256": "3640186d4a794f8c91cb8ff091fdd6b1986556b51de3585a78b2e3875f60864e",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "1f3709f5ec8ac9fd9487948b92fbecfb192d976e2de667e64e3c6cc3622be5d8",
+      "sceneIdentity": "b03be794877cfdc59a4c657dfdb822c437ecd13c69aa37f32d8aa211ff6e37a6",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:31:49.952Z",
+      "capturedAt": "2026-12-18T12:33:38.600Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "First baseline: a legacy point cloud with Draco oct-encoded normals, eye-dome lighting off (Batch 1738), shaded by WebGL's formula on both renderers since Batch 1739 (cross-backend 0.97 %, PASS on Edge 159; reviewed GO).",
-        "reviewedAt": "2026-12-17T21:31:49.952Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud's normals are non-zero, so the shading change leaves it as it was. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:33:38.600Z"
       }
     },
     "pointcloud-draco-normals-edl:webgl": {
@@ -231,18 +231,18 @@
       "imageSha256": "c9e45d90b95884e212d232e2163180eaa022773c102b0e76426013619195c0bf",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "d754c25385f67ff776b1372463c74b6cb8d47b64d3d07b0c9fed584517c48571",
+      "sceneIdentity": "aa7a2382387ed83b87ef2c9b2e99c37fa9335e57877e50e824a87f8744506191",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:32:42.089Z",
+      "capturedAt": "2026-12-18T12:34:31.196Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "First baseline: the same cloud with eye-dome lighting on (Batch 1738), after Batch 1737's fix of the WebGPU redraw and Batch 1739's shading formula (cross-backend 0.56 %, PASS on Edge 159; reviewed GO).",
-        "reviewedAt": "2026-12-17T21:32:42.089Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud's normals are non-zero, so the shading change leaves it as it was. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:34:31.196Z"
       }
     },
     "pointcloud-draco-normals-edl:webgpu": {
@@ -253,18 +253,62 @@
       "imageSha256": "83ff48d6c03c9b8c6839950079e260efb4f14299c0589e13abfe90798060ab10",
       "width": 799,
       "height": 752,
-      "sourceCommit": "7ff180e696071c3ee9307f3496296cfea2b89e53",
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
       "sourceDirty": false,
-      "sceneIdentity": "d754c25385f67ff776b1372463c74b6cb8d47b64d3d07b0c9fed584517c48571",
+      "sceneIdentity": "aa7a2382387ed83b87ef2c9b2e99c37fa9335e57877e50e824a87f8744506191",
       "browserClass": "msedge",
       "browserVersion": "159.0.4402.55",
       "adapterClass": "nvidia:pascal",
-      "capturedAt": "2026-12-17T21:32:42.089Z",
+      "capturedAt": "2026-12-18T12:34:31.196Z",
       "review": {
         "status": "approved",
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
-        "rationale": "First baseline: the same cloud with eye-dome lighting on (Batch 1738), after Batch 1737's fix of the WebGPU redraw and Batch 1739's shading formula (cross-backend 0.56 %, PASS on Edge 159; reviewed GO).",
-        "reviewedAt": "2026-12-17T21:32:42.089Z"
+        "rationale": "Re-keyed: Batch 1746 adds the zero-normals frame set to the shared subsystem-parity setup file, which moves every subsystem scene's identity; this cloud's normals are non-zero, so the shading change leaves it as it was. Re-captured on Edge 159: 0.000 % against the accepted image on both renderers.",
+        "reviewedAt": "2026-12-18T12:34:31.196Z"
+      }
+    },
+    "pointcloud-zero-normals:webgl": {
+      "scene": "pointcloud-zero-normals",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-zero-normals.webgl.png",
+      "imageSha256": "fa97c0c917753a8ffacc3ce125f31c1416357115657e0cbbb6059791f223016e",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
+      "sourceDirty": false,
+      "sceneIdentity": "795b1df35651b3833702cdca0ffb7df9735b86111b44dcce1c5a159f0aca9539",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:30:19.584Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: a point cloud built in the page with float normals, zero on its western half (Batch 1746). WebGPU shades a zero normal at the 0.4 floor as WebGL does; cross-backend 0.41 %, PASS on Edge 159, and with the engine fix unreachable the same scene read 6.52 %, FAIL (control banked). Reviewed GO.",
+        "reviewedAt": "2026-12-18T12:30:19.584Z"
+      }
+    },
+    "pointcloud-zero-normals:webgpu": {
+      "scene": "pointcloud-zero-normals",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "pointcloud-zero-normals.webgpu.png",
+      "imageSha256": "2f9af0241311bf9e7be9419603417757de6c9e7b2e69e89a235a05f80bfabeac",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "f3d2640fc0f44d40fa55b2fab6e9d8c6cdd01568",
+      "sourceDirty": false,
+      "sceneIdentity": "795b1df35651b3833702cdca0ffb7df9735b86111b44dcce1c5a159f0aca9539",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:30:19.584Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: a point cloud built in the page with float normals, zero on its western half (Batch 1746). WebGPU shades a zero normal at the 0.4 floor as WebGL does; cross-backend 0.41 %, PASS on Edge 159, and with the engine fix unreachable the same scene read 6.52 %, FAIL (control banked). Reviewed GO.",
+        "reviewedAt": "2026-12-18T12:30:19.584Z"
       }
     }
   }
