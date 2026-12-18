@@ -1,6 +1,6 @@
 // encoder-call-counter.spec.mjs - Pure Node checks for lib/encoder-call-counter.mjs and its landing reader (no browser).
 //
-// @purpose Drives the encoder call counter's init script against fake WebGPU encoder classes in a vm context: counts are exact per encoder kind and method, frames split on the page's frame number and, without one, on queue.submit, the wrappers pass arguments, this, results and throws through unchanged, uninstall restores every prototype, the ring is bounded, nothing is wrapped unless the encoder-calls reader is named, and a pass-through wrap that never counts goes red (inertness mutant).
+// @purpose Drives the encoder call counter's init script against fake WebGPU encoder classes in a vm context: counts are exact per encoder kind and method, frames split on the page's frame number and, without one, on queue.submit, the wrappers pass arguments, this, results and throws through unchanged, uninstall restores every prototype, the ring is bounded, nothing is wrapped unless the encoder-calls reader is named, and a pass-through wrap that never counts goes red (inertness mutant); render passes begun with a listed label prefix are tallied per frame without changing the record, and a cell that names `encoderCallsWindow` reads the ring over its sequence's own frame numbers, NOT AVAILABLE for frames the ring does not hold (inertness mutants: the tally that never counts, the ring read made unreachable).
 // @status ACTIVE
 
 import assert from "node:assert/strict";
@@ -29,10 +29,15 @@ const {
   encoderCallCounterInitSource,
   pageReadEncoderCalls,
   summarizeEncoderCalls,
+  ENCODER_PASS_LABEL_PREFIXES,
+  buildEncoderCallsSequenceRecord,
+  encoderCallsWindowOf,
+  pageReadEncoderCallRing,
 } = counter;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const COUNTER_FILE = path.join(here, "lib/encoder-call-counter.mjs");
+const READERS_FILE = path.join(here, "lib/landing-page-readers.mjs");
 
 // What one scripted frame issues, per encoder kind (the pass's `end` and the
 // bundle's `finish` are issued by encodeFrame itself).
@@ -555,4 +560,328 @@ test("the capture read evaluates the page reader only when it is named", async (
     available: false,
     reason: "NOT AVAILABLE: fake page",
   });
+});
+
+// ---------------------------------------------------------------------------
+// The pass labels and the sequence window
+// ---------------------------------------------------------------------------
+
+/**
+ * A page whose scene draws one frame per render(): `labels[i]` lists the
+ * render-pass labels frame i begins (from the first render on), and every
+ * frame also begins one unlabelled pass.
+ */
+function labelledWorld(labels, source = ENCODER_CALL_COUNTER_INIT_SOURCE) {
+  let drawn = 0;
+  const world = makeWorld({
+    viewer: true,
+    onRender: (w) => {
+      const encoder = new w.globals.GPUDevice().createCommandEncoder();
+      for (const label of labels[drawn] ?? []) {
+        encoder.beginRenderPass({ label }).end();
+      }
+      encoder.beginRenderPass({}).end();
+      new w.globals.GPUQueue().submit([encoder.finish()]);
+      drawn++;
+    },
+  });
+  world.install(source);
+  return world;
+}
+
+const CAST = (c) => `CSM_Cascade_${c}_CastPass`;
+
+const checkLabelTally = (module) => {
+  const world = makeWorld({ viewer: true });
+  world.install(module.ENCODER_CALL_COUNTER_INIT_SOURCE);
+  world.globals.viewer.scene.frameState.frameNumber = 40;
+  const encoder = new world.globals.GPUDevice().createCommandEncoder();
+  encoder.beginRenderPass({ label: CAST(2) }).end();
+  encoder.beginRenderPass({ label: CAST(2) }).end();
+  encoder.beginRenderPass({ label: CAST(3) }).end();
+  encoder.beginRenderPass({ label: "CSM cascade 3 clear-only" }).end();
+  encoder.beginRenderPass({}).end();
+  encoder.beginComputePass({ label: CAST(1) }).end();
+  const [frame] = world.api().read().frames;
+  assert.equal(frame.passes.renderPass, 5);
+  assert.deepEqual(frame.labels, { [CAST(2)]: 2, [CAST(3)]: 1 });
+};
+
+test("a render pass whose label starts with a listed prefix counts under its label, and no other", () => {
+  assert.deepEqual([...ENCODER_PASS_LABEL_PREFIXES], ["CSM_Cascade_"]);
+  checkLabelTally(counter);
+});
+
+test("mutant: a label tally that never counts goes red", async () => {
+  const mutant = await importMutated(COUNTER_FILE, [
+    [
+      "frame.labels[label] = (frame.labels[label] ?? 0) + 1;",
+      "void frame.labels;",
+    ],
+  ]);
+  await realPassesMutantRed(checkLabelTally, counter, mutant);
+});
+
+test("the label tally leaves the encoder-calls record as it was", async () => {
+  // The same labelled frames counted with the tally and without it (no
+  // prefix listed) give the same record, field for field.
+  const LABELS = [
+    [CAST(0)],
+    [CAST(0), CAST(1)],
+    [CAST(2), "CSM cascade 3 clear-only"],
+  ];
+  const record = async (source) => {
+    const world = labelledWorld(LABELS, source);
+    const raw = await world.page(pageReadEncoderCalls)({ frames: 3 });
+    return { raw, record: buildEncoderCallsRecord(raw) };
+  };
+  const tallied = await record(ENCODER_CALL_COUNTER_INIT_SOURCE);
+  const untallied = await record(
+    encoderCallCounterInitSource({ labelPrefixes: [] }),
+  );
+  assert.equal(tallied.record.available, true);
+  assert.deepEqual(
+    tallied.raw.snapshot.frames.map((f) => f.labels),
+    [{ [CAST(0)]: 1 }, { [CAST(0)]: 1, [CAST(1)]: 1 }, { [CAST(2)]: 1 }],
+  );
+  assert.deepEqual(
+    untallied.raw.snapshot.frames.map((f) => f.labels),
+    [{}, {}, {}],
+  );
+  assert.deepEqual(tallied.record, untallied.record);
+  assert.deepEqual(
+    tallied.record.perFrame.map((row) => row.passes.renderPass),
+    [2, 3, 3],
+  );
+  for (const row of tallied.record.perFrame) {
+    assert.equal(Object.hasOwn(row, "labels"), false);
+  }
+});
+
+/** Pages 0..n-1 of a sequence drawn under frame numbers 1..n by labelledWorld. */
+const sequenceRecord = (start, end) => ({
+  frameSequence: { frameNumber: { start, end } },
+});
+
+const WINDOW_CELL = Object.freeze({
+  encoderCallsWindow: Object.freeze({ labelPrefix: "CSM_Cascade_" }),
+});
+
+/** A Playwright-like page over a vm world, logging what it evaluates. */
+const vmPage = (world, calls = []) => ({
+  calls,
+  evaluate: async (fn, arg) => {
+    calls.push(fn.name);
+    return world.page(fn)(arg);
+  },
+});
+
+test("the sequence window reads the ring over the sequence's own frame numbers, not the reader's", async () => {
+  // Frames 1..4 are the sequence (frame 3 skips cascade 3); then the reader
+  // renders 30 frames of its own (5..34), which the window never reads.
+  const labels = [
+    [CAST(0), CAST(1), CAST(2), CAST(3)],
+    [CAST(0), CAST(1), CAST(2), CAST(3)],
+    [CAST(0), CAST(1), CAST(2)],
+    [CAST(0), CAST(1), CAST(2), CAST(3)],
+  ];
+  const world = labelledWorld(labels);
+  for (let i = 0; i < labels.length; i++) {
+    world.globals.viewer.scene.render();
+  }
+  const page = vmPage(world);
+  const out = await readCaptureReaders(page, [ENCODER_CALLS_READER], {
+    cell: WINDOW_CELL,
+    record: sequenceRecord(1, 4),
+  });
+  assert.deepEqual(page.calls, [
+    "pageReadEncoderCallRing",
+    "pageReadEncoderCalls",
+  ]);
+  const { sequence } = out.encoderCalls;
+  assert.equal(sequence.available, true);
+  assert.equal(sequence.start, 1);
+  assert.equal(sequence.end, 4);
+  assert.deepEqual(
+    sequence.perFrame.map((row) => [row.index, row.frame, row.renderPass]),
+    [
+      [0, 1, 5],
+      [1, 2, 5],
+      [2, 3, 4],
+      [3, 4, 5],
+    ],
+  );
+  assert.equal(sequence.perFrame[2].labels[CAST(3)], undefined);
+  assert.equal(sequence.perFrame[3].labels[CAST(3)], 1);
+  // The reader's own window is the 30 frames after the sequence.
+  assert.deepEqual(out.encoderCalls.perFrame[0].frame, 5);
+  assert.equal(out.encoderCalls.frameCount, ENCODER_CALL_FRAMES);
+});
+
+test("a cell without encoderCallsWindow reads the encoder calls exactly as before", async () => {
+  const read = async (context) => {
+    const world = labelledWorld([[CAST(0)], [CAST(0)]]);
+    world.globals.viewer.scene.render();
+    world.globals.viewer.scene.render();
+    const page = vmPage(world);
+    const out = await readCaptureReaders(page, [ENCODER_CALLS_READER], context);
+    return { calls: page.calls, out };
+  };
+  const before = await read(undefined);
+  for (const context of [
+    {},
+    { cell: {}, record: sequenceRecord(1, 2) },
+    { cell: { identity: true }, record: null },
+  ]) {
+    const now = await read(context);
+    assert.deepEqual(now.calls, ["pageReadEncoderCalls"]);
+    assert.deepEqual(now.out, before.out);
+    assert.equal(Object.hasOwn(now.out.encoderCalls, "sequence"), false);
+  }
+  // With the window the reader's own record is unchanged too.
+  const withWindow = await read({
+    cell: WINDOW_CELL,
+    record: sequenceRecord(1, 2),
+  });
+  const { sequence, ...rest } = withWindow.out.encoderCalls;
+  assert.equal(sequence.available, true);
+  assert.deepEqual(rest, before.out.encoderCalls);
+});
+
+const checkWindowRead = async (readers) => {
+  const world = labelledWorld([[CAST(2)], [CAST(2)]]);
+  world.globals.viewer.scene.render();
+  world.globals.viewer.scene.render();
+  const out = await readers.readCaptureReaders(
+    vmPage(world),
+    [ENCODER_CALLS_READER],
+    { cell: WINDOW_CELL, record: sequenceRecord(1, 2) },
+  );
+  assert.equal(out.encoderCalls.sequence?.available, true);
+  assert.deepEqual(
+    out.encoderCalls.sequence.perFrame.map((row) => row.labels[CAST(2)]),
+    [1, 1],
+  );
+};
+
+test("mutant: the sequence window's ring read made unreachable goes red", async () => {
+  const mutant = await importMutated(READERS_FILE, [
+    ["      span === null\n", "      true || span === null\n"],
+  ]);
+  await realPassesMutantRed(checkWindowRead, { readCaptureReaders }, mutant);
+});
+
+test("the sequence window reads NOT AVAILABLE for frames the ring does not hold, never zeros", async () => {
+  const world = makeWorld({ viewer: true });
+  world.install(encoderCallCounterInitSource({ maxFrames: 3 }));
+  for (let i = 0; i < 6; i++) {
+    world.globals.viewer.scene.render();
+  }
+  const raw = await world.page(pageReadEncoderCallRing)();
+  assert.deepEqual(
+    raw.snapshot.frames.map((f) => f.frame),
+    [4, 5, 6],
+  );
+  const evicted = buildEncoderCallsSequenceRecord(raw, {
+    start: 2,
+    end: 5,
+    labelPrefix: "CSM_Cascade_",
+  });
+  assert.equal(evicted.available, false);
+  assert.deepEqual(evicted.missing, [2, 3]);
+  assert.match(evicted.reason, /^NOT AVAILABLE: 2 of the 4 sequence frames/);
+  assert.equal(evicted.perFrame, undefined);
+  const held = buildEncoderCallsSequenceRecord(raw, {
+    start: 4,
+    end: 6,
+    labelPrefix: "CSM_Cascade_",
+  });
+  assert.equal(held.available, true);
+  assert.deepEqual(
+    held.perFrame.map((row) => row.labels),
+    [{}, {}, {}],
+  );
+  // No frame numbers (the sequence was not pinned), no counter, no tally.
+  assert.match(
+    buildEncoderCallsSequenceRecord(raw, {
+      start: null,
+      end: 6,
+      labelPrefix: "",
+    }).reason,
+    /scene frame numbers \(start null, end 6\)/,
+  );
+  assert.match(
+    buildEncoderCallsSequenceRecord(
+      await makeWorld({ gpu: false }).page(pageReadEncoderCallRing)(),
+      { start: 1, end: 2, labelPrefix: "" },
+    ).reason,
+    /the encoder call counter init script/,
+  );
+  const untallied = {
+    snapshot: {
+      frames: [{ seq: 0, source: "frameNumber", frame: 1, passes: {} }],
+    },
+  };
+  assert.match(
+    buildEncoderCallsSequenceRecord(untallied, {
+      start: 1,
+      end: 1,
+      labelPrefix: "",
+    }).reason,
+    /label tally/,
+  );
+});
+
+test("the window a cell asks for comes from its encoderCallsWindow and the record's frame numbers", () => {
+  assert.equal(encoderCallsWindowOf(), null);
+  assert.equal(encoderCallsWindowOf({ cell: {}, record: null }), null);
+  assert.deepEqual(
+    encoderCallsWindowOf({
+      cell: WINDOW_CELL,
+      record: sequenceRecord(600, 631),
+    }),
+    { start: 600, end: 631, labelPrefix: "CSM_Cascade_" },
+  );
+  assert.deepEqual(encoderCallsWindowOf({ cell: WINDOW_CELL, record: {} }), {
+    start: null,
+    end: null,
+    labelPrefix: "CSM_Cascade_",
+  });
+});
+
+const INIT_SCRIPTS_FILE = path.join(here, "lib/landing-init-scripts.mjs");
+
+const checkRecordPassedThrough = async (initScripts) => {
+  const world = labelledWorld([[CAST(3)], [CAST(3)], [CAST(3)]]);
+  for (let i = 0; i < 3; i++) {
+    world.globals.viewer.scene.render();
+  }
+  const out = await initScripts.readReaderRecords(
+    vmPage(world),
+    { readers: ENCODER_CALLS_READER },
+    WINDOW_CELL,
+    sequenceRecord(2, 3),
+  );
+  assert.equal(out.readers.encoderCalls.sequence?.available, true);
+  assert.deepEqual(
+    out.readers.encoderCalls.sequence.perFrame.map((row) => row.frame),
+    [2, 3],
+  );
+};
+
+test("the probe's reader read passes the page record through to the window", async () => {
+  await checkRecordPassedThrough(
+    await import("./lib/landing-init-scripts.mjs"),
+  );
+});
+
+test("mutant: the page record not passed through to the window goes red", async () => {
+  const real = await import("./lib/landing-init-scripts.mjs");
+  const mutant = await importMutated(INIT_SCRIPTS_FILE, [
+    [
+      "readCaptureReaders(page, readers, { cell, record })",
+      "readCaptureReaders(page, readers, { cell })",
+    ],
+  ]);
+  await realPassesMutantRed(checkRecordPassedThrough, real, mutant);
 });

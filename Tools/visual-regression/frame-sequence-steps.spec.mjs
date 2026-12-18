@@ -37,6 +37,13 @@ import {
   splitExtensionDials,
 } from "./lib/landing-stage-extensions.mjs";
 import { SWITCH_CELLS } from "./lib/landing-switch-cells.mjs";
+import { LANDING_CELLS, rigForPage } from "./lib/landing-cell-table.mjs";
+import {
+  CSM_AMORTIZE_CELL,
+  CSM_AMORTIZE_FRAMES,
+  CSM_AMORTIZE_RIG,
+  CSM_AMORTIZE_SWITCH,
+} from "./lib/landing-csm-amortize-cells.mjs";
 import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { runCameraStepsPage } from "./lib/landing-water-proof-steps.mjs";
 import { WATER_SETTLE_MS, WATER_STABILITY } from "./lib/water-settle.mjs";
@@ -449,6 +456,8 @@ const DOMAIN_ROWS = [
   ["shadows", false, 1],
   ["useCascadedShadowMaps", true, null],
   ["useCascadedShadowMaps", false, "false"],
+  ["cascadedShadowMapAmortizeFarCascades", true, "on"],
+  ["cascadedShadowMapAmortizeFarCascades", false, 0],
 ];
 
 test("every dial has a domain, and the stage dials are the change dials but the three existing ones", () => {
@@ -803,6 +812,191 @@ test("the shadow rigs, staged: one asks for the cascades, the other turns the sh
     shadowMap: true,
     cascades: false,
   });
+});
+
+/** A shadow world whose scene has the far-cascade amortization switch, off. */
+function amortizeWorld() {
+  const world = shadowWorld();
+  world.viewer.scene[CSM_AMORTIZE_SWITCH] = false;
+  return world;
+}
+
+test("the amortization dial sets the scene's switch and reads it back, at the stage and in a change; a tree without it, or a scene that keeps its value, reads applied false", async () => {
+  assert.ok(FRAME_SEQUENCE_STAGE_DIALS.includes(CSM_AMORTIZE_SWITCH));
+  assert.ok(FRAME_SEQUENCE_CHANGE_DIALS.includes(CSM_AMORTIZE_SWITCH));
+  const world = amortizeWorld();
+  const on = await fakePage(world).evaluate(pageApplySequenceDials, {
+    dials: { [CSM_AMORTIZE_SWITCH]: true },
+  });
+  assert.deepEqual(on, {
+    dials: {
+      [CSM_AMORTIZE_SWITCH]: { requested: true, observed: true, applied: true },
+    },
+    notApplied: [],
+  });
+  assert.equal(world.viewer.scene[CSM_AMORTIZE_SWITCH], true);
+  // Switched back between two frames, it reads back its new value.
+  const off = await fakePage(world).evaluate(pageApplySequenceDials, {
+    dials: { [CSM_AMORTIZE_SWITCH]: false },
+  });
+  assert.deepEqual(off.notApplied, []);
+  assert.equal(world.viewer.scene[CSM_AMORTIZE_SWITCH], false);
+  // A tree without the switch (a base tree) reads applied false.
+  const bare = await fakePage(shadowWorld()).evaluate(pageApplySequenceDials, {
+    dials: { [CSM_AMORTIZE_SWITCH]: true },
+  });
+  assert.deepEqual(bare.notApplied, [CSM_AMORTIZE_SWITCH]);
+  assert.match(
+    bare.dials[CSM_AMORTIZE_SWITCH].reason,
+    /cascadedShadowMapAmortizeFarCascades is not a property here/,
+  );
+  // A scene that keeps its value reads applied false, with what it read.
+  const pinned = amortizeWorld();
+  Object.defineProperty(pinned.viewer.scene, CSM_AMORTIZE_SWITCH, {
+    get: () => false,
+    set: () => {},
+  });
+  const ignored = await fakePage(pinned).evaluate(pageApplySequenceDials, {
+    dials: { [CSM_AMORTIZE_SWITCH]: true },
+  });
+  assert.equal(ignored.dials[CSM_AMORTIZE_SWITCH].applied, false);
+  assert.match(
+    ignored.dials[CSM_AMORTIZE_SWITCH].reason,
+    /cascadedShadowMapAmortizeFarCascades reads back false/,
+  );
+  // A value outside the domain is refused before a browser.
+  assert.deepEqual(
+    frameSequenceDialViolations(
+      { [CSM_AMORTIZE_SWITCH]: "on" },
+      { allowed: FRAME_SEQUENCE_STAGE_DIALS },
+    ),
+    ['cascadedShadowMapAmortizeFarCascades="on"'],
+  );
+});
+
+test("the amortization cell's pages, staged on its rig: the shadow map and the cascades on every page, the switch on the on page alone, each sequence valid", async () => {
+  const rigs = await loadRigs();
+  const cell = LANDING_CELLS[CSM_AMORTIZE_CELL];
+  assert.equal(cell.rig, CSM_AMORTIZE_RIG);
+  assert.equal(cell.kind, "frame-sequence");
+  assert.equal(cell.controlPage, "amortize-off");
+  const rig = rigById(rigs, CSM_AMORTIZE_RIG);
+  assert.ok(rig, `rig ${CSM_AMORTIZE_RIG} is registered`);
+  assert.deepEqual(rig.renderers, ["webgpu"]);
+  const staged = {};
+  for (const page of Object.keys(cell.variants)) {
+    const pageRig = rigForPage(rig, { cell: CSM_AMORTIZE_CELL, page });
+    const split = splitExtensionDials(pageRig);
+    assert.deepEqual(split.violations, [], page);
+    assert.deepEqual(
+      frameSequenceViolations(pageRig.dials.frameSequence),
+      [],
+      page,
+    );
+    const payload = extensionPayload(split, pageRig.camera);
+    const world = amortizeWorld();
+    const answer = await fakePage(world).evaluate(pageApplySequenceDials, {
+      dials: payload.sequenceDials ?? {},
+    });
+    assert.deepEqual(answer.notApplied, [], page);
+    const scene = world.viewer.scene;
+    staged[page] = {
+      sequence: payload.sequenceDials ?? {},
+      shadowMap: scene.shadowMap.enabled,
+      cascades: scene.useCascadedShadowMaps,
+      amortize: scene[CSM_AMORTIZE_SWITCH],
+    };
+  }
+  const both = { shadows: true, useCascadedShadowMaps: true };
+  const common = { shadowMap: true, cascades: true };
+  assert.deepEqual(staged, {
+    "amortize-off": { sequence: both, ...common, amortize: false },
+    "amortize-on": {
+      sequence: { ...both, [CSM_AMORTIZE_SWITCH]: true },
+      ...common,
+      amortize: true,
+    },
+    toggle: { sequence: both, ...common, amortize: false },
+  });
+  // The off and on pages run one sequence; the toggle adds its changes.
+  const { changes, ...toggleRest } = cell.variants.toggle.frameSequence;
+  assert.deepEqual(
+    cell.variants["amortize-on"].frameSequence,
+    cell.variants["amortize-off"].frameSequence,
+  );
+  assert.deepEqual(toggleRest, cell.variants["amortize-off"].frameSequence);
+  assert.deepEqual(
+    changes.map((c) => [c.label, c.at.frame, c.dials[CSM_AMORTIZE_SWITCH]]),
+    [
+      ["on", 2, true],
+      ["off", 6, false],
+      ["on-again", 24, true],
+    ],
+  );
+});
+
+test("each page's sequence on the fake page: every frame renders with the switch its page names, the toggle's from the frame each change names, and every frame is captured", async () => {
+  const rigs = await loadRigs();
+  const rig = rigById(rigs, CSM_AMORTIZE_RIG);
+  const framesOf = async (page) => {
+    const pageRig = rigForPage(rig, { cell: CSM_AMORTIZE_CELL, page });
+    // The camera step and the frame-number pin need the engine; the fake page
+    // runs the rest of the sequence.
+    const { cameraMotion, startFrameNumber, ...rest } =
+      pageRig.dials.frameSequence;
+    assert.equal(cameraMotion?.mode, "translate", page);
+    assert.ok(startFrameNumber >= 1, page);
+    const world = amortizeWorld();
+    const fake = fakePage(world);
+    // The stage dials first, as the stage extension applies them.
+    const payload = extensionPayload(
+      splitExtensionDials(pageRig),
+      pageRig.camera,
+    );
+    await fake.evaluate(pageApplySequenceDials, {
+      dials: payload.sequenceDials ?? {},
+    });
+    // The switch each rendered frame was drawn with.
+    const seen = [];
+    const render = world.viewer.scene.render;
+    world.viewer.scene.render = function () {
+      seen.push(this[CSM_AMORTIZE_SWITCH]);
+      return render.call(this);
+    };
+    const { capture, shots } = fakeCapture(world);
+    const record = await runFrameSequence({
+      page: fake,
+      rig: { dials: { frameSequence: rest } },
+      capture,
+      base: `${CSM_AMORTIZE_CELL}-webgpu-run0-${page}`,
+    });
+    assert.equal(record.frames.length, CSM_AMORTIZE_FRAMES, page);
+    assert.equal(shots.length, CSM_AMORTIZE_FRAMES, page);
+    assert.equal(shots.at(-1).sequence.length, CSM_AMORTIZE_FRAMES, page);
+    assert.deepEqual(record.notApplied, [], page);
+    return { seen, record };
+  };
+  const span = (from, to, value) =>
+    Array.from({ length: to - from }, () => value);
+  const off = await framesOf("amortize-off");
+  assert.deepEqual(off.seen, span(0, CSM_AMORTIZE_FRAMES, false));
+  const on = await framesOf("amortize-on");
+  assert.deepEqual(on.seen, span(0, CSM_AMORTIZE_FRAMES, true));
+  const toggle = await framesOf("toggle");
+  assert.deepEqual(toggle.seen, [
+    ...span(0, 2, false),
+    ...span(2, 6, true),
+    ...span(6, 24, false),
+    ...span(24, CSM_AMORTIZE_FRAMES, true),
+  ]);
+  assert.deepEqual(
+    toggle.record.changes.map((c) => [c.label, c.appliedBeforeFrame]),
+    [
+      ["on", 2],
+      ["off", 6],
+      ["on-again", 24],
+    ],
+  );
 });
 
 // ---------------------------------------------------------------------------

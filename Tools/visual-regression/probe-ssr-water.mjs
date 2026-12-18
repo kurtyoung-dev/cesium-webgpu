@@ -1,16 +1,39 @@
 #!/usr/bin/env node
 // Probe-ssr-water - Slice 5c-B Batch 132 SSR verification scene, from rigs.
-// @purpose SSR verification scene from five rigs on the shared runtime: a lit lake polygon with a bright extruded wall behind it, enableSSR x deferredLighting, plus the G-buffer normal overlay of the SSR-on cell; the reflection must appear when SSR is on, the deferredLighting toggle must be a no-op for SSR, and the lake must write a G-buffer normal of its own (the overlay's lake region differs from the open ground's and varies), with the stage's own SSR state read into each cell.
+// @purpose SSR verification scene from eight rigs on the shared runtime: a lit lake polygon with a bright extruded wall behind it, enableSSR x deferredLighting, plus the G-buffer normal overlay of the SSR-on cell; the reflection must appear when SSR is on, the deferredLighting toggle must be a no-op for SSR, and the lake must write a G-buffer normal of its own (the overlay's lake region differs from the open ground's and varies), with the stage's own SSR state read into each cell; plus, staged alone with `--cells hdr`, three cells of that scene with HDR, unified linear HDR and aerial perspective on and the clouds pinned off (F, its SSR-off control G and its aerial-perspective-off control H), each page holding the Viewer's render loop so the stage finds frame 0 or the cell refuses, whose F-against-G and F-against-H liveness are verdicts that must read above zero before the three are compared exactly against another build's HDR run (`--base-report`).
 // @status ACTIVE
 // @runtime lib/probe-runtime.mjs
 //
-// The four cells are the `ssr-water-lake-wall-*` rigs, identical except for
-// `enableSSR` and `deferredLighting`. Each is staged through
+// The four colour cells (A-D) are the `ssr-water-lake-wall-ssr-*-deferred-*`
+// rigs, identical except for `enableSSR` and `deferredLighting`. Each cell
+// is staged through
 // `lib/landing-cell-stage.mjs` (clock, camera, offline ellipsoid + Natural
 // Earth II, globe lighting, the SSR scene dials, each read back) and
 // `lib/polygon-primitive-scene.mjs` (the rig's `polygons`: the low-roughness
 // lit "lake" and the tall "wall"). At the rig's low-angle camera, SSR should
 // show the wall reflected in the lake.
+//
+// THE HDR CELLS (`--cells hdr`, staged alone; the default run, `--cells
+// matrix`, is cells A-E as before). Cells F, G and H put cell C's scene
+// through the pre-tonemap HDR path (`ssr-water-lake-wall-ap-unified-hdr`,
+// `-ssr-off`, `-ap-off`): highDynamicRange, unifiedLinearHdr and
+// aerialPerspective on and cloudsEnabled false, with SSR off in G and aerial
+// perspective off in H. The lake's wave phase is the scene's frame number, so
+// each HDR page holds the Viewer's render loop from the moment the page
+// assigns `window.viewer` (`lib/landing-init-scripts.mjs`), a cell whose stage
+// finds a frame number other than 0 refuses (`frame-not-pinned`), and each
+// cell records its frame number at capture. The verdicts: one frame number on
+// all three cells (`hdr-frames-pinned`); F against G (`hdr-ssr-liveness`) and
+// F against H (`hdr-ap-liveness`) must each move a pixel past main's
+// channel-sum rule, a FAIL of the leg's precondition when either reads 0.
+// Given another build's HDR receipt (`--base-report`, from its own
+// `--output`), `hdr-identity` compares each cell with its namesake there,
+// every channel of every pixel, and is NOT RUN until both runs are live and on
+// the same frame numbers. A cell whose rig pins a cloud dial has the cloud
+// probe harness on its page, through which the stage pins the clouds and reads
+// them back; cells A-E pin none, so their pages carry the error gate alone.
+// The HDR cells' table, readings, base-report reader and verdicts live in
+// `lib/ssr-water-hdr-cells.mjs`.
 //
 // The diff is main's: per pixel |dR| + |dG| + |dB|, mismatched above 30. The
 // pass bands are NEW (main printed its diffs and judged nothing) and the scene
@@ -29,9 +52,10 @@
 //
 // The receipt also writes `capture-manifest.json` and its images beside the
 // report (`lib/water-capture-manifest.mjs`) so `contact-sheet.mjs --manifest`
-// can sheet the run: one entry per matrix cell on its own rig. The probe has no
-// base report (its A/B/C/D cells are compared with each other inside the run,
-// in the verdicts), so every BEFORE cell reads UNMEASURED.
+// can sheet the run: one entry per cell on its own rig. The manifest is
+// written without a base report (cells A-D are compared with each other inside
+// the run, and the HDR cells' base run is read by the verdicts), so every
+// BEFORE cell reads UNMEASURED.
 //
 // WHAT THE ENGAGEMENT VERDICT MEASURES, AND WHAT THE WATER BATCH CLAIMS. The
 // `ssr-engagement` verdict measures "SSR changes a pixel" (A vs B). On the
@@ -61,16 +85,20 @@ import {
   errorGateInit,
 } from "../lib/webgpu-error-gate.mjs";
 import { captureUrlFor } from "./lib/capture.mjs";
+import { installCloudProbeHarness } from "./lib/cloud-probe-harness.mjs";
 import {
+  landingStagePayload,
   refuseRendererMismatch,
   stageLandingCell,
 } from "./lib/landing-cell-stage.mjs";
+import { RENDER_LOOP_HOLD_INIT_SOURCE } from "./lib/landing-init-scripts.mjs";
 import {
   decideSurfaceGBufferNormal,
   measureGBufferNormalOverlay,
 } from "./lib/metrics/gbuffer-normal-overlay.mjs";
 import { buildPerformanceViewerUrl } from "./lib/performance-viewer-url.mjs";
 import { stagePolygonScene } from "./lib/polygon-primitive-scene.mjs";
+import { ProbeUsageError } from "./lib/probe-runtime-args.mjs";
 import {
   ProbeRefusal,
   captureElement,
@@ -79,6 +107,14 @@ import {
 } from "./lib/probe-runtime.mjs";
 import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { pageReadSsrState } from "./lib/ssr-state-reader.mjs";
+import {
+  SSR_WATER_HDR_BANDS,
+  SSR_WATER_HDR_CELLS,
+  readSsrHdrBase,
+  refuseUnpinnedFrame,
+  ssrHdrVerdicts,
+  summarizeSsrHdrCells,
+} from "./lib/ssr-water-hdr-cells.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
 import {
   ssrWaterManifestPages,
@@ -160,6 +196,32 @@ export const SSR_WATER_CELLS = Object.freeze([
     rig: "ssr-water-lake-wall-ssr-on-gbuffer-normals",
   }),
 ]);
+
+/**
+ * The cell sets `--cells` names; `matrix` (cells A-E) is the default and
+ * `hdr` stages cells F-H alone (`lib/ssr-water-hdr-cells.mjs`).
+ */
+export const SSR_WATER_CELL_SETS = Object.freeze({
+  matrix: SSR_WATER_CELLS,
+  hdr: SSR_WATER_HDR_CELLS,
+});
+
+/**
+ * The cells a run stages: the set `--cells` names, `matrix` without it.
+ *
+ * @param {{cellSet?: string}} [options] The parsed options.
+ * @returns {ReadonlyArray<object>}
+ * @throws {ProbeUsageError} An unknown set (exit 2).
+ */
+export function ssrWaterCellSet(options = {}) {
+  const name = options?.cellSet ?? "matrix";
+  if (!Object.hasOwn(SSR_WATER_CELL_SETS, name)) {
+    throw new ProbeUsageError(
+      `--cells must be one of ${Object.keys(SSR_WATER_CELL_SETS).join(", ")} (got "${name}")`,
+    );
+  }
+  return SSR_WATER_CELL_SETS[name];
+}
 
 const CANVAS_SELECTOR = "#cesiumContainer canvas";
 const NAVIGATION_BUDGET_MS = 60_000;
@@ -337,6 +399,12 @@ export function ssrWaterVerdicts(cells, summary, bands = SSR_WATER_BANDS) {
         },
   );
 
+  // An HDR run (`--cells hdr`) reads its own verdicts after the gate's.
+  if (summary.cellSet === "hdr") {
+    verdicts.push(...ssrHdrVerdicts(summary));
+    return verdicts;
+  }
+
   const { ssrEngagement, deferredGate } = summary.diffs;
   verdicts.push({
     id: "ssr-engagement",
@@ -397,11 +465,41 @@ export function ssrWaterVerdicts(cells, summary, bands = SSR_WATER_BANDS) {
 }
 
 /**
+ * Install what a cell's page needs before any page script runs, and say what:
+ * the WebGPU error gate on every page; the cloud probe harness on the page of
+ * a rig that pins a cloud dial (the landing stage configures and reads the
+ * clouds through it, so without it a `cloudsEnabled` pin reads
+ * `applied: false` and the cell refuses `rig-scene-not-built`); and the
+ * render-loop hold of `lib/landing-init-scripts.mjs` on the page of a cell
+ * that pins its frame (`holdRenderLoop`), so the Viewer draws no frame before
+ * the stage. Cells A-E pin no cloud dial and hold no loop: their pages carry
+ * the error gate alone, as before.
+ *
+ * @param {{addInitScript: Function}} context The browser context.
+ * @param {{rig: object, cellSpec: object}} cell The cell's rig and table row.
+ * @returns {Promise<string[]>} The scripts installed, in order.
+ */
+export async function installSsrWaterInitScripts(context, { rig, cellSpec }) {
+  const installed = ["webgpu-error-gate"];
+  await context.addInitScript(errorGateInit);
+  if (landingStagePayload(rig).needsCloudHarness) {
+    await context.addInitScript(installCloudProbeHarness);
+    installed.push("cloud-probe-harness");
+  }
+  if (cellSpec.holdRenderLoop === true) {
+    await context.addInitScript({ content: RENDER_LOOP_HOLD_INIT_SOURCE });
+    installed.push("render-loop-hold");
+  }
+  return installed;
+}
+
+/**
  * Stage one cell's rig on its page and refuse a page that is not the scene the
  * verdicts assume: one that ran on another renderer than WebGPU
  * (`renderer-mismatch`, with what the page can say about the fallback), one
- * whose dials did not all apply, or one missing a polygon
- * (`rig-scene-not-built`). The stage's answer is kept as `record.stage` and the
+ * that pins its frame (`pinFrame`) whose stage found a frame number other than
+ * 0 (`frame-not-pinned`), one whose dials did not all apply, or one missing a
+ * polygon (`rig-scene-not-built`). The stage's answer is kept as `record.stage` and the
  * polygons' as `record.polygons` before any refusal, so a refusal leaves them.
  *
  * @param {object} args
@@ -412,6 +510,7 @@ export function ssrWaterVerdicts(cells, summary, bands = SSR_WATER_BANDS) {
  * @param {() => string[]} [args.pageErrors] The page's console error texts.
  * @param {Function} [args.stage] The stage (injected by the spec).
  * @param {Function} [args.stagePolygons] The polygon stager (injected).
+ * @param {boolean} [args.pinFrame] Whether the cell pins its frame.
  * @throws {ProbeRefusal} See above.
  */
 export async function stageSsrWaterCell({
@@ -422,6 +521,7 @@ export async function stageSsrWaterCell({
   pageErrors = () => [],
   stage = stageLandingCell,
   stagePolygons = stagePolygonScene,
+  pinFrame = false,
 }) {
   const { staged } = await stage({ page, rig });
   record.stage = staged;
@@ -432,6 +532,9 @@ export async function stageSsrWaterCell({
     armed: record.armed ?? null,
     pageErrors: pageErrors(),
   });
+  if (pinFrame) {
+    refuseUnpinnedFrame(label, staged);
+  }
   record.polygons = await stagePolygons({ page, rig });
   refuseUnbuiltScene(label, rig, staged, record.polygons);
 }
@@ -469,6 +572,14 @@ async function pageSettleUntilTilesLoaded({
   };
 }
 
+/** The scene's frame number (the lake's wave phase), or null. Runs in the page. */
+function pageReadFrameNumber() {
+  const frameState = /** @type {any} */ (globalThis).viewer?.scene?.frameState;
+  return frameState && typeof frameState.frameNumber === "number"
+    ? frameState.frameNumber
+    : null;
+}
+
 function buildGateSummary(gate, diagnostics) {
   const pageErrors = diagnostics.errors.map(({ text }) =>
     String(text).slice(0, 300),
@@ -483,7 +594,7 @@ function buildGateSummary(gate, diagnostics) {
   };
 }
 
-async function runSsrWaterCell({
+export async function runSsrWaterCell({
   browser,
   origin,
   cellSpec,
@@ -503,7 +614,13 @@ async function runSsrWaterCell({
     deviceScaleFactor: 1,
   });
   try {
-    await context.addInitScript(errorGateInit);
+    const initScripts = await installSsrWaterInitScripts(context, {
+      rig,
+      cellSpec,
+    });
+    if (cellSpec.holdRenderLoop === true) {
+      record.initScripts = initScripts;
+    }
     const page = await context.newPage();
     const diagnostics = attachPageDiagnostics(page);
     let gate = null;
@@ -525,6 +642,7 @@ async function runSsrWaterCell({
         rig,
         label: cellSpec.label,
         record,
+        pinFrame: cellSpec.holdRenderLoop === true,
         pageErrors: () =>
           diagnostics.errors
             .slice(0, 5)
@@ -540,6 +658,10 @@ async function runSsrWaterCell({
           `${cellSpec.label}: the globe's tiles did not load within ${SSR_WATER_SETTLE.maxFrames} frames`,
           { settle: record.settle },
         );
+      }
+      // A cell that pins its frame records the frame it captures.
+      if (cellSpec.holdRenderLoop === true) {
+        record.frameNumberAtCapture = await page.evaluate(pageReadFrameNumber);
       }
       const widgets = await page.evaluate(`(${STRIP_WIDGETS_SOURCE})()`);
       if (!Array.isArray(widgets?.leftovers) || widgets.leftovers.length > 0) {
@@ -581,13 +703,20 @@ async function runSsrWaterCell({
   return record;
 }
 
+/** The run's summary: the HDR cells' or the matrix's, as `--cells` says. */
+function summarizeSsrWaterRun(cells, options) {
+  return ssrWaterCellSet(options) === SSR_WATER_HDR_CELLS
+    ? summarizeSsrHdrCells(cells, readPng, { base: readSsrHdrBase(options) })
+    : summarizeSsrWaterCells(cells);
+}
+
 /** The rig registry the cells ran from, for the receipt's capture manifest. */
 let invocationRigs = null;
 
 export const descriptor = {
   name: "ssr-water",
   title:
-    "SSR verification scene from rigs: lake + wall reflector 4-cell matrix proving reflection engagement and deferredLighting gate redundancy, plus a G-buffer normal overlay cell proving the lake writes a normal of its own",
+    "SSR verification scene from rigs: lake + wall reflector 4-cell matrix proving reflection engagement and deferredLighting gate redundancy, plus a G-buffer normal overlay cell proving the lake writes a normal of its own; with --cells hdr, three HDR, unified-linear-HDR and aerial-perspective cells on a held render loop (one with SSR off, one with aerial perspective off) whose liveness gates a build-against-build identity",
   outputSubdirectory: "ssr-water",
   receiptEnvelope: "runtime",
   servedArtifacts: [
@@ -596,13 +725,35 @@ export const descriptor = {
     "packages/engine/Build/Unminified/index.js",
     "Apps/CesiumViewer/index.html",
   ],
-  workBudgetMs: () => SSR_WATER_CELLS.length * CELL_BUDGET_MS,
-  async cells({ browser, run, origin, outputDirectory, captures }) {
+  args: {
+    extraOptions: [
+      { flag: "--cells", key: "cellSet", kind: "string", default: "matrix" },
+      { flag: "--base-report", key: "baseReport", kind: "string", default: "" },
+    ],
+    // An unknown set, or a base report for a run that is not the HDR set, is
+    // the caller's error (exit 2), answered before any browser.
+    finalize: (parsed) => {
+      if (
+        ssrWaterCellSet(parsed) !== SSR_WATER_HDR_CELLS &&
+        parsed.baseReport
+      ) {
+        throw new ProbeUsageError(
+          "--base-report compares the HDR cells; run it with --cells hdr",
+        );
+      }
+      return parsed;
+    },
+  },
+  workBudgetMs: (options) => ssrWaterCellSet(options).length * CELL_BUDGET_MS,
+  async cells({ browser, run, options, origin, outputDirectory, captures }) {
+    const cellSet = ssrWaterCellSet(options);
+    // A base report that cannot be compared refuses before any page loads.
+    readSsrHdrBase(options, outputDirectory);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const rigs = await loadRigs();
     invocationRigs = new Map(rigs.map((rig) => [rig.id, rig]));
     const records = [];
-    for (const cellSpec of SSR_WATER_CELLS) {
+    for (const cellSpec of cellSet) {
       records.push(
         await runSsrWaterCell({
           browser,
@@ -618,7 +769,7 @@ export const descriptor = {
     return records;
   },
   receipt(cells, context) {
-    const summary = summarizeSsrWaterCells(cells);
+    const summary = summarizeSsrWaterRun(cells, context?.options);
     // The capture-seam manifest contact-sheet.mjs reads (refused, not written,
     // when it would not validate; the receipt says which).
     let captureManifest = null;
@@ -630,6 +781,16 @@ export const descriptor = {
         context,
       });
     }
+    if (summary.cellSet === "hdr") {
+      return {
+        cellSet: "hdr",
+        cells,
+        bands: SSR_WATER_HDR_BANDS,
+        settle: SSR_WATER_SETTLE,
+        summary,
+        captureManifest,
+      };
+    }
     return {
       cells,
       bands: SSR_WATER_BANDS,
@@ -639,8 +800,11 @@ export const descriptor = {
       captureManifest,
     };
   },
-  verdicts(cells) {
-    return ssrWaterVerdicts(cells, summarizeSsrWaterCells(cells));
+  verdicts(cells, context) {
+    return ssrWaterVerdicts(
+      cells,
+      summarizeSsrWaterRun(cells, context?.options),
+    );
   },
 };
 

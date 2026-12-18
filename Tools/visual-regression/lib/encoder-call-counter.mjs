@@ -1,7 +1,7 @@
 /**
  * Encoder call counter: how many calls a page makes on its WebGPU render-pass,
  * compute-pass and render-bundle encoders, per method and per frame.
- * @purpose Page init script that wraps the GPURenderPassEncoder, GPUComputePassEncoder and GPURenderBundleEncoder prototypes (with GPUCommandEncoder.beginRenderPass/beginComputePass, GPUDevice.createRenderBundleEncoder and GPUQueue.submit as pass and frame markers) to count calls per method per frame, frames split by the page's own frame number or else by queue submits, kept in a bounded ring, with an uninstall that restores every prototype; plus the page reader, the pure summary and the record builder of the landing probe's encoder-calls reader.
+ * @purpose Page init script that wraps the GPURenderPassEncoder, GPUComputePassEncoder and GPURenderBundleEncoder prototypes (with GPUCommandEncoder.beginRenderPass/beginComputePass, GPUDevice.createRenderBundleEncoder and GPUQueue.submit as pass and frame markers) to count calls per method per frame, frames split by the page's own frame number or else by queue submits, kept in a bounded ring, with an uninstall that restores every prototype, and a per-frame tally of the render passes begun with a label that starts with a listed prefix (`labels`); plus the page reader, the pure summary and the record builder of the landing probe's encoder-calls reader, and its sequence window: the ring read without a mark and without a frame (`pageReadEncoderCallRing`) and, for a cell that names `encoderCallsWindow` (`encoderCallsWindowOf`), the render passes and labelled passes of each scene frame number its frame sequence drew (`buildEncoderCallsSequenceRecord`), NOT AVAILABLE for a frame the ring does not hold.
  * @status ACTIVE
  *
  * WHY. A change that removes redundant encoder state calls (a pipeline or a
@@ -32,7 +32,10 @@
  * counts toward the previous frame. Without one (no viewer yet, or a page with
  * no frame counter) a frame is the work up to and including one
  * `queue.submit`, and the record says `source: "submit"`. A frame keeps its
- * calls per encoder kind and method, its passes and its submits. The ring
+ * calls per encoder kind and method, its passes and its submits, and per
+ * label the render passes begun with a descriptor label that starts with one
+ * of `labelPrefixes` (`labels`; the summary and the record never read it, so
+ * a record is the same with or without it). The ring
  * keeps the last `maxFrames` frames; an evicted frame's calls move into
  * `droppedTotals`, so a total is never lost.
  *
@@ -57,6 +60,14 @@ export const ENCODER_CALL_FRAMES = 30;
 
 /** Frames the page keeps; older ones move into `droppedTotals`. */
 export const ENCODER_CALL_MAX_FRAMES = 600;
+
+/**
+ * The render-pass label prefixes the counter tallies per frame: a render pass
+ * begun with a descriptor label that starts with one counts under that label
+ * in its frame's `labels` (the WebGPU cascaded shadow map's cast passes,
+ * `CSM_Cascade_<cascade>_CastPass`).
+ */
+export const ENCODER_PASS_LABEL_PREFIXES = Object.freeze(["CSM_Cascade_"]);
 
 /** Where the page's own frame number is read, from `globalThis`. */
 export const DEFAULT_FRAME_NUMBER_PATH = "viewer.scene.frameState.frameNumber";
@@ -142,7 +153,8 @@ const ENCODER_KINDS = Object.freeze(Object.keys(ENCODER_METHODS));
  * `GPURenderPassEncoder` stays `installed: false`.
  *
  * @param {{maxFrames: number, frameNumberPath: string,
- *   interfaces: Object<string, string>, methods: Object<string, string[]>}} config
+ *   interfaces: Object<string, string>, methods: Object<string, string[]>,
+ *   labelPrefixes?: string[]}} config
  */
 export function installEncoderCallCounter(config) {
   const w = /** @type {any} */ (globalThis);
@@ -150,6 +162,9 @@ export function installEncoderCallCounter(config) {
     return;
   }
   const kinds = Object.keys(config.methods);
+  const labelPrefixes = (
+    Array.isArray(config.labelPrefixes) ? config.labelPrefixes : []
+  ).filter((prefix) => typeof prefix === "string" && prefix.length > 0);
   const path = String(config.frameNumberPath ?? "")
     .split(".")
     .filter((part) => part.length > 0);
@@ -259,7 +274,15 @@ export function installEncoderCallCounter(config) {
         calls[kind] = {};
         passes[kind] = 0;
       }
-      current = { seq: state.seq++, source, frame, submits: 0, passes, calls };
+      current = {
+        seq: state.seq++,
+        source,
+        frame,
+        submits: 0,
+        passes,
+        calls,
+        labels: {},
+      };
       state.frames.push(current);
       while (state.frames.length > config.maxFrames) {
         evict(state.frames.shift());
@@ -321,6 +344,13 @@ export function installEncoderCallCounter(config) {
       if (!state.uninstalled) {
         const frame = resync();
         frame.passes[kind]++;
+        const label = kind === "renderPass" ? args[0]?.label : undefined;
+        if (
+          typeof label === "string" &&
+          labelPrefixes.some((prefix) => label.startsWith(prefix))
+        ) {
+          frame.labels[label] = (frame.labels[label] ?? 0) + 1;
+        }
         if (encoder && typeof encoder === "object") {
           frameOf.set(encoder, frame);
         }
@@ -365,13 +395,15 @@ export function installEncoderCallCounter(config) {
 /**
  * The init source that installs the counter.
  *
- * @param {{maxFrames?: number, frameNumberPath?: string}} [options]
+ * @param {{maxFrames?: number, frameNumberPath?: string,
+ *   labelPrefixes?: string[]}} [options]
  * @returns {string}
  */
 export function encoderCallCounterInitSource(options = {}) {
   const config = {
     maxFrames: options.maxFrames ?? ENCODER_CALL_MAX_FRAMES,
     frameNumberPath: options.frameNumberPath ?? DEFAULT_FRAME_NUMBER_PATH,
+    labelPrefixes: options.labelPrefixes ?? ENCODER_PASS_LABEL_PREFIXES,
     interfaces: ENCODER_INTERFACES,
     methods: ENCODER_METHODS,
   };
@@ -551,5 +583,123 @@ export function buildEncoderCallsRecord(raw) {
     observes:
       "calls issued on GPURenderPassEncoder, GPUComputePassEncoder and GPURenderBundleEncoder, counted at the prototype from outside the engine; a render bundle's calls count once, in the frame it is recorded, never at replay",
     ...summary,
+  };
+}
+
+/**
+ * PAGE SIDE. The counter's ring as it stands, every kept frame, read without
+ * a mark and without rendering a frame: the frames a frame sequence drew
+ * before the readers ran are in it while fewer than `maxFrames` frames have
+ * opened since.
+ */
+export function pageReadEncoderCallRing() {
+  const api = /** @type {any} */ (globalThis).__encoderCallCounter;
+  if (!api || typeof api.read !== "function") {
+    return {
+      seam: "the encoder call counter init script (window.__encoderCallCounter)",
+    };
+  }
+  if (api.installed !== true) {
+    return { seam: "GPURenderPassEncoder.prototype" };
+  }
+  return { snapshot: api.read() };
+}
+
+/**
+ * PURE. The sequence window a cell asks for, or null when it asks for none:
+ * the cell's `encoderCallsWindow` (`{labelPrefix}`) with the scene frame
+ * numbers the page's frame sequence drew under
+ * (`record.frameSequence.frameNumber`, `start` and `end`).
+ *
+ * @param {{cell?: object|null, record?: object|null}} [context]
+ * @returns {{start: number|null, end: number|null, labelPrefix: string}|null}
+ */
+export function encoderCallsWindowOf({ cell = null, record = null } = {}) {
+  const spec = cell?.encoderCallsWindow;
+  if (spec === undefined || spec === null) {
+    return null;
+  }
+  const numbers = record?.frameSequence?.frameNumber;
+  return {
+    start: Number.isInteger(numbers?.start) ? numbers.start : null,
+    end: Number.isInteger(numbers?.end) ? numbers.end : null,
+    labelPrefix: typeof spec.labelPrefix === "string" ? spec.labelPrefix : "",
+  };
+}
+
+/**
+ * PURE. The render passes of the frames a frame sequence drew, from the ring:
+ * for each scene frame number `start..end`, in order, the render passes begun
+ * under it and, by label, those whose label starts with `labelPrefix`. NOT
+ * AVAILABLE naming the seam, the frame numbers when the sequence has none, a
+ * counter without the label tally, or the frames the ring does not hold
+ * (evicted, or never opened); never a zero for a frame it did not see. A frame
+ * number the ring holds more than once is summed.
+ *
+ * @param {object|null|undefined} raw `pageReadEncoderCallRing`'s answer.
+ * @param {{start: number|null, end: number|null, labelPrefix: string}} span
+ * @returns {object}
+ */
+export function buildEncoderCallsSequenceRecord(
+  raw,
+  { start, end, labelPrefix },
+) {
+  if (!raw || typeof raw !== "object") {
+    return notAvailable("pageReadEncoderCallRing returned nothing");
+  }
+  if (typeof raw.seam === "string") {
+    return notAvailable(raw.seam);
+  }
+  if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) {
+    return notAvailable(
+      `the frame sequence's scene frame numbers (start ${start}, end ${end})`,
+    );
+  }
+  const frames = Array.isArray(raw.snapshot?.frames) ? raw.snapshot.frames : [];
+  if (
+    frames.length > 0 &&
+    frames.every((frame) => frame?.labels === undefined)
+  ) {
+    return notAvailable("the counter's render-pass label tally (labels)");
+  }
+  const perFrame = [];
+  const missing = [];
+  for (let number = start; number <= end; number++) {
+    const entries = frames.filter(
+      (frame) => frame?.source === "frameNumber" && frame.frame === number,
+    );
+    if (entries.length === 0) {
+      missing.push(number);
+      continue;
+    }
+    const labels = {};
+    let renderPass = 0;
+    for (const entry of entries) {
+      renderPass += entry.passes?.renderPass ?? 0;
+      for (const [label, count] of Object.entries(entry.labels ?? {})) {
+        if (label.startsWith(labelPrefix)) {
+          labels[label] = (labels[label] ?? 0) + count;
+        }
+      }
+    }
+    perFrame.push({ index: number - start, frame: number, renderPass, labels });
+  }
+  if (missing.length > 0) {
+    return {
+      ...notAvailable(
+        `${missing.length} of the ${end - start + 1} sequence frames (${start}..${end}) are not in the counter's ring (it holds ${frames.length}, ${raw.snapshot?.framesDropped ?? 0} dropped)`,
+      ),
+      missing,
+    };
+  }
+  return {
+    available: true,
+    observes:
+      "render passes begun under each scene frame number of the frame sequence, read from the counter's ring after the sequence; those whose descriptor label starts with labelPrefix counted by label",
+    labelPrefix,
+    start,
+    end,
+    frameCount: perFrame.length,
+    perFrame,
   };
 }

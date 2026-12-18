@@ -1,5 +1,5 @@
 // probe-ssr-water.spec.mjs - the SSR water probe on the shared runtime, in Node.
-// @purpose Pins probe-ssr-water.mjs without a browser: its four colour cells stage registered rigs that differ only in enableSSR and deferredLighting and its overlay cell is the SSR-on cell plus the G-buffer normal overlay, all with a valid lake + wall polygon list, the diffs and verdicts pass an engaged reflection and fail a missing one or a deferred-lighting divergence, the lake-gbuffer-normal verdict fails a lake that wears the ground's normal and passes one that writes its own (NOT RUN when the overlay is not shown), both bands no Edge capture has registered are marked provisional, an unbuilt scene, a page that ran on WebGL, a missing capture and an unarmed error gate refuse, and a failed served-build preflight refuses before any launch; with inertness mutants of the engagement floor and the unbuilt-scene refusal.
+// @purpose Pins probe-ssr-water.mjs without a browser: its four colour cells stage registered rigs that differ only in enableSSR and deferredLighting and its overlay cell is the SSR-on cell plus the G-buffer normal overlay, all with a valid lake + wall polygon list, the diffs and verdicts pass an engaged reflection and fail a missing one or a deferred-lighting divergence, the lake-gbuffer-normal verdict fails a lake that wears the ground's normal and passes one that writes its own (NOT RUN when the overlay is not shown), both bands no Edge capture has registered are marked provisional, an unbuilt scene, a page that ran on WebGL, a missing capture and an unarmed error gate refuse, and a failed served-build preflight refuses before any launch; the HDR cell set (--cells hdr) stages cells F-H alone (cell C plus highDynamicRange, unifiedLinearHdr, aerialPerspective and cloudsEnabled false, G with SSR off, H with aerial perspective off) and the default run cells A-E as before, every HDR page carries the render-loop hold and every cloud-pinning cell's page the cloud probe harness (cells A-E the error gate alone), an HDR stage at a frame number other than 0 refuses frame-not-pinned, F-against-G and F-against-H liveness under main's channel-sum rule FAIL and keep identity against a base run NOT RUN, identity is read only on matching frame numbers, and a base report that is not another run's HDR receipt refuses; with inertness mutants of the engagement floor and the unbuilt-scene refusal.
 // @status ACTIVE
 //
 // Lane A salvage (Andustar) of the water-w5 rework: the w5 spec's descriptor,
@@ -8,21 +8,41 @@
 // (Coldfells); the overlay metric's own cases are in ssr-gbuffer-overlay.spec.mjs.
 
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withLaneTmp } from "../lib/lane-tmp.mjs";
+import { errorGateInit } from "../lib/webgpu-error-gate.mjs";
+import {
+  FAKE_CESIUM_URL,
+  createFakeViewer,
+} from "./fixtures/landing-cell-stage-support.mjs";
+import { installCloudProbeHarness } from "./lib/cloud-probe-harness.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
-import { landingStagePayload } from "./lib/landing-cell-stage.mjs";
+import {
+  landingStagePayload,
+  stageLandingCellInPage,
+} from "./lib/landing-cell-stage.mjs";
+import { RENDER_LOOP_HOLD_INIT_SOURCE } from "./lib/landing-init-scripts.mjs";
 import { polygonScenePayload } from "./lib/polygon-primitive-scene.mjs";
 import {
   PROBE_EXIT_CODES,
   ProbeRefusal,
   exitCodeForOutcome,
+  parseProbeArgs,
   runProbe,
 } from "./lib/probe-runtime.mjs";
+import { ProbeUsageError } from "./lib/probe-runtime-args.mjs";
 import { verdictResultLabel } from "./lib/probe-refusal.mjs";
 import { loadRigs, rigById, validateRig } from "./lib/rig-registry.mjs";
+import {
+  SSR_WATER_HDR_BANDS,
+  SSR_WATER_HDR_CELLS,
+  readSsrHdrBase,
+  refuseUnpinnedFrame,
+  summarizeSsrHdrCells,
+} from "./lib/ssr-water-hdr-cells.mjs";
 import {
   SSR_WATER_BANDS,
   SSR_WATER_CELLS,
@@ -30,8 +50,11 @@ import {
   SSR_WATER_PROVISIONAL_BAND,
   compareSsrImages,
   descriptor,
+  installSsrWaterInitScripts,
   readCenterPixel,
   refuseUnbuiltScene,
+  runSsrWaterCell,
+  ssrWaterCellSet,
   ssrWaterVerdicts,
   stageSsrWaterCell,
   summarizeSsrWaterCells,
@@ -742,4 +765,652 @@ test("inertness mutant: the region-outside-frame refusal made unreachable lets t
     () => assertWrongSizedFrameRefuses(mutated.summarizeSsrWaterCells),
     (error) => error instanceof assert.AssertionError,
   );
+});
+
+// The HDR cell set (--cells hdr): cells F-H, staged alone. F is cell C plus
+// highDynamicRange, unifiedLinearHdr, aerialPerspective and cloudsEnabled
+// false; G is F with SSR off and H is F with aerial perspective off.
+const HDR_LABELS = Object.freeze([
+  "f-ap-unified-hdr",
+  "g-ap-unified-hdr-ssr-off",
+  "h-ap-unified-hdr-ap-off",
+]);
+const HDR_CELLS = Object.freeze({
+  "f-ap-unified-hdr": {
+    rig: "ssr-water-lake-wall-ap-unified-hdr",
+    enableSSR: true,
+    aerialPerspective: true,
+  },
+  "g-ap-unified-hdr-ssr-off": {
+    rig: "ssr-water-lake-wall-ap-unified-hdr-ssr-off",
+    enableSSR: false,
+    aerialPerspective: true,
+  },
+  "h-ap-unified-hdr-ap-off": {
+    rig: "ssr-water-lake-wall-ap-unified-hdr-ap-off",
+    enableSSR: true,
+    aerialPerspective: false,
+  },
+});
+const HDR_DIALS = Object.freeze([
+  "highDynamicRange",
+  "unifiedLinearHdr",
+  "aerialPerspective",
+  "cloudsEnabled",
+]);
+const parseSsrArgs = (argv) => parseProbeArgs(argv, descriptor.args);
+
+test("cell sets: the default run stages cells A-E as before and --cells hdr stages cells F-H alone, each holding the render loop; an unknown set, or --base-report without the HDR set, is the caller's error", () => {
+  assert.equal(ssrWaterCellSet(parseSsrArgs([])), SSR_WATER_CELLS);
+  assert.equal(
+    ssrWaterCellSet(parseSsrArgs(["--cells", "matrix"])),
+    SSR_WATER_CELLS,
+  );
+  const hdr = ssrWaterCellSet(parseSsrArgs(["--cells", "hdr"]));
+  assert.equal(hdr, SSR_WATER_HDR_CELLS);
+  assert.deepEqual(
+    hdr.map((cell) => cell.label),
+    HDR_LABELS,
+  );
+  assert.deepEqual(
+    hdr.map((cell) => cell.holdRenderLoop),
+    [true, true, true],
+  );
+  assert.ok(SSR_WATER_CELLS.every((cell) => cell.holdRenderLoop === undefined));
+  assert.equal(descriptor.workBudgetMs(parseSsrArgs([])), 5 * 90_000);
+  assert.equal(
+    descriptor.workBudgetMs(parseSsrArgs(["--cells", "hdr"])),
+    3 * 90_000,
+  );
+  assert.throws(() => parseSsrArgs(["--cells", "all"]), ProbeUsageError);
+  assert.throws(
+    () => parseSsrArgs(["--base-report", "main/ssr-water-report.json"]),
+    ProbeUsageError,
+  );
+  assert.equal(
+    parseSsrArgs(["--cells", "hdr", "--base-report", "main/r.json"]).baseReport,
+    "main/r.json",
+  );
+});
+
+test("cells F-H are cell C plus highDynamicRange, unifiedLinearHdr, aerialPerspective and cloudsEnabled false, G with SSR off and H with aerial perspective off, and nothing else", async () => {
+  const rigs = await loadRigs();
+  const cellC = rigById(rigs, "ssr-water-lake-wall-ssr-on-deferred-on");
+  for (const [label, want] of Object.entries(HDR_CELLS)) {
+    const row = SSR_WATER_HDR_CELLS.find((cell) => cell.label === label);
+    assert.equal(row?.rig, want.rig, label);
+    const rig = rigById(rigs, want.rig);
+    assert.deepEqual(validateRig(rig), [], want.rig);
+    assert.deepEqual(rig.renderers, ["webgpu"], want.rig);
+    const payload = landingStagePayload(rig);
+    assert.equal(payload.scene.highDynamicRange, true, want.rig);
+    assert.equal(payload.scene.unifiedLinearHdr, true, want.rig);
+    assert.equal(
+      payload.scene.aerialPerspective,
+      want.aerialPerspective,
+      want.rig,
+    );
+    assert.equal(payload.scene.enableSSR, want.enableSSR, want.rig);
+    assert.equal(payload.scene.deferredLighting, true, want.rig);
+    assert.equal(payload.scene.ssrReflectionStrength, 1, want.rig);
+    // The clouds are pinned off: the stage drives the cloud harness and reads
+    // the pin back.
+    assert.equal(payload.cloudsEnabled, false, want.rig);
+    assert.equal(payload.needsCloudHarness, true, want.rig);
+    assert.deepEqual(
+      polygonScenePayload(rig).polygons.map((polygon) => polygon.id),
+      ["lake", "wall"],
+      want.rig,
+    );
+    // Cell C's record but for those dials, enableSSR and who declared it.
+    assert.equal(
+      stripRig({ ...rig, declaredBy: cellC.declaredBy }, [
+        ...HDR_DIALS,
+        "enableSSR",
+      ]),
+      stripRig(cellC, ["enableSSR"]),
+      want.rig + " is cell C plus the HDR dials",
+    );
+  }
+});
+
+// A stub browser for runSsrWaterCell: each context records its init scripts;
+// the page answers the stage with `frameNumberAtStage` and stops the cell at
+// the polygon stage (after the frame pin) with STUB_STOP.
+const STUB_STOP = "stub: stopped at the polygon stage";
+
+// Names a page's init script (the spec compares names: a function does not
+// cross the test runner's process boundary in a failure report).
+function scriptName(script) {
+  if (script === errorGateInit) {
+    return "error-gate";
+  }
+  if (script === installCloudProbeHarness) {
+    return "cloud-harness";
+  }
+  if (script?.content === RENDER_LOOP_HOLD_INIT_SOURCE) {
+    return "render-loop-hold";
+  }
+  return "other";
+}
+const HDR_PAGE_SCRIPTS = Object.freeze([
+  "error-gate",
+  "cloud-harness",
+  "render-loop-hold",
+]);
+function makeCellBrowser({ frameNumberAtStage = 0 } = {}) {
+  const contexts = [];
+  const makePage = () => ({
+    on() {},
+    off() {},
+    async goto() {},
+    async waitForFunction() {},
+    async evaluate(fn, arg) {
+      if (fn === stageLandingCellInPage) {
+        return {
+          rigId: arg.rigId,
+          rendererType: "webgpu",
+          dials: {},
+          notApplied: [],
+          frameNumberAtStage,
+          renderLoopHold: null,
+        };
+      }
+      if (fn?.name === "pagePolygonScene") {
+        throw new Error(STUB_STOP);
+      }
+      if (String(fn).includes("__armWebGPUDevice")) {
+        return { armed: 1, found: 1, total: 1 };
+      }
+      throw new Error(`unstubbed evaluate: ${String(fn).slice(0, 80)}`);
+    },
+  });
+  return {
+    contexts,
+    async newContext() {
+      const context = {
+        scripts: [],
+        async addInitScript(script) {
+          context.scripts.push(script);
+        },
+        async newPage() {
+          return makePage();
+        },
+        async close() {},
+      };
+      contexts.push(context);
+      return context;
+    },
+  };
+}
+
+async function runCellToStop(cellSpec, browserOptions) {
+  const rigs = await loadRigs();
+  const browser = makeCellBrowser(browserOptions);
+  let error = null;
+  try {
+    await runSsrWaterCell({
+      browser,
+      origin: "http://localhost:8094",
+      cellSpec,
+      rig: rigById(rigs, cellSpec.rig),
+      run: 0,
+      outputDirectory: "unused",
+      captures: [],
+    });
+  } catch (caught) {
+    error = caught;
+  }
+  return {
+    scripts: browser.contexts[0]?.scripts.map(scriptName) ?? null,
+    error,
+  };
+}
+
+test("a cell whose rig pins a cloud dial has the cloud probe harness installed on its page, every HDR cell's page holds the render loop, and cells A-E's pages carry the error gate alone, as before", async () => {
+  const rigs = await loadRigs();
+  for (const cellSpec of SSR_WATER_HDR_CELLS) {
+    const payload = landingStagePayload(rigById(rigs, cellSpec.rig));
+    assert.equal(payload.needsCloudHarness, true, cellSpec.label);
+    const { scripts, error } = await runCellToStop(cellSpec);
+    assert.equal(error?.message, STUB_STOP, cellSpec.label);
+    assert.deepEqual(scripts, HDR_PAGE_SCRIPTS, cellSpec.label);
+  }
+  for (const cellSpec of SSR_WATER_CELLS) {
+    const payload = landingStagePayload(rigById(rigs, cellSpec.rig));
+    assert.equal(payload.needsCloudHarness, false, cellSpec.label);
+    const { scripts, error } = await runCellToStop(cellSpec);
+    assert.equal(error?.message, STUB_STOP, cellSpec.label);
+    assert.deepEqual(scripts, ["error-gate"], cellSpec.label);
+  }
+});
+
+test("an HDR cell whose stage finds a frame number other than 0 refuses frame-not-pinned (exit 3) before its polygons; at frame 0 it goes on, and cells A-E do not pin their frame", async () => {
+  const [cellF] = SSR_WATER_HDR_CELLS;
+  for (const frame of [1, 3, null]) {
+    const { error } = await runCellToStop(cellF, { frameNumberAtStage: frame });
+    assert.ok(
+      error instanceof ProbeRefusal && error.reason === "frame-not-pinned",
+      String(error),
+    );
+    assert.equal(error.exitCode, PROBE_EXIT_CODES.REFUSAL);
+    assert.equal(error.details.frameNumberAtStage, frame);
+  }
+  const atZero = await runCellToStop(cellF, { frameNumberAtStage: 0 });
+  assert.equal(atZero.error?.message, STUB_STOP);
+  const cellC = SSR_WATER_CELLS[2];
+  const unpinned = await runCellToStop(cellC, { frameNumberAtStage: 3 });
+  assert.equal(unpinned.error?.message, STUB_STOP);
+  assert.doesNotThrow(() =>
+    refuseUnpinnedFrame("f", { frameNumberAtStage: 0 }),
+  );
+});
+
+test("descriptor.cells stages cell F first and no cell of A-E with --cells hdr, cell A first without it, and refuses a base report in its own output directory before any page", async () => {
+  await withLaneTmp("ssr-water-cells-", async (tmpDir) => {
+    for (const [argv, firstScripts] of [
+      [["--cells", "hdr"], HDR_PAGE_SCRIPTS],
+      [[], ["error-gate"]],
+    ]) {
+      const browser = makeCellBrowser();
+      await assert.rejects(
+        descriptor.cells({
+          browser,
+          run: 0,
+          options: parseSsrArgs(argv),
+          origin: "http://localhost:8094",
+          outputDirectory: tmpDir,
+          captures: [],
+        }),
+        (error) => error.message === STUB_STOP,
+      );
+      assert.equal(browser.contexts.length, 1);
+      assert.deepEqual(
+        browser.contexts[0].scripts.map(scriptName),
+        firstScripts,
+      );
+    }
+    const browser = makeCellBrowser();
+    await assert.rejects(
+      descriptor.cells({
+        browser,
+        run: 0,
+        options: parseSsrArgs([
+          "--cells",
+          "hdr",
+          "--base-report",
+          path.join(tmpDir, "ssr-water-report.json"),
+        ]),
+        origin: "http://localhost:8094",
+        outputDirectory: tmpDir,
+        captures: [],
+      }),
+      (error) =>
+        error instanceof ProbeRefusal &&
+        error.reason === "base-report-same-output",
+    );
+    assert.equal(browser.contexts.length, 0);
+  });
+});
+
+// Runs the scripts a cell's context installs on this process's global (the
+// page's window), then stages cell F's cloud pin on a fake viewer whose clouds
+// start on. Only the pin: the fake viewer takes no camera, clock or scene
+// dial, and the render-loop hold (a source string) is not run here.
+async function stageCloudPinAfterInitScripts(installInitScripts) {
+  const rigs = await loadRigs();
+  const rig = rigById(rigs, "ssr-water-lake-wall-ap-unified-hdr");
+  const scripts = [];
+  await installInitScripts(
+    {
+      async addInitScript(script) {
+        scripts.push(script);
+      },
+    },
+    { rig, cellSpec: SSR_WATER_HDR_CELLS[0] },
+  );
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
+  const savedWindow = globalThis.window;
+  globalThis.window = globalThis;
+  try {
+    for (const script of scripts) {
+      if (typeof script === "function") {
+        script();
+      }
+    }
+    globalThis.viewer = createFakeViewer();
+    let volumetricOn = true;
+    globalThis.viewer.scene.globe.defaultCloudCollection = {
+      volumetric: {},
+      get enableVolumetric() {
+        return volumetricOn;
+      },
+      set enableVolumetric(value) {
+        volumetricOn = value === true;
+      },
+    };
+    const payload = landingStagePayload(rig);
+    return await stageLandingCellInPage({
+      ...payload,
+      moduleUrl: FAKE_CESIUM_URL,
+      camera: null,
+      clock: null,
+      scene: {},
+      globe: {},
+    });
+  } finally {
+    delete globalThis.viewer;
+    delete globalThis.__cloudProbe;
+    delete globalThis.__webgpuGate;
+    delete globalThis.__armWebGPUDevice;
+    if (hadWindow) {
+      globalThis.window = savedWindow;
+    } else {
+      delete globalThis.window;
+    }
+  }
+}
+
+const HDR_RIG = Object.freeze({
+  id: "ssr-water-lake-wall-ap-unified-hdr",
+  polygons: [{ id: "lake" }, { id: "wall" }],
+});
+
+test("the harness on cell F's page makes its cloudsEnabled pin apply and read back false; on a page without it the pin reads applied: false and the cell refuses", async () => {
+  const staged = await stageCloudPinAfterInitScripts(
+    installSsrWaterInitScripts,
+  );
+  const row = staged.dials.cloudsEnabled;
+  assert.equal(row?.applied, true, JSON.stringify(row));
+  assert.equal(row.observed, false);
+  assert.ok(!staged.notApplied.includes("cloudsEnabled"));
+  const bare = await stageCloudPinAfterInitScripts(async (context) => {
+    await context.addInitScript(errorGateInit);
+  });
+  assert.equal(bare.dials.cloudsEnabled.applied, false);
+  assert.throws(
+    () =>
+      refuseUnbuiltScene("f-ap-unified-hdr", HDR_RIG, bare, {
+        added: ["lake", "wall"],
+      }),
+    (error) =>
+      error instanceof ProbeRefusal &&
+      error.reason === "rig-scene-not-built" &&
+      error.details.notApplied.includes("cloudsEnabled"),
+  );
+});
+
+// HDR frames, 20 x 20. F is the reflected frame under haze; G is F without the
+// reflection (SSR off: rows 15-19 differ, 100 px); H is F without the haze
+// (aerial perspective off: every pixel differs, 400 px).
+const HAZED_REFLECTED = makeImage(20, 20, (x, y) =>
+  y >= 15 ? [210, 152, 44] : [40, 52, 74],
+);
+const HAZED_LAKE = makeImage(20, 20, () => [40, 52, 74]);
+const HDR_HEALTHY = Object.freeze({
+  "f-ap-unified-hdr": HAZED_REFLECTED,
+  "g-ap-unified-hdr-ssr-off": HAZED_LAKE,
+  "h-ap-unified-hdr-ap-off": REFLECTED,
+});
+// F with a channel sum of `by` added to pixel (0, 0), or to every pixel.
+const hazedPlus = (by, everyPixel = false) =>
+  makeImage(20, 20, (x, y) => {
+    const [r, g, b] = y >= 15 ? [210, 152, 44] : [40, 52, 74];
+    return everyPixel || (x === 0 && y === 0) ? [r + by, g, b] : [r, g, b];
+  });
+
+function makeHdrCells(images, { frames = [460, 460, 460], prefix = "" } = {}) {
+  return SSR_WATER_HDR_CELLS.map(({ label, rig }, index) => ({
+    run: 0,
+    label,
+    rig,
+    capture: images[label] ? { path: prefix + label } : null,
+    frameNumberAtCapture: frames[index],
+    gate: {
+      deviceLost: null,
+      errorCount: 0,
+      errors: [],
+      armedDevices: 1,
+      pageErrors: [],
+      pageErrorCount: 0,
+    },
+  }));
+}
+
+const LIVE_VERDICTS = Object.freeze([
+  { id: "hdr-ssr-liveness", pass: true },
+  { id: "hdr-ap-liveness", pass: true },
+]);
+
+// This run's verdicts through the probe's own path (gate, then the HDR
+// verdicts); `base` is the other build's run: its frames, images, verdicts.
+function hdrVerdicts(images, { frames, base = null } = {}) {
+  const cells = makeHdrCells(images, { frames });
+  const byPath = new Map(Object.entries(images));
+  let baseRun = null;
+  if (base !== null) {
+    for (const [label, image] of Object.entries(base.images)) {
+      byPath.set("base:" + label, image);
+    }
+    baseRun = {
+      path: "main/ssr-water-report.json",
+      cells: makeHdrCells(base.images, {
+        frames: base.frames,
+        prefix: "base:",
+      }),
+      verdicts: base.verdicts ?? LIVE_VERDICTS,
+    };
+  }
+  const summary = summarizeSsrHdrCells(cells, (file) => byPath.get(file), {
+    base: baseRun,
+  });
+  return ssrWaterVerdicts(cells, summary);
+}
+const verdictById = (verdicts, id) =>
+  verdicts.find((verdict) => verdict.id === id);
+
+test("liveness is a verdict: F vs G (SSR) and F vs H (aerial perspective) must each move a pixel past main's channel-sum rule of 30; a reading of 0, or noise under the rule, FAILS the leg's precondition and the run (exit 1)", () => {
+  assert.equal(SSR_WATER_HDR_BANDS.livenessChannelSum, 30);
+  assert.equal(
+    SSR_WATER_HDR_BANDS.livenessChannelSum,
+    SSR_WATER_BANDS.mismatchChannelSum,
+  );
+  const healthy = hdrVerdicts(HDR_HEALTHY);
+  assert.deepEqual(
+    healthy.map((verdict) => [verdict.id, verdict.pass]),
+    [
+      ["device-and-page-errors", true],
+      ["hdr-frames-pinned", true],
+      ["hdr-ssr-liveness", true],
+      ["hdr-ap-liveness", true],
+    ],
+  );
+  assert.equal(verdictById(healthy, "hdr-ssr-liveness").measured, 100);
+  assert.equal(verdictById(healthy, "hdr-ap-liveness").measured, 400);
+  assert.equal(exitCodeForOutcome({ verdicts: healthy }), PROBE_EXIT_CODES.OK);
+  for (const [control, id, other] of [
+    ["g-ap-unified-hdr-ssr-off", "hdr-ssr-liveness", "hdr-ap-liveness"],
+    ["h-ap-unified-hdr-ap-off", "hdr-ap-liveness", "hdr-ssr-liveness"],
+  ]) {
+    const dead = hdrVerdicts({ ...HDR_HEALTHY, [control]: HAZED_REFLECTED });
+    assert.equal(verdictById(dead, id).pass, false, control);
+    assert.equal(verdictById(dead, id).notRun, undefined, control);
+    assert.equal(verdictById(dead, id).measured, 0, control);
+    assert.match(verdictById(dead, id).detail, /precondition fails/, control);
+    assert.equal(verdictById(dead, other).pass, true, control);
+    assert.equal(
+      exitCodeForOutcome({ verdicts: dead }),
+      PROBE_EXIT_CODES.FAILURE,
+      control,
+    );
+    // Noise under the rule on every pixel is not liveness; it is recorded.
+    const noisy = hdrVerdicts({
+      ...HDR_HEALTHY,
+      [control]: hazedPlus(5, true),
+    });
+    assert.equal(verdictById(noisy, id).pass, false, control);
+    assert.match(
+      verdictById(noisy, id).detail,
+      /400 px differ at all; largest channel sum 5\)/,
+      control,
+    );
+    // A pixel exactly at the rule does not count; one past it does.
+    const atRule = hdrVerdicts({ ...HDR_HEALTHY, [control]: hazedPlus(30) });
+    assert.equal(verdictById(atRule, id).pass, false, control);
+    const pastRule = hdrVerdicts({ ...HDR_HEALTHY, [control]: hazedPlus(31) });
+    assert.equal(verdictById(pastRule, id).pass, true, control);
+    assert.equal(verdictById(pastRule, id).measured, 1, control);
+  }
+});
+
+test("identity against a base run is read only when both runs are live and on one set of frame numbers: then every pixel of F-H must equal the base's; otherwise hdr-identity is NOT RUN, never a pass", () => {
+  const same = { images: HDR_HEALTHY, frames: [460, 460, 460] };
+  const equal = verdictById(
+    hdrVerdicts(HDR_HEALTHY, { base: same }),
+    "hdr-identity",
+  );
+  assert.equal(equal.pass, true);
+  assert.deepEqual(equal.measured, {
+    "f-ap-unified-hdr": 0,
+    "g-ap-unified-hdr-ssr-off": 0,
+    "h-ap-unified-hdr-ap-off": 0,
+  });
+  // One level of one channel of one pixel of F differs: a measured FAIL.
+  const drift = verdictById(
+    hdrVerdicts(HDR_HEALTHY, {
+      base: {
+        ...same,
+        images: { ...HDR_HEALTHY, "f-ap-unified-hdr": hazedPlus(1) },
+      },
+    }),
+    "hdr-identity",
+  );
+  assert.equal(drift.pass, false);
+  assert.equal(drift.notRun, undefined);
+  assert.equal(drift.measured["f-ap-unified-hdr"], 1);
+  for (const [why, verdicts, reason] of [
+    [
+      "SSR dead in this run",
+      hdrVerdicts(
+        { ...HDR_HEALTHY, "g-ap-unified-hdr-ssr-off": HAZED_REFLECTED },
+        { base: same },
+      ),
+      /this run's SSR liveness reads 0/,
+    ],
+    [
+      "aerial perspective dead in this run",
+      hdrVerdicts(
+        { ...HDR_HEALTHY, "h-ap-unified-hdr-ap-off": HAZED_REFLECTED },
+        { base: same },
+      ),
+      /this run's aerial-perspective liveness reads 0/,
+    ],
+    [
+      "the base run not live",
+      hdrVerdicts(HDR_HEALTHY, {
+        base: {
+          ...same,
+          verdicts: [
+            { id: "hdr-ssr-liveness", pass: false },
+            { id: "hdr-ap-liveness", pass: true },
+          ],
+        },
+      }),
+      /base run's liveness verdicts did not both pass/,
+    ],
+    [
+      "the base run on other frames",
+      hdrVerdicts(HDR_HEALTHY, { base: { ...same, frames: [461, 461, 461] } }),
+      /base run captured frames/,
+    ],
+    [
+      "this run's frames not pinned",
+      hdrVerdicts(HDR_HEALTHY, { frames: [460, 461, 460], base: same }),
+      /this run's frame numbers are not pinned/,
+    ],
+  ]) {
+    const identity = verdictById(verdicts, "hdr-identity");
+    assert.equal(identity.pass, false, why);
+    assert.equal(identity.notRun, true, why);
+    assert.match(identity.reason, reason, why);
+  }
+  // Without a base run there is no identity verdict; unpinned or unread frame
+  // numbers fail their own verdict.
+  assert.equal(
+    verdictById(hdrVerdicts(HDR_HEALTHY), "hdr-identity"),
+    undefined,
+  );
+  for (const frames of [
+    [460, 461, 460],
+    [null, null, null],
+  ]) {
+    assert.equal(
+      verdictById(hdrVerdicts(HDR_HEALTHY, { frames }), "hdr-frames-pinned")
+        .pass,
+      false,
+      JSON.stringify(frames),
+    );
+  }
+  // A missing HDR capture refuses like any other.
+  assert.throws(
+    () =>
+      summarizeSsrHdrCells(
+        makeHdrCells({ ...HDR_HEALTHY, "g-ap-unified-hdr-ssr-off": undefined }),
+        (label) => HDR_HEALTHY[label],
+      ),
+    (error) =>
+      error instanceof ProbeRefusal &&
+      error.reason === "ssr-water-captures-missing" &&
+      /g-ap-unified-hdr-ssr-off/.test(error.message),
+  );
+});
+
+test("a base report is read before any page: one in this run's output directory, one that cannot be read, and one that is not an ssr-water --cells hdr receipt refuse (exit 3)", () => {
+  const good = JSON.stringify({
+    probe: "ssr-water",
+    cellSet: "hdr",
+    cells: [],
+    verdicts: [],
+  });
+  assert.equal(readSsrHdrBase({ baseReport: "" }), null);
+  assert.deepEqual(
+    readSsrHdrBase(
+      { baseReport: "main/ssr-water-report.json" },
+      "patched",
+      () => good,
+    ),
+    { path: "main/ssr-water-report.json", cells: [], verdicts: [] },
+  );
+  const refusal = (reason) => (error) =>
+    error instanceof ProbeRefusal &&
+    error.reason === reason &&
+    error.exitCode === PROBE_EXIT_CODES.REFUSAL;
+  assert.throws(
+    () =>
+      readSsrHdrBase(
+        { baseReport: "out/ssr-water-report.json" },
+        "out",
+        () => good,
+      ),
+    refusal("base-report-same-output"),
+  );
+  assert.throws(
+    () =>
+      readSsrHdrBase({ baseReport: "x.json" }, null, () => {
+        throw new Error("ENOENT");
+      }),
+    refusal("base-report-unreadable"),
+  );
+  for (const report of [
+    { probe: "ssr-water", cells: [], verdicts: [] },
+    { probe: "water-cells", cellSet: "hdr", cells: [], verdicts: [] },
+  ]) {
+    assert.throws(
+      () =>
+        readSsrHdrBase({ baseReport: "x.json" }, null, () =>
+          JSON.stringify(report),
+        ),
+      refusal("base-report-invalid"),
+    );
+  }
 });

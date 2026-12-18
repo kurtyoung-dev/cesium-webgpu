@@ -69,7 +69,11 @@ const REGISTRY_CENSUS = {
   // One more: a legacy point cloud whose western half has zero normals (rigs/pointcloud-zero-normals.mjs), tagged wave-end.
   // Two more: the shadow switch cells' milk truck with its shadow in the far cascade (rigs/csm-truck-cascade3-pinned.mjs and rigs/shadow-truck-cascade3-pinned.mjs), tagged shadow.
   // One more: the white-furnace model-shading rig (rigs/model-white-furnace.mjs), tagged model-shading.
-  total: 346,
+  // One more: the far-cascade amortization cell's milk truck with the shadow map and the cascades on (rigs/csm-amortize-truck-cascade3-pinned.mjs), tagged shadow.
+  // Four more: the scene quality preset cells' rigs, the default view, orbit, flight and ground with the preset "high" (rigs/quality-preset-high-*.mjs), tagged quality-preset.
+  // Three more: the SSR water lake wall with aerial perspective and unified linear HDR on, and its SSR-off and AP-off variants (rigs/ssr-water-lake-wall-ap-unified-hdr*.mjs).
+  // One more: the model light-colour rig (rigs/model-light-color.mjs, landing cell E-MODEL-light-color), tagged model-shading.
+  total: 355,
   byTag: {
     "wave-end": 13,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -141,7 +145,11 @@ const REGISTRY_CENSUS = {
     // deferredLighting), declared when probe-ssr-water.mjs moved onto the
     // runtime (lane A salvage). A fifth lake + wall rig joined them: cell B
     // with the G-buffer normal overlay on (ssr-water-lake-wall-ssr-on-gbuffer-normals).
-    ssr: 8,
+    // Three more: cell C of that probe with HDR, unified linear HDR and
+    // aerial perspective on and the clouds pinned off
+    // (ssr-water-lake-wall-ap-unified-hdr) and its two liveness controls
+    // (-ssr-off, -ap-off), the probe's HDR cell set.
+    ssr: 11,
     // The label glyph atlas that grows in a later frame, for
     // `probe-stub-texture-uploads.mjs`.
     "texture-atlas": 1,
@@ -213,10 +221,14 @@ const REGISTRY_CENSUS = {
     // The transmission cell's rig, a glass cube over a flat ground (lib/landing-transmission-cells.mjs).
     transmission: 1,
     // The shadow switch cells' rigs: the milk truck with cascaded shadow maps
-    // asked for (E-SW-shadow-map) and with the shadow map on (E-SW-csm).
-    shadow: 2,
-    // The white-furnace cell's rig, white spheres in a uniform white environment (lib/landing-furnace-cells.mjs).
-    "model-shading": 1,
+    // asked for (E-SW-shadow-map) and with the shadow map on (E-SW-csm), and
+    // the far-cascade amortization cell's, with both on (E-CSM-amortize).
+    shadow: 3,
+    // The white-furnace cell's rig, white spheres in a uniform white environment (lib/landing-furnace-cells.mjs),
+    // and the model light-colour cell's Wood Tower (lib/landing-model-light-cells.mjs).
+    "model-shading": 2,
+    // The scene quality preset cells' rigs (lib/landing-quality-preset-cells.mjs).
+    "quality-preset": 4,
   },
 };
 

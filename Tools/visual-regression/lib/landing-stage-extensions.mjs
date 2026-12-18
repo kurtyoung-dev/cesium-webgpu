@@ -4,7 +4,7 @@
  * `lib/synthetic-terrain-provider.mjs` and the frame-sequence stage dials of
  * `lib/frame-sequence-dials.mjs`, split out of a rig in Node and applied
  * around the stage's own page function.
- * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, then a rig's `polylines` (lib/landing-polyline-dial.mjs), its `flatQuads` (lib/landing-quad-dial.mjs), its model, tileset, cumulus and classification subjects awaited until ready and in the frame (lib/landing-subject-dials.mjs) and its TAA dials (lib/taa-dials.mjs), the engine switch dials of lib/landing-switch-dials.mjs right after the water and scene dials (each read back from the engine), and merges every extension read-back into the stage's `dials` / `notApplied`.
+ * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, then a rig's `polylines` (lib/landing-polyline-dial.mjs), its `flatQuads` (lib/landing-quad-dial.mjs), its model, tileset, cumulus and classification subjects awaited until ready and in the frame (lib/landing-subject-dials.mjs) and its TAA dials and scene quality preset (lib/taa-dials.mjs), the engine switch dials of lib/landing-switch-dials.mjs right after the water and scene dials (each read back from the engine), and merges every extension read-back into the stage's `dials` / `notApplied`.
  * @status ACTIVE
  *
  * WHY A SIBLING. `lib/landing-cell-stage.mjs` sits at 989 lines, its dial
@@ -138,7 +138,7 @@ export function splitExtensionDials(rig) {
       : syntheticTerrainViolations(terrain).map(
           (reason) => `terrain (${reason})`,
         )),
-    ...taaDialViolations(taa, { rigId: rig?.id }),
+    ...taaDialViolations(taa, { rigId: rig?.id, rigDials: rig?.dials }),
     ...horizon3DialViolations(horizon3),
     ...switchDialViolations(switches),
     ...(polylines === null ? [] : polylineDialViolations(polylines)),

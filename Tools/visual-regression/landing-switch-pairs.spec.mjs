@@ -441,9 +441,15 @@ for (const item of CASES) {
 // read 912de5197c2528c576497fba60536ea6e34d62e66a5dff7ec73bcd37cda568cf, and
 // the 104 without E-ID-moon read
 // 749fb9b7dea60476804dd1cb40bfecebca92ed2375b4b10e46a7e55bd433a0b0.
-const EXISTING_CELLS_COUNT = 107;
+// E-CSM-horizon (lib/landing-csm-pose-cells.mjs), E-CSM-amortize
+// (lib/landing-csm-amortize-cells.mjs), the four E-QP cells
+// (lib/landing-quality-preset-cells.mjs) and E-MODEL-light-color
+// (lib/landing-model-light-cells.mjs) joined after them: the 107 without
+// them still read
+// a97116addb2c26f3f4ba610cfc671eff395a449992e3e163c936030d796b80e2.
+const EXISTING_CELLS_COUNT = 114;
 const EXISTING_CELLS_FINGERPRINT =
-  "a97116addb2c26f3f4ba610cfc671eff395a449992e3e163c936030d796b80e2";
+  "4813216aa864020b20ec8eccff170ddd94991da7d8a82b89d0f785ed9a134fa5";
 
 test("every cell that existed before is unchanged: entry, pages, plan and replay keys", () => {
   const rows = {};

@@ -1,7 +1,7 @@
 /**
  * The opt-in page readers of the landing probe (`--readers`): numbers read
  * from the live page into the page record, never from source.
- * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs) and workers and requests (the workers a page constructed and the requests it made, as classes; lib/landing-request-census.mjs; the three of pipeline-keys, workers and requests also run on every identity cell's pages) and encoder-calls (the calls on the page's render-pass, compute-pass and render-bundle encoders per method per frame, over frames it renders after the capture; lib/encoder-call-counter.mjs); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
+ * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs) and workers and requests (the workers a page constructed and the requests it made, as classes; lib/landing-request-census.mjs; the three of pipeline-keys, workers and requests also run on every identity cell's pages) and encoder-calls (the calls on the page's render-pass, compute-pass and render-bundle encoders per method per frame, over frames it renders after the capture, and for a cell that names `encoderCallsWindow` the render passes and labelled passes of the frames its frame sequence drew, read from the counter's ring first; lib/encoder-call-counter.mjs) and globe-counters (the WebGPU globe's logical counters per rendered frame over frames it renders after the capture: tileCalls, framePrepReuses, fastPathTileHits and the preparations they imply, from a counter sink its init script installs before any page script; lib/globe-logical-counters-reader.mjs) and csm-reach (the WebGPU cascaded shadow maps' split distances at capture and after one frame at each of two scene.shadowMap.maximumDistance values, the page's own value restored; lib/landing-csm-reach-reader.mjs); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
  * @status ACTIVE
  *
  * THE CONTRACT. A reader is off unless named in `--readers` (or switched on by
@@ -43,8 +43,24 @@ import {
   ENCODER_CALL_COUNTER_INIT_SOURCE,
   ENCODER_CALL_FRAMES,
   buildEncoderCallsRecord,
+  buildEncoderCallsSequenceRecord,
+  encoderCallsWindowOf,
+  pageReadEncoderCallRing,
   pageReadEncoderCalls,
 } from "./encoder-call-counter.mjs";
+import {
+  GLOBE_COUNTERS_READER,
+  GLOBE_COUNTERS_INIT_SOURCE,
+  GLOBE_COUNTER_FRAMES,
+  buildGlobeCountersRecord,
+  pageReadGlobeCounters,
+} from "./globe-logical-counters-reader.mjs";
+import {
+  CSM_REACH_DISTANCES,
+  CSM_REACH_READER,
+  buildCsmReachRecord,
+  pageReadCsmReach,
+} from "./landing-csm-reach-reader.mjs";
 import { ProbeRefusal } from "./probe-runtime.mjs";
 
 /** The reader names `--readers` accepts, in the order their records are read. */
@@ -59,6 +75,8 @@ export const READER_NAMES = Object.freeze([
   WORKERS_READER,
   REQUESTS_READER,
   ENCODER_CALLS_READER,
+  GLOBE_COUNTERS_READER,
+  CSM_REACH_READER,
 ]);
 
 /**
@@ -986,6 +1004,9 @@ export const READER_PAGE_FUNCTIONS = Object.freeze({
   pageReadAutoLayouts,
   pageReadPipelineKeys,
   pageReadEncoderCalls,
+  pageReadGlobeCounters,
+  pageReadCsmReach,
+  pageReadEncoderCallRing,
 });
 
 /**
@@ -1005,6 +1026,10 @@ export function readerInitSources(readers) {
   }
   if (readers.includes(ENCODER_CALLS_READER)) {
     sources.push(ENCODER_CALL_COUNTER_INIT_SOURCE);
+  }
+  // The counter sink must exist before the globe renderer is constructed.
+  if (readers.includes(GLOBE_COUNTERS_READER)) {
+    sources.push(GLOBE_COUNTERS_INIT_SOURCE);
   }
   return sources;
 }
@@ -1033,9 +1058,13 @@ export function attachReaderListeners(page, readers) {
  *
  * @param {object} page A Playwright page.
  * @param {string[]} readers
+ * @param {{cell?: object|null, record?: object|null}} [context] The page's
+ *   cell and its record so far: a cell that names `encoderCallsWindow` also
+ *   gets the encoder-calls sequence window over the frames its frame sequence
+ *   drew (`record.frameSequence.frameNumber`).
  * @returns {Promise<object>} The `readers` record fields.
  */
-export async function readCaptureReaders(page, readers) {
+export async function readCaptureReaders(page, readers, context = {}) {
   const out = {};
   if (readers.includes("cloud-stats")) {
     out.cloudStats = buildCloudStatsRecord(
@@ -1089,9 +1118,38 @@ export async function readCaptureReaders(page, readers) {
     out.requests = readRequestCensus(page);
   }
   if (readers.includes(ENCODER_CALLS_READER)) {
+    // A cell that names `encoderCallsWindow` reads the frames its sequence
+    // drew from the ring first, before the reader's own frames open.
+    const span = encoderCallsWindowOf(context);
+    const sequence =
+      span === null
+        ? null
+        : buildEncoderCallsSequenceRecord(
+            await page.evaluate(pageReadEncoderCallRing),
+            span,
+          );
     out.encoderCalls = buildEncoderCallsRecord(
       await page.evaluate(pageReadEncoderCalls, {
         frames: ENCODER_CALL_FRAMES,
+      }),
+    );
+    if (sequence !== null) {
+      out.encoderCalls.sequence = sequence;
+    }
+  }
+  if (readers.includes(GLOBE_COUNTERS_READER)) {
+    out.globeCounters = buildGlobeCountersRecord(
+      await page.evaluate(pageReadGlobeCounters, {
+        frames: GLOBE_COUNTER_FRAMES,
+      }),
+    );
+  }
+  // Last: it sets the shadow map's maximumDistance and draws frames; the
+  // page's own value is back before it returns.
+  if (readers.includes(CSM_REACH_READER)) {
+    out.csmReach = buildCsmReachRecord(
+      await page.evaluate(pageReadCsmReach, {
+        distances: [...CSM_REACH_DISTANCES],
       }),
     );
   }

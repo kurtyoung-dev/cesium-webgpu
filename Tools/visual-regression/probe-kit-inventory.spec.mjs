@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
 import {
@@ -437,4 +438,26 @@ test("region helpers: extraction, replacement and the diff respect multiplicity"
     "  (same lines, different order)",
   ]);
   assert.deepEqual(regionDiff("x\ny\n", "x\ny\n"), []);
+});
+
+// The repository's own guide, not a fixture: a kit change that adds or renames
+// a piece, an export or an importer without regenerating the guide's
+// inventory fails here, in test-visual-regression-node, instead of reaching
+// main unseen.
+test("the repository's PROBE_KIT_GUIDE.md inventory region matches the tree", async () => {
+  const guide = fileURLToPath(
+    new URL("../../migration_doc/PROBE_KIT_GUIDE.md", import.meta.url),
+  );
+  const out = { stdout: "", stderr: "" };
+  const code = await main(["--check", guide], {
+    stdout: (t) => (out.stdout += t),
+    stderr: (t) => (out.stderr += t),
+  });
+  assert.equal(
+    code,
+    0,
+    "PROBE_KIT_GUIDE.md's inventory has drifted from the tree; run node " +
+      "Tools/visual-regression/probe-kit-inventory.mjs --write " +
+      `migration_doc/PROBE_KIT_GUIDE.md\n${out.stderr}`,
+  );
 });

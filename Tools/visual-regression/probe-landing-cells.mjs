@@ -54,6 +54,7 @@
 //   E-ID-fog   cloud-shadows-parity-fog, pages control (fog off) and subject (off by default; identity) WebGPU
 //   E-ID-classification tileset-classification-pinned, pages control (tileset alone) and subject (off by default; identity) both renderers
 //   E-ID-moon  moon-full-pinned, pages control (Moon hidden) and subject (off by default; identity) both renderers
+//   E-QP-default / -orbit / -flight / -ground  quality-preset-high-*-pinned, pages control (no preset) and high, E-QP-default also ultra (off by default; scene quality preset "high", "ultra") both renderers
 // A cell runs on each renderer its rig declares that `--renderer` keeps. The
 // table and its planning live in `lib/landing-cell-table.mjs`.
 //
@@ -393,6 +394,10 @@ import {
   switchPairReceiptField,
 } from "./lib/landing-switch-pairs.mjs";
 import { waterProofReadings } from "./lib/landing-water-proof-verdicts.mjs";
+import {
+  modelLightReceiptField,
+  modelLightVerdicts,
+} from "./lib/landing-model-light-cells.mjs";
 
 // The arm grouping moved to the merge piece (round 4, F4), which reads it too.
 export { armKey, groupArms } from "./lib/metrics/merge-landing-reports.mjs";
@@ -873,7 +878,10 @@ export async function runLandingPage({
         };
       }
       Object.assign(record, await readCellInitRecords(page, cell));
-      Object.assign(record, await readReaderRecords(page, options, cell));
+      Object.assign(
+        record,
+        await readReaderRecords(page, options, cell, record),
+      );
       if (entry.kind === "device-loss") {
         if (entry.page === "teardown") {
           record.capture = await capture(base);
@@ -1357,6 +1365,9 @@ export const descriptor = {
       // The water proof cells' measured numbers, judged or recorded (a run
       // without a proof cell writes no such field).
       ...waterProofReceiptField(pages),
+      // The model light-colour cell's readings per run (a run without the
+      // cell writes no such field; lib/landing-model-light-cells.mjs).
+      ...modelLightReceiptField(pages),
       captureManifest,
       // The switch cells' OFF-beside-ON manifest (a run without a switch cell
       // writes none and has no such field).
@@ -1407,6 +1418,7 @@ export const descriptor = {
         censusOptionPair(context.options, base),
       ),
       ...reconstructionTimelineVerdicts(pages),
+      ...modelLightVerdicts(pages),
       ...crossPageVerdicts({
         weatherDial: weatherDialComparisons(pages),
         crossRenderer: crossRendererComparisons(pages),

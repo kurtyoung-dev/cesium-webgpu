@@ -1,6 +1,6 @@
 // landing-engine-telemetry-reader.mjs — Opt-in engine telemetry reader for --readers engine-telemetry.
 //
-// @purpose Opt-in page reader (engine-telemetry) for probe-landing-cells.mjs: reads CesiumDebug.pipelineWarmupStats(), CesiumDebug.vramBudgetReport(), CesiumDebug.cacheStats(), and CesiumDebug.postProcess()?.frameGraph from the live page without fabricating unavailable seams.
+// @purpose Opt-in page reader (engine-telemetry) for probe-landing-cells.mjs: reads CesiumDebug.pipelineWarmupStats(), CesiumDebug.vramBudgetReport(), CesiumDebug.cacheStats(), and CesiumDebug.postProcess()'s frameGraph, taaEnabled and fxaaEnabled (the renderer's live TAA and FXAA stage switches) from the live page without fabricating unavailable seams.
 // @status ACTIVE
 
 export const ENGINE_TELEMETRY_READER = "engine-telemetry";
@@ -28,6 +28,24 @@ function readSection(raw, key, seam) {
     return notAvailable(entry.seam ?? seam);
   }
   return { available: true, ...cloneJson(entry.data) };
+}
+
+/**
+ * One anti-aliasing switch from the page block: `{ available: true, value }`
+ * for a boolean, NOT AVAILABLE otherwise (never a default `false`).
+ */
+function readFlag(raw, key, seam) {
+  const entry = raw && typeof raw === "object" ? raw[key] : undefined;
+  if (!entry || typeof entry !== "object") {
+    return notAvailable(seam);
+  }
+  if (entry.error !== undefined) {
+    return notAvailable(`${entry.seam ?? seam} (threw: ${entry.error})`);
+  }
+  if (entry.available !== true || typeof entry.value !== "boolean") {
+    return notAvailable(entry.seam ?? seam);
+  }
+  return { available: true, value: entry.value };
 }
 
 /**
@@ -65,7 +83,11 @@ export function pageReadEngineTelemetry() {
     }
   };
 
+  // One postProcess() call serves the frame graph and the two anti-aliasing
+  // switches (it logs a table on every call).
   let frameGraphResult;
+  let postProcessState;
+  let postProcessError;
   if (typeof dbg.postProcess !== "function") {
     frameGraphResult = {
       available: false,
@@ -74,6 +96,7 @@ export function pageReadEngineTelemetry() {
   } else {
     try {
       const pp = dbg.postProcess();
+      postProcessState = pp && typeof pp === "object" ? pp : undefined;
       const fg = pp && typeof pp === "object" ? pp.frameGraph : undefined;
       if (fg && typeof fg === "object") {
         frameGraphResult = {
@@ -87,13 +110,31 @@ export function pageReadEngineTelemetry() {
         };
       }
     } catch (error) {
+      postProcessError = String(error && error.message ? error.message : error);
       frameGraphResult = {
         available: false,
         seam: "CesiumDebug.postProcess().frameGraph",
-        error: String(error && error.message ? error.message : error),
+        error: postProcessError,
       };
     }
   }
+  // The renderer's live TAA and FXAA stage switches as postProcess() reports
+  // them (`_taaEffect?.enabled`, `_fxaaStage?.enabled`): a boolean, or not
+  // available when the call is missing, threw or returned nothing, or the
+  // stage does not exist (the TAA effect is added the first time TAA is on).
+  const postProcessFlag = (key) => {
+    if (typeof dbg.postProcess !== "function") {
+      return { available: false, seam: "CesiumDebug.postProcess" };
+    }
+    const seam = `CesiumDebug.postProcess().${key}`;
+    if (postProcessError !== undefined) {
+      return { available: false, seam, error: postProcessError };
+    }
+    const value = postProcessState ? postProcessState[key] : undefined;
+    return typeof value === "boolean"
+      ? { available: true, value }
+      : { available: false, seam };
+  };
 
   return {
     block: {
@@ -104,6 +145,8 @@ export function pageReadEngineTelemetry() {
       vramBudgetReport: safeCall("vramBudgetReport", dbg.vramBudgetReport),
       cacheStats: safeCall("cacheStats", dbg.cacheStats),
       frameGraph: frameGraphResult,
+      taaEnabled: postProcessFlag("taaEnabled"),
+      fxaaEnabled: postProcessFlag("fxaaEnabled"),
     },
   };
 }
@@ -146,6 +189,16 @@ export function buildEngineTelemetryRecord(raw) {
       raw.block,
       "frameGraph",
       "CesiumDebug.postProcess().frameGraph",
+    ),
+    taaEnabled: readFlag(
+      raw.block,
+      "taaEnabled",
+      "CesiumDebug.postProcess().taaEnabled",
+    ),
+    fxaaEnabled: readFlag(
+      raw.block,
+      "fxaaEnabled",
+      "CesiumDebug.postProcess().fxaaEnabled",
     ),
   };
 }

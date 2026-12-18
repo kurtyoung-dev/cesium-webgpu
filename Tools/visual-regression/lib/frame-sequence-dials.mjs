@@ -1,8 +1,9 @@
 /**
  * The dials a frame sequence switches: the terrain debug views, the globe's
  * translucency, the tile provider's wireframe overlay, the scene's own globe
- * wireframe, the scene's shadow map and its cascaded shadow maps, each usable
- * at the landing stage and inside a change of a frame
+ * wireframe, the scene's shadow map, its cascaded shadow maps and their
+ * far-cascade amortization, each usable at the landing stage and inside a
+ * change of a frame
  * sequence, and the three existing dials a change may also switch (the enhanced
  * ocean flag, the logarithmic depth buffer and the globe's base colour); each
  * applied in the page and read back as {requested, observed, applied, reason?}.
@@ -40,6 +41,16 @@
  *     `cascadedShadowMapSoftShadows`, are read once, when it is created, so
  *     they are not dials here: a change would read back applied while the
  *     renderer kept the value it was created with)
+ *   cascadedShadowMapAmortizeFarCascades
+ *                              scene.cascadedShadowMapAmortizeFarCascades
+ *     (Scene/Scene.js; lets the two far cascades reuse their last depth on
+ *     frames their schedule skips. The scene publishes it into the frame
+ *     state every frame, in updateFrameState, and only while the cascades
+ *     are on in 3D; the WebGPU cascade cast pass reads it there, so it acts
+ *     only on frames drawn with cascades, which needs the shadow map and the
+ *     cascades on. Set at the stage it holds from the first frame after it,
+ *     switched in a change from the next frame. WebGL ignores it and the
+ *     flag only reads back)
  *   globeBaseColor             globe.baseColor (Scene/Globe.js; the stage's own
  *     globe dial, lib/landing-cell-stage.mjs, and in the same form: a CSS colour
  *     string; a change may switch it. The colour the globe draws where no
@@ -53,10 +64,10 @@
  *     dial of lib/water-scene-dials.mjs; a change may switch it; the setter ANDs
  *     the value with `context.fragmentDepth`)
  *
- * AT THE STAGE AND IN A CHANGE. The first eight are `FRAME_SEQUENCE_STAGE_DIALS`:
+ * AT THE STAGE AND IN A CHANGE. The first nine are `FRAME_SEQUENCE_STAGE_DIALS`:
  * a rig or a variant may set them, and the stage extension applies them after
  * the stage's own dials (lib/landing-stage-extensions.mjs). A change of a frame
- * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the eight and the three
+ * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the nine and the three
  * existing ones, which the stage applies itself at the stage). The same page function applies both, so a dial reads back the
  * same way at the stage and in a change.
  *
@@ -79,6 +90,7 @@ export const FRAME_SEQUENCE_STAGE_DIALS = Object.freeze([
   "globeTranslucency",
   "shadows",
   "useCascadedShadowMaps",
+  "cascadedShadowMapAmortizeFarCascades",
 ]);
 
 /** The dials a change of a frame sequence may set, in the order the page applies them. */
@@ -138,6 +150,7 @@ const DOMAINS = Object.freeze({
   globeBaseColor: isCssColor,
   shadows: isBoolean,
   useCascadedShadowMaps: isBoolean,
+  cascadedShadowMapAmortizeFarCascades: isBoolean,
 });
 
 /**
@@ -196,6 +209,7 @@ export function pageApplySequenceDials(payload) {
     "globeTranslucency",
     "shadows",
     "useCascadedShadowMaps",
+    "cascadedShadowMapAmortizeFarCascades",
   ];
   const requested = (payload && payload.dials) || {};
   const out = {};
@@ -378,6 +392,14 @@ export function pageApplySequenceDials(payload) {
     },
     useCascadedShadowMaps(value) {
       assign("useCascadedShadowMaps", scene, "useCascadedShadowMaps", value);
+    },
+    cascadedShadowMapAmortizeFarCascades(value) {
+      assign(
+        "cascadedShadowMapAmortizeFarCascades",
+        scene,
+        "cascadedShadowMapAmortizeFarCascades",
+        value,
+      );
     },
     globeBaseColor(value) {
       if (globe === undefined || globe === null) {

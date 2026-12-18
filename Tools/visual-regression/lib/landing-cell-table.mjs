@@ -41,8 +41,12 @@ import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
 import { TAA_CELLS } from "./landing-taa-cells.mjs";
 import { TRANSMISSION_CELLS } from "./landing-transmission-cells.mjs";
 import { FURNACE_CELLS } from "./landing-furnace-cells.mjs";
+import { MODEL_LIGHT_CELLS } from "./landing-model-light-cells.mjs";
 import { HORIZON3_CELLS } from "./landing-horizon3-cells.mjs";
+import { CSM_POSE_CELLS } from "./landing-csm-pose-cells.mjs";
 import { SWITCH_CELLS } from "./landing-switch-cells.mjs";
+import { CSM_AMORTIZE_CELLS } from "./landing-csm-amortize-cells.mjs";
+import { QUALITY_PRESET_CELLS } from "./landing-quality-preset-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
@@ -912,10 +916,24 @@ export const LANDING_CELLS = Object.freeze({
   // Not in DEFAULT_CELLS: the transmission cell (lib/landing-transmission-cells.mjs).
   ...TRANSMISSION_CELLS,
   ...FURNACE_CELLS,
+  // Not in DEFAULT_CELLS: the model light-colour cell
+  // (lib/landing-model-light-cells.mjs), Model#lightColor on both renderers.
+  ...MODEL_LIGHT_CELLS,
   ...HORIZON3_CELLS,
+  // Not in DEFAULT_CELLS: the WebGPU cascaded shadow maps' horizon poses
+  // (lib/landing-csm-pose-cells.mjs).
+  ...CSM_POSE_CELLS,
   // Not in DEFAULT_CELLS: the switch-pair cells E-SW-<group>
   // (lib/landing-switch-cells.mjs), an `off` and an `on` page per switch.
   ...SWITCH_CELLS,
+  // Not in DEFAULT_CELLS: the far-cascade amortization cell E-CSM-amortize
+  // (lib/landing-csm-amortize-cells.mjs).
+  ...CSM_AMORTIZE_CELLS,
+  // Not in DEFAULT_CELLS: the scene quality preset cells E-QP-<pose>
+  // (lib/landing-quality-preset-cells.mjs), a control page that sets no
+  // preset and a page with the preset "high" (E-QP-default also
+  // "ultra"), on both renderers.
+  ...QUALITY_PRESET_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */

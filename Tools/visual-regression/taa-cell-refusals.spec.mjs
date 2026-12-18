@@ -1,6 +1,6 @@
 // taa-cell-refusals.spec.mjs: the TAA cell's camera step, frame-number pin and dials refuse bad values before a browser, and run as written on a fake page.
 //
-// @purpose Node spec of lib/camera-motion-steps.mjs, lib/frame-number-pin.mjs, lib/taa-dials.mjs, lib/landing-polyline-dial.mjs, lib/landing-quad-dial.mjs and their use by lib/frame-sequence-steps.mjs and the landing stage: one table of bad values, each refused in Node (by its validator and, through the rig, as the stage's `rig-dial-unsupported`) before any browser starts; the pure pose of every frame of a yaw and a translation; and `runFrameSequence` on a fake page placing one pose per frame from the origin, pinning the scene frame number of its first frame, not stopping before the motion's last frame, capturing from a frame index and carrying the frame digest; plus `pageApplyTaaDials` on fake WebGPU and WebGL scenes, and the stage extension building the polylines and the control's flat quads (one opaque, flat, synchronous primitive of walls) on a fake namespace.
+// @purpose Node spec of lib/camera-motion-steps.mjs, lib/frame-number-pin.mjs, lib/taa-dials.mjs, lib/landing-polyline-dial.mjs, lib/landing-quad-dial.mjs and their use by lib/frame-sequence-steps.mjs and the landing stage: one table of bad values, each refused in Node (by its validator and, through the rig, as the stage's `rig-dial-unsupported`) before any browser starts; the pure pose of every frame of a yaw and a translation; and `runFrameSequence` on a fake page placing one pose per frame from the origin, pinning the scene frame number of its first frame, not stopping before the motion's last frame, capturing from a frame index and carrying the frame digest; plus `pageApplyTaaDials` on fake WebGPU and WebGL scenes (with the scene quality preset dial: set through the scene's setter before the TAA and FXAA dials, read back with the scene's settings recorded and not judged, null setting nothing, its domain and its msaaSamples refusal, and its four cells staged), and the stage extension building the polylines and the control's flat quads (one opaque, flat, synchronous primitive of walls) on a fake namespace.
 // @status ACTIVE
 //
 // THE FAKE PAGE runs each page function in this process with a fake viewer:
@@ -33,9 +33,12 @@ import { applyAfterStage } from "./lib/landing-stage-extensions.mjs";
 import { polylineDialViolations } from "./lib/landing-polyline-dial.mjs";
 import { quadDialViolations } from "./lib/landing-quad-dial.mjs";
 import { TAA_CELLS, TAA_FLAT_QUADS } from "./lib/landing-taa-cells.mjs";
+import { QUALITY_PRESET_CELLS } from "./lib/landing-quality-preset-cells.mjs";
 import { LANDING_CELLS, rigForPage } from "./lib/landing-cell-table.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import {
+  SCENE_QUALITY_PRESETS,
+  SCENE_QUALITY_PRESET_DIAL,
   TAA_NEGATIVE_CONTROL_DIAL,
   TAA_NEGATIVE_CONTROL_RIG,
   pageApplyTaaDials,
@@ -245,6 +248,16 @@ const BAD = [
     name: "two flat quads of one name",
     dials: { flatQuads: [TAA_FLAT_QUADS[0], TAA_FLAT_QUADS[0]] },
     says: "unique non-empty string",
+  },
+  {
+    name: "a scene quality preset the engine does not have",
+    dials: { sceneQualityPreset: "extreme" },
+    says: 'sceneQualityPreset="extreme"',
+  },
+  {
+    name: "a scene quality preset beside the stage's own msaaSamples dial",
+    dials: { sceneQualityPreset: "high", msaaSamples: 4 },
+    says: "sceneQualityPreset writes msaaSamples",
   },
 ];
 
@@ -731,4 +744,199 @@ test("the negative-control dial is the control's only: no rig declares it, no ce
     }
   }
   assert.equal(laidBy, 9, "the control's nine blend-weight pages lay the dial");
+});
+
+// THE SCENE QUALITY PRESET DIAL. A fake scene whose `qualityPreset` accessor
+// stands in for the engine's setter: it records each value it is given and
+// writes the settings a preset table writes, so the order of the page
+// function and what it reads back are observable without the engine.
+
+/** A fake world whose scene has a quality preset setter and a globe. */
+function presetWorld({ turnsTaaOn = true } = {}) {
+  const world = fakeWorld({ rendererType: "webgpu" });
+  const scene = world.viewer.scene;
+  const calls = [];
+  let volumetricReads = 0;
+  const volumetric = { cloudVolumetricQuality: "auto" };
+  scene.msaaSamples = 1;
+  scene.context.reverseZ = false;
+  scene.globe = {
+    maximumScreenSpaceError: 2,
+    atmosphericConditions: { volumetricFog: { quality: "auto" } },
+    defaultCloudCollection: {
+      // The engine creates the block on this read; the fake counts reads.
+      get volumetric() {
+        volumetricReads++;
+        return volumetric;
+      },
+    },
+  };
+  let preset = "custom";
+  Object.defineProperty(scene, "qualityPreset", {
+    configurable: true,
+    enumerable: true,
+    get: () => preset,
+    set(value) {
+      calls.push(value);
+      preset = value ?? "custom";
+      if (preset === "custom") {
+        return;
+      }
+      scene.postProcessStages.fxaa.enabled = true;
+      scene.msaaSamples = 4;
+      scene.globe.maximumScreenSpaceError = 1.5;
+      scene.globe.defaultCloudCollection.volumetric.cloudVolumetricQuality =
+        "high";
+      if (turnsTaaOn) {
+        scene.taaEnabled = true;
+        scene.globe.atmosphericConditions.volumetricFog.quality = "high";
+      } else {
+        // A table that writes a field nothing reads, as before the fix.
+        scene._taaEnabled = true;
+      }
+    },
+  });
+  return { world, scene, calls, volumetricReads: () => volumetricReads };
+}
+
+test("the scene quality preset dial sets scene.qualityPreset through its setter before the TAA and FXAA dials, reads the preset back and records what the scene holds after it", async () => {
+  const { world, scene, calls } = presetWorld();
+  const answer = await fakePage(world).evaluate(pageApplyTaaDials, {
+    dials: { [SCENE_QUALITY_PRESET_DIAL]: "high", fxaaEnabled: false },
+  });
+  assert.deepEqual(calls, ["high"], "the setter took the preset once");
+  assert.deepEqual(answer.notApplied, []);
+  const entry = answer.dials[SCENE_QUALITY_PRESET_DIAL];
+  assert.equal(entry.applied, true);
+  assert.equal(entry.observed, "high");
+  assert.deepEqual(entry.profile, {
+    taaEnabled: true,
+    msaaSamples: 4,
+    fxaaEnabled: true,
+    contextReverseZ: false,
+    globeMaximumScreenSpaceError: 1.5,
+    volumetricFogQuality: "high",
+    cloudVolumetricQuality: "high",
+  });
+  // The FXAA dial ran after the preset, so the rig's FXAA setting holds.
+  assert.equal(answer.dials.fxaaEnabled.observed, false);
+  assert.equal(scene.postProcessStages.fxaa.enabled, false);
+});
+
+test("a tree whose preset leaves TAA off still applies the dial: the profile is recorded, not judged, so its page is not NOT RUN", async () => {
+  const { world } = presetWorld({ turnsTaaOn: false });
+  const answer = await fakePage(world).evaluate(pageApplyTaaDials, {
+    dials: { [SCENE_QUALITY_PRESET_DIAL]: "high" },
+  });
+  assert.deepEqual(answer.notApplied, []);
+  const { profile } = answer.dials[SCENE_QUALITY_PRESET_DIAL];
+  assert.equal(profile.taaEnabled, false);
+  assert.equal(profile.volumetricFogQuality, "auto");
+  assert.equal(profile.msaaSamples, 4);
+});
+
+test("a null preset sets nothing: the setter is never called and the cloud block is never read", async () => {
+  const { world, calls, volumetricReads } = presetWorld();
+  const answer = await fakePage(world).evaluate(pageApplyTaaDials, {
+    dials: { [SCENE_QUALITY_PRESET_DIAL]: null },
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(volumetricReads(), 0);
+  assert.deepEqual(answer.notApplied, []);
+  const entry = answer.dials[SCENE_QUALITY_PRESET_DIAL];
+  assert.equal(entry.applied, true);
+  assert.equal(entry.observed, "custom");
+  assert.match(entry.reason, /sets no preset/);
+  assert.equal(entry.profile.taaEnabled, false);
+  assert.equal(entry.profile.msaaSamples, 1);
+  assert.match(entry.profile.cloudVolumetricQuality, /not read/);
+});
+
+test("a tree without scene.qualityPreset reads the preset dial not applied, with the reason", async () => {
+  const answer = await fakePage(fakeWorld()).evaluate(pageApplyTaaDials, {
+    dials: { [SCENE_QUALITY_PRESET_DIAL]: "high" },
+  });
+  assert.deepEqual(answer.notApplied, [SCENE_QUALITY_PRESET_DIAL]);
+  assert.match(
+    answer.dials[SCENE_QUALITY_PRESET_DIAL].reason,
+    /qualityPreset is not a property here/,
+  );
+});
+
+test("the preset names are the engine's own QUALITY_PRESETS", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(
+    path.join(
+      here,
+      "..",
+      "..",
+      "packages",
+      "engine",
+      "Source",
+      "Scene",
+      "QualityPreset.ts",
+    ),
+    "utf8",
+  );
+  const list = /QUALITY_PRESETS[^=]*=\s*Object\.freeze\(\[([\s\S]*?)\]/.exec(
+    source,
+  );
+  assert.ok(list, "QualityPreset.ts declares QUALITY_PRESETS");
+  const names = [...list[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
+  assert.deepEqual([...SCENE_QUALITY_PRESETS], names);
+});
+
+test("the quality-preset cells: four poses on both renderers, a control page that sets no preset, a high page that stages the rig and, at the default view, an ultra page; none refused", async () => {
+  const rigs = new Map((await loadRigs()).map((r) => [r.id, r]));
+  assert.deepEqual(Object.keys(QUALITY_PRESET_CELLS), [
+    "E-QP-default",
+    "E-QP-orbit",
+    "E-QP-flight",
+    "E-QP-ground",
+  ]);
+  for (const [cell, row] of Object.entries(QUALITY_PRESET_CELLS)) {
+    assert.equal(LANDING_CELLS[cell], row, `${cell} is in the landing table`);
+    const rig = rigs.get(row.rig);
+    assert.ok(rig, `${cell}: rig ${row.rig} is registered`);
+    assert.deepEqual([...rig.renderers].sort(), ["webgl", "webgpu"], cell);
+    assert.deepEqual(Object.keys(rig.dials), [SCENE_QUALITY_PRESET_DIAL], cell);
+    assert.equal(rig.dials[SCENE_QUALITY_PRESET_DIAL], "high", cell);
+    const pages =
+      cell === "E-QP-default"
+        ? ["control", "high", "ultra"]
+        : ["control", "high"];
+    assert.deepEqual(Object.keys(row.variants), pages, cell);
+    assert.equal(row.controlPage, "control", cell);
+    assert.notEqual(row.identity, true, cell);
+    const control = rigForPage(rig, { cell, page: "control" });
+    const high = rigForPage(rig, { cell, page: "high" });
+    assert.equal(control.dials[SCENE_QUALITY_PRESET_DIAL], null, cell);
+    assert.equal(high, rig, `${cell}: the high page stages the rig itself`);
+    const staging = [control, high];
+    if (pages.includes("ultra")) {
+      const ultra = rigForPage(rig, { cell, page: "ultra" });
+      assert.deepEqual(
+        ultra.dials,
+        { [SCENE_QUALITY_PRESET_DIAL]: "ultra" },
+        cell,
+      );
+      assert.equal(ultra.camera, rig.camera, cell);
+      assert.equal(ultra.clock, rig.clock, cell);
+      staging.push(ultra);
+    }
+    for (const staged of staging) {
+      assert.deepEqual(
+        taaDialViolations(staged.dials, { rigId: staged.id }),
+        [],
+        `${cell} ${staged.dials[SCENE_QUALITY_PRESET_DIAL] ?? "control"}`,
+      );
+      assert.doesNotThrow(() => landingStagePayload(staged), cell);
+    }
+  }
+  assert.equal(
+    rigs.get("quality-preset-high-pinned").clock,
+    rigs.get("default-3d-pinned").clock,
+    "E-QP-default's rig is default-3d-pinned's instant",
+  );
+  assert.equal(rigs.get("quality-preset-high-pinned").camera, null);
 });

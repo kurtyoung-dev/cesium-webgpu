@@ -59,6 +59,7 @@ import { weatherStateVerdict } from "./weather-state-steps.mjs";
 import { frameSequenceDigestIdentity } from "./frame-sequence-steps.mjs";
 import { taaCellVerdicts } from "./landing-taa-verdicts.mjs";
 import { transmissionCellVerdicts } from "./landing-transmission-verdicts.mjs";
+import { csmAmortizeCellVerdicts } from "./landing-csm-amortize-verdicts.mjs";
 
 /**
  * A PF reading that does not exist on this renderer on either arm (the per-pass
@@ -650,6 +651,9 @@ export function landingVerdicts(records, comparison) {
   verdicts.push(
     ...transmissionCellVerdicts(markRendererMismatch(records), comparison),
   );
+  // The far-cascade amortization cell's frame identity and cast passes
+  // (lib/landing-csm-amortize-verdicts.mjs), over the marked records.
+  verdicts.push(...csmAmortizeCellVerdicts(markRendererMismatch(records)));
   return verdicts;
 }
 

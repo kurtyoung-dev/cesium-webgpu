@@ -206,7 +206,17 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // E-SW-csm on WebGPU).
   // The white-furnace cell E-FURNACE (lib/landing-furnace-cells.mjs) adds
   // three variant pages per renderer (sdr, hdr and locator): six.
-  assert.equal(plan.length, 478);
+  // The CSM horizon-pose cell E-CSM-horizon (lib/landing-csm-pose-cells.mjs)
+  // adds two variant pages per renderer (p1 and p2): four.
+  // The far-cascade amortization cell E-CSM-amortize
+  // (lib/landing-csm-amortize-cells.mjs) adds three WebGPU pages.
+  // The four scene quality preset cells (lib/landing-quality-preset-cells.mjs)
+  // add a control and a high page per renderer each, and E-QP-default an
+  // ultra page per renderer: eighteen.
+  // The model light-colour cell E-MODEL-light-color
+  // (lib/landing-model-light-cells.mjs) adds three variant pages per renderer
+  // (control, lit and no-model): six.
+  assert.equal(plan.length, 509);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

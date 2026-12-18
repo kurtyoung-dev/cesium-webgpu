@@ -82,6 +82,7 @@ export const RIG_TAGS = Object.freeze([
   "transmission",
   "shadow",
   "model-shading",
+  "quality-preset",
 ]);
 
 /** `readiness.kind` vocabulary a rig may declare. */

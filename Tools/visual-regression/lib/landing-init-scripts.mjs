@@ -302,11 +302,18 @@ export async function readCellInitRecords(page, cell) {
  * @param {object} page A Playwright page.
  * @param {{readers?: string}} [options] The probe options.
  * @param {object|null} [cell] The page's landing cell table entry.
+ * @param {object|null} [record] The page record so far (a frame sequence's
+ *   scene frame numbers, for a cell's encoder-calls sequence window).
  * @returns {Promise<{readers?: object}>}
  */
-export async function readReaderRecords(page, options = {}, cell = null) {
+export async function readReaderRecords(
+  page,
+  options = {},
+  cell = null,
+  record = null,
+) {
   const readers = readersOf(options, cell);
   return readers.length > 0
-    ? { readers: await readCaptureReaders(page, readers) }
+    ? { readers: await readCaptureReaders(page, readers, { cell, record }) }
     : {};
 }
