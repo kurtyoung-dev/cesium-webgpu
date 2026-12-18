@@ -98,10 +98,7 @@ import {
   setSunHaloEffectFrameState,
   syncRegisteredLibraryStage,
 } from "./WebGPUPostProcessEffectRegistration.js";
-import {
-  executeDisplayTail,
-  executeLinearChain,
-} from "./WebGPUPostProcessFrameChain.js";
+import { executePostProcessFrame } from "./WebGPUPostProcessFrameEntry.js";
 import { hasActiveRealismStages } from "./WebGPUPostProcessRealismChain.js";
 import {
   destroyPipeline,
@@ -807,93 +804,16 @@ export class WebGPUPostProcessPipeline {
     // null or undefined keeps the depth-reconstruction fallback active.
     gBufferNormalView?: GPUTextureView | null,
   ): void {
-    // Store the scene color texture for auto-exposure dispatch.
-    // When sourceTexture is provided, auto-exposure can dispatch its
-    // compute passes against the raw scene framebuffer.
-    if (sourceTexture) {
-      this._lastSceneColorTexture = sourceTexture;
-    }
-    // Permanent sentinel: catch null views, which would otherwise produce a
-    // black canvas with no error message at all. Deliberately not debug-only,
-    // because a null view here always means broken output.
-    if (!sourceView || !destView) {
-      console.error(
-        `[CesiumJS:PostProcess] execute() called with null views — ` +
-          `source=${!!sourceView} dest=${!!destView}. ` +
-          `The canvas will be BLACK. Check that the scene framebuffer ` +
-          `is initialized and the canvas swap chain texture is valid.`,
-      );
-      return;
-    }
-
-    const fg = this._frameGraph;
-    if (fg && !fg.beginFrame()) {
-      return;
-    }
-    try {
-      // WebGPU ALWAYS needs at least an identity blit from the scene
-      // framebuffer to the canvas swap chain — even when zero post-process
-      // effects are enabled. WebGL can render directly to the backbuffer,
-      // but WebGPU renders to an offscreen scene FB and the post-process
-      // pipeline is the ONLY path that copies it to the visible canvas.
-      // Without this guard the canvas stays black when no effects are on.
-      if (
-        !this.hasNonInertActiveStages &&
-        !this._autoExposure?.enabled &&
-        (fg?.auxiliaryNodes.length ?? 0) === 0
-      ) {
-        fg?.getOrCompilePlan(
-          `identity|${this._width}x${this._height}|${this._intermediateFormat}|${this._canvasFormat}|${this._identityColorMode}`,
-          () => ({
-            nodes: [
-              {
-                id: "PostProcess-IdentityBlit",
-                reads: ["scene_color"],
-                writes: ["canvas_present"],
-                nonCullable: true,
-              },
-            ],
-            resources: new Map([
-              [
-                "scene_color",
-                {
-                  id: "scene_color",
-                  imported: true,
-                  virtualOnly: false,
-                  historyPersistent: false,
-                  transientDesc: null,
-                },
-              ],
-              [
-                "canvas_present",
-                {
-                  id: "canvas_present",
-                  imported: true,
-                  virtualOnly: false,
-                  historyPersistent: false,
-                  transientDesc: null,
-                },
-              ],
-            ]),
-          }),
-        );
-        this._executeCopyStage(encoder, sourceView, destView);
-        return;
-      }
-
-      const depth = depthView ?? null;
-      const currentView = executeLinearChain(
-        this,
-        encoder,
-        sourceView,
-        depth,
-        motionView,
-        gBufferNormalView,
-      );
-      executeDisplayTail(this, encoder, currentView, destView, depth);
-    } finally {
-      fg?.endFrame();
-    }
+    executePostProcessFrame(
+      this,
+      encoder,
+      sourceView,
+      destView,
+      depthView,
+      sourceTexture,
+      motionView,
+      gBufferNormalView,
+    );
   }
 
   // ================================================================

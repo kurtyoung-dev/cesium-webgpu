@@ -295,6 +295,7 @@ const REAL_INTEGRATION_PATHS = [
   "WebGPUPostProcessSinglePassStages.ts",
   "WebGPUPostProcessEffectRegistration.ts",
   "WebGPUPostProcessFrameChain.ts",
+  "WebGPUPostProcessFrameEntry.ts",
   "WebGPUPostProcessLifecycle.ts",
   "WebGPUPostProcessFrameGraph.ts",
   "WebGPUContext.ts",

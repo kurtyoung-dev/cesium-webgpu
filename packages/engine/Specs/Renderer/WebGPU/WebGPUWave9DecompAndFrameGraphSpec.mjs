@@ -342,6 +342,7 @@ const WAVE9_BOUNDED_FILES = [
   "Renderer/WebGPU/WebGPUPostProcessFrameGraph.ts",
   "Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
   "Renderer/WebGPU/WebGPUPostProcessPipeline.ts",
+  "Renderer/WebGPU/WebGPUPostProcessFrameEntry.ts",
   "Scene/CesiumDebugSubsystems.js",
   "Scene/CesiumDebug.js",
 ];

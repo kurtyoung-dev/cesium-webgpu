@@ -281,6 +281,7 @@ packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessCache.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameEntry.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapMode.ts

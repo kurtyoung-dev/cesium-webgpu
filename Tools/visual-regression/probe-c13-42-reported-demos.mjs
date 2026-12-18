@@ -117,6 +117,7 @@ const BUILD_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameEntry.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessCache.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts",
@@ -206,6 +207,8 @@ const EVIDENCE_FILES = Object.freeze({
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts",
   postProcessFrameChain:
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
+  postProcessFrameEntry:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameEntry.ts",
   postProcessLifecycle:
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts",
   postProcessCache:

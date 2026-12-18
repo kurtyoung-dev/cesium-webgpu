@@ -322,7 +322,10 @@ export const SPLIT_COMPANIONS = new Map([
     ],
   ],
   ["WebGPUModelMaterialAndLightPack", ["WebGPUModelLightUniformPack"]],
-  ["WebGPUPostProcessPipeline", ["WebGPUPostProcessFrameGraph"]],
+  [
+    "WebGPUPostProcessPipeline",
+    ["WebGPUPostProcessFrameGraph", "WebGPUPostProcessFrameEntry"],
+  ],
   [
     "WebGPUPostProcessFrameChain",
     ["WebGPUPostProcessFrameGraph", "WebGPUPostProcessFrameFusion"],

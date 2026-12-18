@@ -91,10 +91,7 @@ const SEAMS = {
     "setSunHaloEffectFrameState",
     "syncRegisteredLibraryStage",
   ],
-  "./WebGPUPostProcessFrameChain.js": [
-    "executeDisplayTail",
-    "executeLinearChain",
-  ],
+  "./WebGPUPostProcessFrameEntry.js": ["executePostProcessFrame"],
   "./WebGPUPostProcessLifecycle.js": [
     "destroyPipeline",
     "destroyPipelineTextures",
@@ -177,6 +174,7 @@ const DELEGATES = Object.freeze([
   ["addColdOptics", "registerColdOptics", 3, true, false],
   ["addAerialPerspective", "registerAerialPerspective", 3, true, false],
   ["addCustomStage", "registerCustomStage", 3, true, false],
+  ["execute", "executePostProcessFrame", 7, true, false],
   ["resize", "resizePipeline", 2, true, false],
   ["setCanvasFormat", "followCanvasFormat", 1, true, false],
   ["setHDROutputMode", "setSinglePassHDROutputMode", 1, true, false],
@@ -191,7 +189,6 @@ const DELEGATES = Object.freeze([
 /** The methods the class implements itself rather than delegating. */
 const OWN_METHODS = new Set([
   "constructor",
-  "execute",
   "setStageEnabled",
   "setIdentityBlitColorMode",
   "getBindGroupCacheStats",
@@ -209,11 +206,11 @@ test("the table names every delegating method of the class", () => {
     DELEGATES.map(([method]) => method).sort(),
     "every method the class does not implement itself has a row",
   );
-  assert.equal(DELEGATES.length, 41);
+  assert.equal(DELEGATES.length, 42);
   assert.equal(
     DELEGATES.reduce((sum, row) => sum + row[2], 0),
-    101,
-    "the delegates carry 101 arguments",
+    108,
+    "the delegates carry 108 arguments",
   );
 });
 
