@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * WebGPU RTE camera-facing billboard renderer for `HtmlBillboardCollection` (`Wave 14B`).
+ * WebGPU RTE camera-facing billboard renderer for `HtmlBillboardCollection`.
  *
  * Uses `Pass.TRANSLUCENT` with `0` G-buffer bindings, hardware
  * `resolveSceneDepthStencil`, `makeSceneFBTargets(colorFormat, { translucent: true })`,

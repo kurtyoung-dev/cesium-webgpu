@@ -707,7 +707,7 @@ export function packLightUniforms(
   // rotation remains populated whenever punctual-light vectors consume it.
   packReflectionProxy(data, 192, frameState, model, activeCameraPosition);
 
-  // Wave 5A model tail (floats 216-231): clipping rect UV, vector-draping rect
+  // Model tail (floats 216-231): clipping rect UV, vector-draping rect
   // UV, meters-per-UV + coverage radius + clip mode, and outline color.
   packModelClipVectorOutlineTail(data, 216, frameState, model);
 }

@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * 64-triangle meshlet cluster compute culler (`Wave 14D`).
+ * 64-triangle meshlet cluster compute culler.
  *
  * Pre-partitions large indexed geometry into 64-triangle meshlet clusters with
  * bounding spheres + normal-cone backface bounds, and executes

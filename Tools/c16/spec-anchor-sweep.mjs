@@ -163,7 +163,7 @@ function parseRegexLiteral(raw) {
 
 function parseLiteral(raw) {
   if (raw.startsWith('"') || raw.startsWith("'")) {
-    const text = runInNewContext(raw, Object.create(null), { timeout: 50 });
+    const text = runInNewContext(raw, Object.create(null), { timeout: 2000 });
     if (typeof text !== "string") {
       return null;
     }
@@ -220,7 +220,12 @@ export function extractSpecLiterals(source) {
     let parsed;
     try {
       parsed = parseLiteral(raw);
-    } catch {
+    } catch (error) {
+      // A timeout is the machine, not the source: dropping the literal would
+      // hide an anchor, so it fails the sweep instead.
+      if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
+        throw error;
+      }
       // The shared tokenizer documents a safe-direction regex heuristic. A
       // span that is not independently compilable is code, not a finding.
       continue;

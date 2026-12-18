@@ -265,7 +265,7 @@ interface ClippingOrVectorBakeLike {
 }
 
 /**
- * Packs the 64-byte Wave 5A model tail at floats `floatOffset..floatOffset+15`
+ * Packs the 64-byte model tail at floats `floatOffset..floatOffset+15`
  * (216..231 of `LightUniforms`): clipping rectangle UV transform, vector-draping
  * rectangle UV transform, meters-per-UV + coverage radius + clip mode, and
  * `CESIUM_primitive_outline` color/enable.

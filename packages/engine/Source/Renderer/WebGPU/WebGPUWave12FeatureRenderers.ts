@@ -11,7 +11,7 @@ import {
 } from "./WebGPUAmbientProbeVolumeRenderer.js";
 
 /**
- * Registers Wave 12 volumetric plume and dynamic SH ambient probe volume
+ * Registers the volumetric plume and dynamic SH ambient probe volume
  * feature renderers on a `WebGPUContext`. Kept in a companion module so
  * `WebGPUFeatureRenderers.ts` remains well below the `< 980` line limit.
  *

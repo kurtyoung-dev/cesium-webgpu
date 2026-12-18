@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * Compressed 3D sliced cloud-noise encoder (`Wave 14A` + `Wave 3` lifecycle).
+ * Compressed 3D sliced cloud-noise encoder.
  *
  * Uses `texture-compression-bc-sliced-3d` (with `astc-sliced-3d` detection) to
  * pack uncompressed 3D cloud-noise volumes and their complete mip chains into

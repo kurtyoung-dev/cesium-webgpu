@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * Runtime WGSL specialization helpers for Wave 15:
+ * Runtime WGSL specialization helpers:
  *   1. Capability-gated runtime `enable f16;` injection and clamping helpers for
  *      `GlobeTerrain`, `ProceduralClouds`, `ModelPBRComplete`, `SkyAtmosphere`,
  *      `VolumetricFog`, and `AerialPerspective` without modifying any locked
@@ -104,7 +104,7 @@ const f16ModuleCaches = new WeakMap<
 >();
 
 /**
- * Compiles and caches an opt-in Wave 15 runtime `shader-f16` GlobeTerrain
+ * Compiles and caches an opt-in runtime `shader-f16` GlobeTerrain
  * module variant keyed by `(host, device, defines, definesHi, definesExt,
  * source.length)`, leaving all 32 default variants completely untouched and
  * invalidating automatically on device loss recovery.

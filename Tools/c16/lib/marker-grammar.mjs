@@ -172,6 +172,25 @@ export const MARKER_RULES = Object.freeze([
     description: "Fork-defect row ids are tracker identifiers.",
     example: "FORK-34 keeps synchronous picks on the current encoder.",
   },
+  {
+    id: "work-wave-id",
+    // Capital W only, and a number right after "Wave", a space or a hyphen:
+    // ocean and Gerstner prose ("the first 4 waves", "wave 3 of the cascade")
+    // and identifiers that contain the word ("WebGPUWave15ShaderSpecializer")
+    // stay clear of it.
+    pattern: /\bWave[ -]?\d+[A-Za-z]?\b/g,
+    description:
+      "Delivery-wave labels date the comment to a work programme, not the code.",
+    example: "registers the Wave 12 feature renderers",
+    counterExamples: [
+      "sums the first 4 Gerstner waves",
+      "the wave 3 cascade",
+      "WebGPUWave15ShaderSpecializer compiles it",
+      "Waves 1 to 4 share the spectrum",
+      "registerWave12",
+      "Wave15F16ShaderKind",
+    ],
+  },
 ]);
 
 /**

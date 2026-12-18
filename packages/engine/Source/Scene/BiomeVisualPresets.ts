@@ -1,7 +1,7 @@
 /**
  * Backend-agnostic 9-biome photorealism visual presets for Oklab-calibrated
  * atmosphere, clouds, water/ocean, local tone shaping, and 32^3 Oklab color
- * grading — keeping core shaders neutral while giving every canonical Wave 12
+ * grading — keeping core shaders neutral while giving every canonical
  * biome plus `09-golden-hour-3dtiles-photogrammetry` production polish.
  *
  * Pure backend-agnostic preset values: all settings write through standard
@@ -317,7 +317,7 @@ export interface BiomeVisualPresetSceneTarget {
 }
 
 /**
- * Applies a Wave 15 photorealism preset onto a Cesium `Scene`-like object
+ * Applies a photorealism preset onto a Cesium `Scene`-like object
  * through backend-agnostic `realismPostProcess`, `postProcessStages`, and
  * `atmosphericConditions` facades.
  */

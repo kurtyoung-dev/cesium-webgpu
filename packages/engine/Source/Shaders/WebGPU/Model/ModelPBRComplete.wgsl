@@ -398,7 +398,7 @@ struct LightUniforms {
   reflectionProxyCenter: vec3<f32>,
   reflectionProxyHalfExtents: vec3<f32>,
   eyeToWorldRotation: mat3x3<f32>,
-  // Wave 5A model tail (bytes 864-927, floats 216-231):
+  // Model tail (bytes 864-927, floats 216-231):
   //   clippingRectUv         : (west, south, invWidth, invHeight)
   //   vectorRectUv           : (west, south, invWidth, invHeight)
   //   vectorMetersAndControl : (metersPerUv.x, metersPerUv.y, coverageRadius, clipMode)
@@ -536,7 +536,7 @@ struct InstanceTransform {
 // velocity.
 @group(2) @binding(6) var<storage, read> previousInstanceTransforms: array<InstanceTransform>;
 //>>endif
-// Wave 5A storage buffers mapped in group 2 (`WebGPUModelDeviceResources.instanceBGL`):
+// Bindings 7-9 of group 2 (`WebGPUModelDeviceResources.instanceBGL`):
 //   binding 7: exact tile/model-UV ClippingPolygon edges/grid (`modelClippingData`)
 //   binding 8: draped vector overlay segments/edges/primitives (`modelVectorData`)
 //   binding 9: CESIUM_primitive_outline barycentric coords (`modelOutlineCoords`)

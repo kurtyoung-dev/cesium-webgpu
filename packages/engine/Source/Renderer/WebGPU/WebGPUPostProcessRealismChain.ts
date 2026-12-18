@@ -164,7 +164,7 @@ export function hasActiveRealismStages(
 }
 
 /**
- * Returns true when any Wave 11 realism display stage (GradeLut or LensRain)
+ * Returns true when any realism display stage (GradeLut or LensRain)
  * will actually emit a render pass this frame so guarded FrameChain fusion
  * can evaluate cleanly without breaking intervening passes.
  */

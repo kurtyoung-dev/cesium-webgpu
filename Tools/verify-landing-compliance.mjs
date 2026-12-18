@@ -434,6 +434,27 @@ const REQUIRED_MARKER_RULE_CONTROLS = Object.freeze([
       "XFORK-34",
     ]),
   }),
+  Object.freeze({
+    id: "work-wave-id",
+    positives: Object.freeze([
+      Object.freeze({
+        text: "registers the Wave 12 feature renderers",
+        matches: ["Wave 12"],
+      }),
+      Object.freeze({
+        text: "Wave-0 P0 and Wave 14A",
+        matches: ["Wave-0", "Wave 14A"],
+      }),
+      Object.freeze({ text: "the Wave15 f16 variant", matches: ["Wave15"] }),
+    ]),
+    negatives: Object.freeze([
+      "the wave 3 cascade",
+      "Waves 1 to 4 share the spectrum",
+      "WebGPUWave15ShaderSpecializer compiles it",
+      "registerWave12",
+      "Wave15F16ShaderKind",
+    ]),
+  }),
 ]);
 
 /** Policy exports loaded only after the pre-import byte snapshot. */

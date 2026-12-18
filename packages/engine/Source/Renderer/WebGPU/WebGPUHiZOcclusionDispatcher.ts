@@ -103,7 +103,7 @@ class WebGPUHiZOcclusionDispatcher {
   private _successfulReadbacks = 0;
   private _failedReadbacks = 0;
   private _inFlightReadback = false;
-  // ── Deferred / double-buffered readback state (Wave-0 P0 residual fix) ──
+  // ── Deferred / double-buffered readback state ──
   // The dispatch copies visibility into staging[_stagingWriteIdx]; the
   // mapAsync for a buffer is deferred to the NEXT dispatch (by which point
   // that buffer's copy has been submitted), and is never issued for the
@@ -725,7 +725,7 @@ class WebGPUHiZOcclusionDispatcher {
   }
 
   /**
-   * Deferred-readback pump (Wave-0 P0 residual fix). Maps the staging buffer
+   * Deferred-readback pump. Maps the staging buffer
    * written by a PRIOR dispatch — by the time this runs (the start of the
    * next dispatch) that copy has been submitted, so `mapAsync` is legal
    * ("after the command buffer has been submitted") and the buffer is NOT

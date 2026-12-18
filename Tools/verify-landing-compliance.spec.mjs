@@ -1269,15 +1269,15 @@ test("hermetic ordinary clean and failing marker controls diverge", (t) => {
   ]);
   assert.equal(
     cleanReport.policyDependencies.semanticControls.requiredMarkerRules,
-    17,
+    18,
   );
   assert.equal(
     cleanReport.policyDependencies.semanticControls.requiredMarkerPositiveCases,
-    45,
+    48,
   );
   assert.equal(
     cleanReport.policyDependencies.semanticControls.requiredMarkerNegativeCases,
-    77,
+    82,
   );
 
   writeFixture(
@@ -1808,7 +1808,7 @@ test("an add-only marker rule without a behavioral control fails closed", (t) =>
   assert.equal(baseline.status, 0, baseline.output);
   assert.equal(
     reportOf(baseline).policyDependencies.semanticControls.requiredMarkerRules,
-    17,
+    18,
   );
 
   mutateFixturePolicy(root, MARKER_GRAMMAR_PATH, addMarkerRule);

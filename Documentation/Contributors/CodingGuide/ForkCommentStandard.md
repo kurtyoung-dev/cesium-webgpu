@@ -81,6 +81,7 @@ anonymized for that reason.
 | `session-id`           | `Session \d`                                            | Dates the comment to a working session                    |
 | `tracker-document`     | Names of the campaign ledgers and queue files           | The code must stand on its own                            |
 | `decorative-glyph`     | U+2605, U+26A0, U+2705, U+274C and similar              | No glyph of this kind appears anywhere in upstream Cesium |
+| `work-wave-id`         | `Wave 12`, `Wave-0`, `Wave 14A`                         | A delivery-wave label dates the comment, not the code     |
 
 Three more rules are part of the standard but are **not** machine-checked,
 because every regex for them produces false positives at a rate that teaches

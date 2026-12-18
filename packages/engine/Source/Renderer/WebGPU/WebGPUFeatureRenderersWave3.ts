@@ -1,7 +1,7 @@
 import FeatureRendererKey from "../FeatureRendererKey.js";
 
 /**
- * Registers Wave 3 feature renderers (`VEGETATION_SCATTER` and `AURORA`) while
+ * Registers the feature renderers (`VEGETATION_SCATTER` and `AURORA`) while
  * keeping `WebGPUFeatureRenderers.ts` strictly below the `< 1,000`-line limit.
  *
  * @param {object} context WebGPU context exposing `registerFeatureRendererLoader`.

@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * Runtime WGSL 2026 language-feature and extension specializer (`Wave 14A`).
+ * Runtime WGSL 2026 language-feature and extension specializer.
  *
  * Synthesizes `requires linear_indexing;`, `requires uniform_buffer_standard_layout;`,
  * `enable f16;`, and `enable subgroups;` in TypeScript ONLY at runtime when the

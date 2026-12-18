@@ -6,7 +6,7 @@ import {
 } from "./WebGPUHtmlBillboardRenderer.js";
 
 /**
- * Registers Wave 14 feature renderers (`HTML_BILLBOARD_COLLECTION`) while
+ * Registers the feature renderer (`HTML_BILLBOARD_COLLECTION`) while
  * keeping `WebGPUFeatureRenderers.ts` strictly below the `< 980`-line limit.
  *
  * @param {object} context WebGPU context exposing `registerFeatureRenderer`.

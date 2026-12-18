@@ -973,12 +973,12 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
     initCollectionShaders,
   });
 
-  // ── Wave 12 volumetric simulation & probe volumes ──
+  // ── Volumetric plume and ambient probe volumes ──
   registerWave12FeatureRenderers(context);
 
-  // ── Wave 14 HTML/Canvas2D vector billboard collection ──
+  // ── HTML/Canvas2D vector billboard collection ──
   registerWave14FeatureRenderers(context);
 
-  // ── Wave 3 planetary biome vegetation scatter & auroral curtains ──
+  // ── Planetary biome vegetation scatter and auroral curtains ──
   registerWave3FeatureRenderers(context);
 }

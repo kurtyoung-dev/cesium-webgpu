@@ -185,7 +185,7 @@ export class WebGPUGPUCuller {
   private _zeroScratch = new Uint32Array(1);
   private _cachedBindGroup: GPUBindGroup | null = null;
   private _cachedBindGroupIndirect: GPUBuffer | null = null;
-  // Two-buffer readback ring (Wave-0 P0 residual fix) — a single staging
+  // Two-buffer readback ring — a single staging
   // buffer cannot pipeline GPU->CPU readback: mapAsync must run AFTER the
   // copy is submitted, yet the next frame's copy must not target a buffer
   // that is still mapping. With a ring the prepareReadback writes one slot
@@ -387,7 +387,7 @@ export class WebGPUGPUCuller {
       label: `${this._label} Visible Count`,
     });
 
-    // Readback buffers — two-slot ring (Wave-0 P0 residual fix). See the
+    // Readback buffers — two-slot ring. See the
     // `_readbackBuffers` field doc for why a single buffer races.
     this._readbackBuffers = [0, 1].map((i) =>
       this._device.createBuffer({
@@ -560,7 +560,7 @@ export class WebGPUGPUCuller {
   prepareReadback(encoder: GPUCommandEncoder, objectCount: number): void {
     if (!this._visibilityBuffer) return;
 
-    // Deferred readback (Wave-0 P0 residual fix): map the slot written on a
+    // Deferred readback: map the slot written on a
     // PRIOR prepareReadback — its copy has been submitted by now, so mapAsync
     // is legal and never targets the slot we are about to write below.
     this._pumpReadback();
@@ -592,7 +592,7 @@ export class WebGPUGPUCuller {
   }
 
   /**
-   * Deferred-readback pump (Wave-0 P0 residual fix). Maps the readback slot
+   * Deferred-readback pump. Maps the readback slot
    * written by a PRIOR `prepareReadback` — by the time this runs (the start
    * of the next prepareReadback) that copy has been submitted, so mapAsync is
    * legal and the slot is not the one about to be written. Decodes into

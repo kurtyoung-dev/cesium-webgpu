@@ -282,6 +282,18 @@ test("tracker ids, alphabetic campaign labels, and bare fix labels are precise",
       counterExamples: ["FORK-NN", "FORK_34", "FORK-34A"],
     },
     {
+      ruleId: "work-wave-id",
+      examples: ["Wave 12", "Wave-0 P0", "Wave 14A", "Wave 4/5", "Wave15"],
+      counterExamples: [
+        "wave 3",
+        "Waves 1 to 4",
+        "WebGPUWave15ShaderSpecializer",
+        "the Gerstner wave",
+        "registerWave12",
+        "Wave15F16ShaderKind",
+      ],
+    },
+    {
       ruleId: "parity-report-row-id",
       examples: ["Q13-PLAIN-HDR-GAMMA-CORE", "Q1-DEPTH24PLUS"],
       counterExamples: [

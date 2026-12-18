@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" />
 /**
- * Hardware `texture-component-swizzle` helper (`Wave 14A`).
+ * Hardware `texture-component-swizzle` helper.
  *
  * Uses `GPUTextureViewDescriptor.swizzle` only when the `GPUDevice` passed the
  * runtime capability probe or exposes the `"texture-component-swizzle"`
