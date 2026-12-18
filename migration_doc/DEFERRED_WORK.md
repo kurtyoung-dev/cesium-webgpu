@@ -41520,6 +41520,9 @@ sitting has compared its picture with WebGL's.
 - Seen as: under a tilted camera a line with a width in pixels is drawn wider on WebGPU than on WebGL; over a
   translucent surface a translucent line or fill takes on surface colour that WebGL discounts. Whether the WebGPU
   globe ever passes a translucent base to that call was not settled.
+- Test: the GLSL half of case E3 of `Tools/visual-regression/vector-layer-draping.spec.mjs` ("neither shader
+  inverts a singular Jacobian, and both use the same threshold") skips since the 1.148.1 merge (Batch 1717),
+  because `VectorCommon.glsl` no longer inverts the Jacobian; its skip message points at this row (Batch 1750).
 
 - **Closes when:** for the same draped line, the on-screen thickness measured at nadir and under a tilted camera
   agrees between the renderers within the probe's tolerance, for a width in pixels and a width in metres, on the
@@ -43491,4 +43494,74 @@ Principle 7 and 9: each is missing wiring or unfinished work to name, not code t
 
 - **What happens.** The stage's scene-dial chain (`Tools/visual-regression/lib/landing-cell-stage.mjs:497-595`) assigns each key it lists and ends without an `else` (`:590-595`): any other key is dropped without a record. Narmacil's mutant Q10, which removes the `msaaSamples` branch, survived the light-colour cell's specs for that reason, although the cell's rig pins `msaaSamples: 1`.
 - **Closes when:** an unknown scene dial refuses the page (STRUCTURAL) or is recorded as not applied in the receipt, with a spec case and an inertness mutant.
+- **Owner:** none assigned.
+### NEW-CLOUD-WEATHER-LANE-U6-NOT-TAKEN — Codex's default-path weather lane (U6), ruled its own lane, was never taken and had no row — **OPEN** (engine and probe kit, clouds and weather; found by the 2026-12-18 clone retirement audit)
+
+- **Ruling.** The maintainer ruled Codex's default-path weather changes (packer geometry, concurrent fetches) "Own lane later (Recommended)" (R-2026-11-16-M2, dialog 2, item 7: `MAINTAINER_RULINGS_2026-10-22.md:459`). No row, inventory line or plan item carried it; plan D-9 covers only the stale-fetch policy.
+- **What the lane holds** (Codex's clone `cesium-lane-irilde-20261104`, retired 2026-12-18; banked in `cesium-webgpu-worker-archive/lanes-2026-11-13/clone-retirement-1218/harvest/cesium-lane-irilde-20261104/`, `_lane-out/cloud-resume-20261112/root-zero-coverage-export-r35/FROM_HEAD.patch`, `weather-resize-review-fix-r1/`, `weather-pack-geometry-*`): pack-geometry reuse in `WeatherTexPacker.ts`; `WeatherProvider.getPreparationDiagnostics()` with the kit reader `pageReadWeatherState({ preparation: true })`; a replacement/resize liveness repair whose baseline failed 12 replacement schedules.
+- **Measured.** Codex's own browser comparison did not establish a gain for the pack geometry: 3,469 ms against 2,191.9 ms, uncontrolled (`WEATHER_PACK_NATIVE_COMPARISON_R1.md` in the bank). None of the lane's identifiers (`getPreparationDiagnostics`, `WeatherPreparationDiagnostics`, `WeatherPackGeometry`, `WeatherPackAxis`, `_pendingFetches`, `_invalidateFetches`, `WeatherFetchOwner`) is on main.
+- **Not known.** Whether main's fetch-abort design already covers the replacement/resize cases (plan D-9's probe decides).
+- **Closes when:** the lane is taken on main (the liveness cases re-measured first, the pack geometry only with a controlled gain), or the maintainer rules it dropped.
+- **Owner:** none assigned.
+
+### NEW-CLOUD-TYPED-MATERIALS-SPECKLE-LEAD — on Codex's unlanded cloud stack, typed weather materials left the typed march pending and the image speckled — **LEAD** (clouds; measured on a stack that is not main; found by the 2026-12-18 clone retirement audit)
+
+- **Seen.** With typed materials and the raw64 / high / multideck / vertical / preview configuration, Codex's native runs R8 and R9 ended with the typed `ext=1` march still pending (`selectedExt 0`) and an image its report calls "conspicuously speckled" (`LANDING_WEATHER_PREPARATION_R2.md`, `WEATHER_PACK_NATIVE_COMPARISON_R1.md`, banked with the irilde clone above).
+- **Not known.** Whether main shows it: the stack it was seen on never landed as such.
+- **Closes when:** a run on main with typed materials on, at that configuration, reads the typed march selected and no speckle, or reproduces it and a fix row replaces this one.
+- **Owner:** none assigned.
+
+### NEW-SPLAT-LOD-AND-MESHLET-CULLER-UNWIRED — splat LOD and culling and the meshlet cluster culler are built and spec-tested, but nothing in the engine calls them, while the records call them shipped — **OPEN** (engine, WebGPU; Principle 9: scaffolding to finish, not to delete)
+
+- **Source.** Finding Turin-P1-1 in Antigravity's wave-14 audit (`AUDIT_TURIN_WAVE14.md:15`, accepted and never closed; banked in `.../clone-retirement-1218/harvest/cesium-lane-eldacar-20261122/_lane-out/` and `lanes-2026-11-13/lanes/cesium-lane-eldacar-20261122/_lane-out/`).
+- **On main.** `evaluateSplatLodAndCulling` (`Renderer/WebGPU/WebGPUGaussianSplatCullingAndLod.ts:67`) has no caller. `WebGPUMeshletClusterCuller` is reached only through `WebGPUContext.getMeshletClusterCuller()` (`WebGPUContext.ts:8833-8838`), which only specs call (`Specs/Renderer/WebGPU/WebGPUHorizon2ALaneSpec.mjs`). The splat compaction planned in `VERIFY_THEODEN_WAVE14_PLAN.md:16` was never built.
+- **Records.** The Wave 14C and 14D bullets of `NEW-WAVE14-CAPABILITIES-HTMLBILLBOARD-AND-GPU-DRIVEN` (this file) and the Wave 14A-14D line of `FEATURE_INVENTORY.md` describe both as delivered.
+- **Closes when:** both are called from the splat and meshlet draw paths with a measured effect, or the records are corrected to say built-not-wired, with the compaction filed or ruled out.
+- **Owner:** none assigned.
+
+### NEW-MODEL-PBR-IBL-PARITY-PROBE-RED-SET-ASIDE — the model PBR/IBL parity probe failed after the model-scene IBL change and was filed as superseded by probes that do not measure parity — **LEAD** (engine, models, both renderers)
+
+- **Seen.** `probe-model-pbr-ibl-parity` exited 1 in Antigravity's wave 8: WebGPU luminance -5.48 % and red -11.14 % against a 5 % gate (`RUNNERS_ELDACAR_WAVE8.txt:44`, carried at `RUNNERS_ELDACAR_WAVE15.txt:81`; banked as above). The lane blamed its own wave 6B.4 `MODEL_SCENE_IBL` change, which is on main, then filed the red as superseded.
+- **Known.** This file records the probe's sensitivity to sun elevation (`DEFERRED_WORK.md:7976`), so the red may be that effect.
+- **Closes when:** the probe is re-run on main with a pinned clock, `MODEL_SCENE_IBL` on against off, and either reads inside its gate or a fix row replaces this one.
+- **Owner:** none assigned.
+
+### NEW-LENSRAIN-TRAIL-ONE-SIDED-WEBGPU — WebGPU's lens-rain drops draw a full-strength trail on one side to the cell edge; WebGL draws no trail — **OPEN** (post-process, parity, minor)
+
+- **WebGPU.** `Shaders/WebGPU/PostProcess/LensRain.wgsl:53`: the trail term runs at full strength on each drop's +y side out to its cell edge; on the other side it fades within 0.22.
+- **WebGL.** `Shaders/PostProcessStages/LensRain.glsl` has no trail term.
+- **Source.** A P2 note in Antigravity's wave-11 review (`AUDIT_ELURED_WAVE11_ROUND2.md:71`; banked as above).
+- **Closes when:** the two renderers agree (a symmetric trail on both, or none), shown on a lens-rain capture of each.
+- **Owner:** none assigned.
+
+### NEW-SANDCASTLE-FIREWORKS-NO-WEBGPU-DRAW — the `particle-system-fireworks` demo never drew on WebGPU in six runs on Neon's 1.148 line — **LEAD** (WebGPU start-up, particles; re-measure on main)
+
+- **Seen.** In six runs the WebGPU side timed out after 15 s with no canvas, no device armed and `rendererType: "error"`; the WebGL side was clean every time (Neon's clone `cesium-lane-voronwe-1148-20261207`, retired 2026-12-18; banked in `.../clone-retirement-1218/harvest/cesium-lane-voronwe-1148-20261207/_lane-out/`: `phase7-webgpu-ab-full`, `phase6-webgpu-ab-full`, `phase4-webgpu-ab-full`, `phase4-wave2-verify`, `phase4-wave2-fireworks`, `phase6-flag-smoke`, each `report.md`).
+- **Not shown fixed.** The demo sets `updateCallback` (`packages/sandcastle/gallery/particle-system-fireworks/main.js:98`), so the GPU-compute default turned off in Batch 1721 does not reach it; no later batch names it and no later WebGPU run of it is banked. This file's only other fireworks entry (`NEW-VR-WGSL-PARSE-DOCTYPE-HTML`) is a different symptom, closed 2026-05-13. The wave-end gate's WebGPU Sandcastle2 leg would catch it but has not completed on main yet.
+- **Closes when:** the demo draws on WebGPU on main (a capture and a clean console), or a fix row replaces this one.
+- **Owner:** none assigned.
+
+### NEW-DEMO-SWEEP-CROSS-BACKEND-AND-UPSTREAM-LEADS — Neon's 1.148-line demo sweeps found wide WebGL-vs-WebGPU and fork-vs-upstream differences that no tool on main re-measures — **LEAD** (probe kit; Principles 1 and 5)
+
+- **Cross-backend.** On 2026-12-08 (Neon's tree before the intake repairs) 27 of 125 demos differed by more than 2 % between WebGL and WebGPU (`multi-part-czml` 58.6 %, `globe-translucency` 52.7 %, `video` 48.9 %, `lighting`, `high-dynamic-range`, ...); only `globe-translucency` is named in this file (`phase7-webgpu-ab-full/report.md`, banked as above).
+- **WebGL against upstream.** The full WebGL run had 106 of 125 demos over 2 % between upstream 1.148.1 and Neon's tree (`phase3-webgl-ab/report.md`); with the fork's defaults neutralized, 11 of the 25 demos re-run stayed over 2 % (`voxels-in-3d-tiles` 32.5 %, `callback-property` 30.3 %; `phase3-webgl-ab-neutralized/report.md`), and the two voxel demos stayed over 2 % after Neon's voxel fix (`phase3-webgl-ab-voxel-fix/report.md`).
+- **Gap.** The wave-end Sandcastle2 sweep runs each renderer alone and checks boot, frames and errors, with no pixel comparison (`Tools/wave-end-gate-binding.mjs:484-512`); `cross-backend-sandcastle-runner.mjs:38` reads only the 30-file legacy gallery; nothing compares a demo with upstream's build.
+- **Closes when:** a cross-backend pixel sweep and a WebGL fork-vs-upstream sweep (defaults neutralized) over the current gallery run on main, and each demo over its band is either explained or filed.
+- **Owner:** none assigned.
+
+### NEW-FIXEDFRAMETRANSFORMS-CALLERS-1148 — three of the fork's split-out scene helpers still call `Transforms.*` where upstream 1.148's scene code calls `FixedFrameTransforms` — **OPEN** (engine, upstream alignment; no behaviour change)
+
+- **Where.** `Scene/CameraHelpers.js` (2 × `Transforms.eastNorthUpToFixedFrame`), `Scene/SSCCModeHandlers.js` (6 × the same), `Scene/ViewportExecutor.js` (1 × `Transforms.pointToGLWindowCoordinates`). Both functions live on `FixedFrameTransforms` (`packages/core/Source/FixedFrameTransforms.js:295`, `:573`) and `Core/Transforms.js` re-exports them, so the calls work as they are.
+- **Why it matters.** At upstream 1.148 (`3a48f70a49`) 21 scene files call `FixedFrameTransforms.`, and `Camera.js`, `ScreenSpaceCameraController.js`, `Scene.js` and `SceneTransforms.js` make no `Transforms.*` frame call: the three helpers (split out of those files) differ from upstream for no reason, which adds noise to every upstream sync.
+- **Source.** Section 4 ("Code Modernization Note (Non-Blocking)") of the 1.148 parity checklist kept with the upstream-merge clone `cesium-lane-elendil-20261206`, retired 2026-12-18; banked in `.../clone-retirement-1218/harvest/cesium-lane-elendil-20261206/_lane-out/upstream-1.148-parity-checklist.md`.
+- **Closes when:** the three files call `FixedFrameTransforms`, with the Node and Karma lines unchanged.
+- **Owner:** none assigned.
+
+### NEW-CLOUD-PERSONA-AUDIT-RECONCILIATION-OWED — Codex's mapping of Antigravity's persona cloud audit onto main left findings open, and nothing on main carries them — **OPEN** (clouds, shader registry, frame order; found by the 2026-12-18 clone retirement audit)
+
+- **Source.** Antigravity's `CODEX_CLOUD_PERSONA_AUDIT_2026-10-27.md` (findings P01-P22, in Antigravity's own folder under `C:/Users/<user>/.gemini/antigravity/brain/`), mapped onto main at `d255a80d09` by Codex's read-only review of 2026-11-05: `_lane-out/persona-reconciliation-20261105/REPORT.md` and `INVENTORY.json` in the irilde clone, retired 2026-12-18; banked in `.../clone-retirement-1218/harvest/cesium-lane-irilde-20261104/_lane-out/persona-reconciliation-20261105/`. Codex's last handoff lists finishing it as owed (`cloud-resume-20261112/HANDOFF_AFTER_SUBMISSION_RECEIPT_R28.json`, `remaining[5]`). No row, inventory line or plan item names it.
+- **Still open on main** (`cf94f8fafe`): P17, `ShaderDefineLoMask` refuses the Hi brand only (`Renderer/WebGPU/WebGPUShaderDefines.ts:917-919`), so a `ShaderDefineExtMask` (`:1604`) passes as a lo-word mask; the report proposes an additive type exclusion.
+- **Partly moved:** P13, clouds composited after Bloom and TAA. Main now has a pre-tonemap HDR environmental result (`PreTonemapHdrEnvironmentalResult`, imported at `WebGPUSceneRendererPostFrustumChain.ts:52`), but that file's header still says the effects are composited over the post-processed canvas (`:15`).
+- **Undecided at source:** P04 (ECEF x/z wind and morphology frame), P22 (moments MRT output, one-frame shadow lag), P19 (one worker CPU lead), P20 (pipeline-graph and compile-storm leads). The 2026-12-18 refuter reads P02 and P03 closed on main and P05 probably closed; the seat has not re-read those.
+- **Closes when:** P17 is fixed with a compile-time spec, and each of P13, P04, P22, P19 and P20 is either closed at source on main or filed as its own row.
 - **Owner:** none assigned.

@@ -3527,7 +3527,7 @@ test("E3 — neither shader inverts a singular Jacobian, and both use the same t
 
   if (!GLSL_USES_JACOBIAN) {
     t.skip(
-      "VectorCommon.glsl migrated from inverse(uvJacobian) to czm_metersPerPixel in CesiumJS 1.148; WGSL parity tracked in Phase 1 parity checklist",
+      "VectorCommon.glsl migrated from inverse(uvJacobian) to czm_metersPerPixel in CesiumJS 1.148; the WGSL width rule is tracked by DEFERRED_WORK.md UPSTREAM-1148-DRAPED-VECTOR-WIDTH-AND-OVER",
     );
     return;
   }
