@@ -43221,3 +43221,24 @@ Principle 7 and 9: each is missing wiring or unfinished work to name, not code t
 - **What a reader sees.** Two shader headers still date themselves to a work programme, against the fork comment standard.
 - **Closes when:** one batch applies the banked hunks, re-pins the affected cloud hashes from a regenerated recipe set (each re-pin justified as comment-only, for example with `Tools/c16/comment-only-diff.mjs`), and adds both files to the clean list.
 - **Owner:** none assigned (a small tools lane).
+### VERIFY-LANDING-CLEAN-LIST-ERRORS-1717-1718 — `npm run verify-landing` fails on 28 clean-list errors in Batches 1717 and 1718, unrecorded until now — **OPEN** (tools; measured by the seat on 2026-12-18)
+
+- **Measured.** `node Tools/verify-landing-compliance.mjs --range 17823b9f79..e20303bad4` (main before Batch 1742; 861 commits, 24 governed, baseline batch 1716) reports FAIL with 0 commit-rule violations and 28 marker-guard errors (log `_lane-out/seat/s/verify-landing-main-range.log`). The errors are 14 `clean-list-ratchet-removal` and 14 `clean-list-entry-unmatched`, all in `Tools/c16/comment-marker-cleanlist.txt`:
+  - Batch 1717 (`559b0e6a67`, the 1.148.1 merge) has 4, for `packages/engine/Source/Scene/GltfPipeline` and `packages/engine/Source/Core/GeometryPipeline.js`.
+  - Batch 1718 (`f9408dee3d`, the handed-over tree) has 24, for the twelve `packages/engine/Source/Shaders/WebGPU/PostProcess/*_f16.wgsl` files.
+- **What a reader sees.** The landing verifier has read FAIL since those batches. No landing log in the landing clone records a run of it since then; at the seat its default range, `origin/main..HEAD`, is empty after a push.
+- **Closes when:** each entry has a recorded disposition. Either the files or paths exist again and the entry stands, or the removal was right and the verifier's history accepts it through the mechanism the guard documents for a ratchet removal. The ranged verifier then reports none of the 28.
+- **Owner:** none assigned (a small tools lane).
+
+### C16-WORK-WAVE-ID-FLAGS-LANDED-HISTORY — Batch 1742's `work-wave-id` rule makes the landing verifier report 28 more errors, all in commits landed before the rule existed — **OPEN** (tools; measured by the seat on 2026-12-18)
+
+- **Measured.** The same verifier over `17823b9f79..69064c35f7` (to Batch 1743, in the landing clone; 863 commits) reports 56 marker-guard errors: the 28 above and 28 `work-wave-id` errors (log `_lane-out/land/verify-landing-1743.log` in the landing clone). They fall in four commits:
+  - Batch 1717 (`559b0e6a67`): 9.
+  - Batch 1718 (`f9408dee3d`): 13.
+  - Batch 1721 (`a8bc4d4628`): 3.
+  - Batch 1724 (`cda48cc291`): 3.
+  They sit at lines Batch 1742 itself cleans: `WebGPUGPUCuller.ts`, `WebGPUHiZOcclusionDispatcher.ts`, `WebGPUFeatureRenderers.ts`, `WebGPUModelLightUniformPack.ts`, `WebGPUModelMaterialAndLightPack.ts`, `ModelPBRComplete.wgsl`. Batches 1742, 1743 and 1744 add no error.
+- **Why.** The verifier replays the current grammar over every governed historical snapshot since its baseline batch. A rule added today therefore reports labels the history carried before the rule existed.
+- **What a reader sees.** The verifier was FAIL before Batch 1742 and stays FAIL. Its list now also names lines that the current tree no longer carries.
+- **Closes when:** the verifier applies a marker rule only to snapshots committed after the rule's birth, for example a birth batch recorded in the grammar, with a spec and an inertness mutant, and the ranged run reports none of the 28.
+- **Owner:** none assigned (a small tools lane; it can share one with the row above).
