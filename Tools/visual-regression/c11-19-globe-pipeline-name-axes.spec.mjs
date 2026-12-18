@@ -13,6 +13,12 @@ const pipelineSourceUrl = new URL(
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
   import.meta.url,
 );
+// The descriptor builder lives in a companion of the selectors' module; the two
+// are read as one source, so each function is extracted where it lives.
+const descriptorSourceUrl = new URL(
+  "../../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
+  import.meta.url,
+);
 const pickHelperSourceUrl = new URL(
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUPickCommandHelpers.ts",
   import.meta.url,
@@ -199,10 +205,12 @@ export { buildGlobePickPipelineDescriptor, selectPickPipeline };
 }
 
 before(async () => {
-  const [source, pickHelperSource] = await Promise.all([
+  const [hostSource, descriptorSource, pickHelperSource] = await Promise.all([
     readFile(pipelineSourceUrl, "utf8"),
+    readFile(descriptorSourceUrl, "utf8"),
     readFile(pickHelperSourceUrl, "utf8"),
   ]);
+  const source = `${hostSource}\n${descriptorSource}`;
   const live = await compileDescriptorBuilders(source, pickHelperSource);
   buildPipelineDescriptor = live.buildPipelineDescriptor;
   buildGlobePickPipelineDescriptor = live.buildGlobePickPipelineDescriptor;

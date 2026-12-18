@@ -536,6 +536,7 @@ export const C12_29_S5_SVS_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileFramePrep.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPipelineDescriptorUtils.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
@@ -577,6 +578,7 @@ const C12_29_S5_SVS_V5_SOURCE_ADDITIONS = new Set([
 // evidence was published: the code they hold was host code then.
 const C12_29_S5_SVS_SPLIT_COMPANION_ADDITIONS = new Set([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",

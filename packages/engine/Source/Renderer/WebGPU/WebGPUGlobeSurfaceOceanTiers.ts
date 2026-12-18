@@ -19,7 +19,8 @@
  * construction, so Node specs can drive the real module directly.
  *
  * What is NOT here: the pipeline caches themselves (the renderer owns them) and
- * the WebGPU descriptor builders (`WebGPUGlobeSurfacePipelines.ts`).
+ * the WebGPU descriptor builders (`WebGPUGlobeSurfacePipelines.ts` and its
+ * companion `WebGPUGlobeSurfacePipelineDescriptor.ts`).
  *
  * @module WebGPUGlobeSurfaceOceanTiers
  */

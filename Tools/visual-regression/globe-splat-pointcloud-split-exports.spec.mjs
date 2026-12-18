@@ -197,7 +197,8 @@ const EXPECTED = {
   },
   WebGPUGlobeDerivedPassPipelines: {
     BuildGlobeDescriptorFn: OWN,
-    PipelineHost: H.pipelines,
+    PipelineHost:
+      "WebGPUGlobeSurfacePipelineDescriptor.ts,WebGPUGlobeSurfacePipelines.ts",
     GlobePipelineResolveHost: H.pipelines,
     ResolveGlobeEntryFn: OWN,
     descriptorToGPU: H.pipelines,
@@ -268,7 +269,8 @@ const EXPECTED = {
   },
   WebGPUPointCloudShaders: {
     POINT_CLOUD_PICK_WGSL: "WebGPUPointCloudPickAndStyle.ts",
-    POINT_CLOUD_WGSL: "WebGPUPointCloudPipelinesAndBuffers.ts",
+    POINT_CLOUD_WGSL:
+      "WebGPUPointCloudEDLReplay.ts,WebGPUPointCloudPipelinesAndBuffers.ts",
     POINT_CLOUD_LOD_WGSL: "WebGPUPointCloudLodAndVelocity.ts",
     getPointCloudShaderModuleCache:
       "WebGPUPointCloudLodAndVelocity.ts,WebGPUPointCloudPickAndStyle.ts,WebGPUPointCloudPipelinesAndBuffers.ts",

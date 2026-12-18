@@ -228,8 +228,9 @@ const { ShaderDefine, ShaderSourceId } = await import(
  * encode the axis in its name.
  */
 const AT_RISK = [
-  // Fixed by this change.
-  "WebGPUGlobeSurfacePipelines.ts",
+  // Fixed by this change. The globe's names are built in this companion of
+  // WebGPUGlobeSurfacePipelines.ts.
+  "WebGPUGlobeSurfacePipelineDescriptor.ts",
   "WebGPUEllipsoidPrimitiveRenderer.ts",
   "WebGPUGroundPrimitiveRenderer.js",
   "WebGPUVector3DTilePrimitiveRenderer.js",
@@ -362,7 +363,7 @@ const EXEMPT = new Map([
   ["WebGPUShaderDefines.ts", "the bit registry; builds no pipelines"],
   [
     "WebGPUGlobeSurfaceRenderer.ts",
-    "resolves the gate and mirrors it onto the PipelineHost; names are built in WebGPUGlobeSurfacePipelines.ts",
+    "resolves the gate and mirrors it onto the PipelineHost; names are built in WebGPUGlobeSurfacePipelineDescriptor.ts",
   ],
   [
     "WebGPUGlobeSurfaceWireframe.ts",
@@ -375,7 +376,11 @@ const EXEMPT = new Map([
   ["cesium-js-types.d.ts", "ambient type declarations only"],
   [
     "WebGPUGlobeDerivedPassPipelines.ts",
-    "the globe pipeline host surface, descriptor conversion and the synchronous capture resolve; names are built in WebGPUGlobeSurfacePipelines.ts",
+    "the globe pipeline host surface, descriptor conversion and the synchronous capture resolve; names are built in WebGPUGlobeSurfacePipelineDescriptor.ts",
+  ],
+  [
+    "WebGPUGlobeSurfacePipelines.ts",
+    "the globe pipeline selectors: fold LOG_DEPTH into the renderer-local cache key; names are built in WebGPUGlobeSurfacePipelineDescriptor.ts",
   ],
   [
     "WebGPUPrimitiveShaders.js",

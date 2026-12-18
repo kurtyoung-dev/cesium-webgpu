@@ -1201,21 +1201,23 @@ test("24 static packet pins new namespace, source closure, wrapper finally, fres
   // Each count of the live closure below carries two more files: the
   // companions WebGPUGlobeDerivedPassPipelines and WebGPUGlobeSurfaceTileBlocksUB
   // of the split pipelines and tile packer. The superseded closure does not.
-  // Each also carries ten more split companions of listed hosts, as
+  // Each also carries eleven more split companions of listed hosts, as
   // `SPLIT_COMPANIONS` lists them: six of WebGPUGlobeSurfaceRenderer, and
   // WebGPUPlaceholderTextures (WebGPUGlobeSurfaceLayouts),
   // WebGPUAlignmentAndMathUtils (WebGPUGlobeSurfaceTileUB),
-  // WebGPUPipelineDescriptorUtils (WebGPUGlobeDerivedPassPipelines) and
-  // WebGPUWave15ShaderSpecializer (WebGPUGlobeSurfaceShaders): 64 + 10.
-  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 74);
+  // WebGPUPipelineDescriptorUtils (WebGPUGlobeDerivedPassPipelines),
+  // WebGPUWave15ShaderSpecializer (WebGPUGlobeSurfaceShaders) and
+  // WebGPUGlobeSurfacePipelineDescriptor (WebGPUGlobeSurfacePipelines):
+  // 64 + 11.
+  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 75);
   // 70 = union(62 NASA, DENSE_TIMING_SEMANTIC); five of the six added files are
   // new to the union and one was already carried by the timing set (65 + 5),
   // plus the two companions named above and CesiumDebug.js's split companion,
-  // which holds the timing commands the probe calls (73), plus the ten (83).
-  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 83);
-  // 81 = 83 minus the two raw shader sources (.glsl/.wgsl), which do not occur
+  // which holds the timing commands the probe calls (73), plus the eleven (84).
+  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 84);
+  // 82 = 84 minus the two raw shader sources (.glsl/.wgsl), which do not occur
   // in the bundle's sourcesContent and are proved by raw/generated equality.
-  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 81);
+  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 82);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_SOURCE_FILES.length, 46);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_BUILD_SOURCE_FILES.length, 44);
   // The current contract carries the companion; reports recorded under the

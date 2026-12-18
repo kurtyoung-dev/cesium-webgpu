@@ -287,6 +287,7 @@ export const C12_29_S5_DENSE_NASA_V5_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileFramePrep.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPipelineDescriptorUtils.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",

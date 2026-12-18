@@ -358,6 +358,7 @@ const V5_SOURCE_ADDITIONS = new Set([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
   // Companions of split hosts, in the live list and not in the v4 contract.
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
@@ -4024,14 +4025,16 @@ test("30 probe embeds canonical same-task capture and forbids fallback/recenteri
 });
 
 test("31 semantic source boundary is complete and raw shaders are map-excluded", () => {
-  // 64 + 10 split companions of listed hosts, as `SPLIT_COMPANIONS` lists them:
+  // 64 + 11 split companions of listed hosts, as `SPLIT_COMPANIONS` lists them:
   // six of WebGPUGlobeSurfaceRenderer, and WebGPUPlaceholderTextures
   // (WebGPUGlobeSurfaceLayouts), WebGPUAlignmentAndMathUtils
   // (WebGPUGlobeSurfaceTileUB), WebGPUPipelineDescriptorUtils
-  // (WebGPUGlobeDerivedPassPipelines) and WebGPUWave15ShaderSpecializer
-  // (WebGPUGlobeSurfaceShaders). The v4 boundary is a record and does not move.
-  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 74);
-  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 72);
+  // (WebGPUGlobeDerivedPassPipelines), WebGPUWave15ShaderSpecializer
+  // (WebGPUGlobeSurfaceShaders) and WebGPUGlobeSurfacePipelineDescriptor
+  // (WebGPUGlobeSurfacePipelines). The v4 boundary is a record and does not
+  // move.
+  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 75);
+  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 73);
   assert.equal(C12_29_S5_SVS_V4_SOURCE_FILES.length, 56);
   assert.equal(C12_29_S5_SVS_V4_BUILD_SOURCE_FILES.length, 54);
   assert.equal(

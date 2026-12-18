@@ -273,7 +273,8 @@ export function buildWireframePipelineDescriptor(
       module: shaderModule,
       entryPoint: "fragmentMain",
       // Match the scene framebuffer's attachment state dynamically (1 or 2 targets
-      // depending on `isSceneFBMrtMode()`), same as WebGPUGlobeSurfacePipelines.
+      // depending on `isSceneFBMrtMode()`), same as the globe's production
+      // descriptor (WebGPUGlobeSurfacePipelineDescriptor).
       // The production `fragmentMain` emits `@location(1) normalRoughness`, so
       // slot 1 is written in full, as the production pipeline writes it.
       targets: makeSceneFBTargets(host._canvasFormat, { emitsGBuffer: true }),

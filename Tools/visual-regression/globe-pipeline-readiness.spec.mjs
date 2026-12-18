@@ -319,9 +319,14 @@ test("every selectPipeline define now rides the name or the vertex layout — LO
   // key includes the defines hex, so a flip made a fresh LOCAL entry that then
   // resolved against an UNCHANGED CENTRAL key and got the pipeline built from
   // the other log-depth module. Fixed 2026-08-01. This test now guards the fix.
-  const src = readEngine(
+  // The name is built in the descriptor builder, a companion of the selectors'
+  // module; the two are read as one source.
+  const src = [
     "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
-  );
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
+  ]
+    .map((file) => readEngine(file))
+    .join("\n");
   // GEODETIC_NORMAL rides the vertex layout; the other two ride the name.
   assert.ok(
     /imgLabel\s*=\s*host\s*\.\s*_imageryReduced\s*\?/.test(src),

@@ -268,9 +268,14 @@ describe("Track C: Unified Global Bathymetric Water & SSR G-Buffer (Waves C1-C3)
   });
 
   it("C3: Globe opaque pipelines emit G-buffer (emitsGBuffer writeMask: 0xf), ENHANCED_OCEAN writes water normal/roughness, and ocean-tier-coupling drops syntheticHydroTile", async () => {
-    const pipelinesSrc = readSrc(
+    // The color targets are built in the descriptor builder, a companion of the
+    // selectors' module; the two are read as one source.
+    const pipelinesSrc = [
       "Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
-    );
+      "Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
+    ]
+      .map((rel) => readSrc(rel))
+      .join("\n");
     // Every non-capture variant of the globe fragment entry points writes the
     // G-buffer slot; the depth-only variants mask slot 0 only.
     assert.match(pipelinesSrc, /emitsGBuffer:\s*true,/);

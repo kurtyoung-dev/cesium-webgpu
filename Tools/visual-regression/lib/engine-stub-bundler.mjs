@@ -279,7 +279,10 @@ export const SPLIT_COMPANIONS = new Map([
   ["CesiumDebug", ["CesiumDebugSubsystems"]],
   ["OceanSurfacePrimitive", ["OceanSurfacePrimitiveHelpers"]],
   ["WebGPUGlobeSurfaceCameraUB", ["WebGPUGlobeSurfaceCameraBlocksUB"]],
-  ["WebGPUGlobeSurfacePipelines", ["WebGPUGlobeDerivedPassPipelines"]],
+  [
+    "WebGPUGlobeSurfacePipelines",
+    ["WebGPUGlobeDerivedPassPipelines", "WebGPUGlobeSurfacePipelineDescriptor"],
+  ],
   [
     "WebGPUGlobeSurfaceTileUB",
     ["WebGPUGlobeSurfaceTileBlocksUB", "WebGPUAlignmentAndMathUtils"],

@@ -316,6 +316,7 @@ const WAVE9_BOUNDED_FILES = [
   "Renderer/WebGPU/Stubs/WebGLStubTextureUploadHelpers.ts",
   "Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
   "Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
+  "Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts",
   "Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
   "Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
   "Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",

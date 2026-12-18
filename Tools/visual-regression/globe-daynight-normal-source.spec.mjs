@@ -9,7 +9,8 @@
 // term and `computeTerminatorGlow` — read `input.v_normalEC`, the interpolated
 // MESH vertex normal. On terrain with no vertex normals that is not a normal at
 // all: the uncompressed no-extras pipeline declares the attribute `float32x2`
-// (`WebGPUGlobeSurfacePipelines.ts:270-289`), so the shader's `.z` read is the
+// (`buildPipelineDescriptor` in `WebGPUGlobeSurfacePipelineDescriptor.ts`), so
+// the shader's `.z` read is the
 // WebGPU default 0.0 and `octDecode(0.0)` is the CONSTANT (0, 0, -1); the
 // quantized+webMercatorT entry point passes the literal 32896.0 = (0, 0, +1).
 // `dot(N, L)` was therefore ONE number for the entire globe and every day/night
@@ -85,9 +86,13 @@ function read(relativePath) {
 
 const PIPELINES_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts";
+// The vertex layouts are built in the descriptor builder, a companion of the
+// selectors' module; the two are read as one source.
+const DESCRIPTOR_PATH =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineDescriptor.ts";
 
 const wgsl = readEngineShader("Shaders/WebGPU/Globe/GlobeTerrain.wgsl");
-const pipelines = read(PIPELINES_PATH);
+const pipelines = `${read(PIPELINES_PATH)}\n${read(DESCRIPTOR_PATH)}`;
 const shaderSet = read("packages/engine/Source/Scene/GlobeSurfaceShaderSet.js");
 const globeFs = read("packages/engine/Source/Shaders/GlobeFS.glsl");
 const globeVs = read("packages/engine/Source/Shaders/GlobeVS.glsl");
