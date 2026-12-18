@@ -58,6 +58,8 @@ export const LANDING_SCENE_DIALS = Object.freeze([
   "ssrReflectionStrength",
   "debugShowGBufferNormals",
   "sceneMode",
+  "aerialPerspective",
+  "unifiedLinearHdr",
 ]);
 
 /** Dials this module applies on the globe and its imagery and terrain. */

@@ -2,6 +2,12 @@
 //
 // @purpose Rig record for the draped-vector pick scene over a globe with one clipping plane.
 // @status ACTIVE
+//
+// Each pick point's `expectedPick` is the answer the scene gives there: the
+// subject's id where the subject is kept, "none" where the clipping plane
+// removed the subject and on the bare globe, which is not pickable by
+// default. The drape runner requires WebGL's answers to be these, so a run
+// where nothing resolves fails rather than agreeing with itself.
 
 export default Object.freeze({
   id: "globe-clip-drape-pick",
@@ -57,11 +63,31 @@ export default Object.freeze({
       ],
     },
     pickPoints: [
-      { id: "polygon-kept", lonLatDegrees: [-103.7, 37.2] },
-      { id: "polygon-clipped", lonLatDegrees: [-105.3, 37.2] },
-      { id: "polyline-east-kept", lonLatDegrees: [-104.0, 39.8] },
-      { id: "polyline-west-clipped", lonLatDegrees: [-105.0, 39.8] },
-      { id: "bare-globe-kept", lonLatDegrees: [-102.8, 38.5] },
+      {
+        id: "polygon-kept",
+        lonLatDegrees: [-103.7, 37.2],
+        expectedPick: "polygon",
+      },
+      {
+        id: "polygon-clipped",
+        lonLatDegrees: [-105.3, 37.2],
+        expectedPick: "none",
+      },
+      {
+        id: "polyline-east-kept",
+        lonLatDegrees: [-104.0, 39.8],
+        expectedPick: "polyline-east",
+      },
+      {
+        id: "polyline-west-clipped",
+        lonLatDegrees: [-105.0, 39.8],
+        expectedPick: "none",
+      },
+      {
+        id: "bare-globe-kept",
+        lonLatDegrees: [-102.8, 38.5],
+        expectedPick: "none",
+      },
     ],
   },
   viewport: {

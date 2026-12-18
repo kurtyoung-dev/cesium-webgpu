@@ -1522,6 +1522,27 @@ class Scene {
     this.cascadedShadowMapSoftShadows =
       options.cascadedShadowMapSoftShadows ?? true;
 
+    /**
+     * When true, the two far cascades of the cascaded shadow maps may reuse
+     * their last depth instead of being redrawn every frame. Cascade 2 is
+     * redrawn at least every second frame and cascade 3 at least every
+     * fourth. Either is redrawn at once when this frame's cascade box reaches
+     * outside the box it was drawn with (so in practice whenever the camera
+     * moves or turns enough to shift the cascade), when the camera moves more
+     * than 25 m, or when the sun direction or vertical exaggeration changes;
+     * the saving comes mostly while the camera is still. What remains while
+     * the option is on: a shadow caster that moves inside the far cascades
+     * updates its shadow up to three frames late. The two near cascades are
+     * redrawn every frame. Takes effect only while
+     * {@link Scene#useCascadedShadowMaps} is true. WebGL ignores this option.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.cascadedShadowMapAmortizeFarCascades =
+      options.cascadedShadowMapAmortizeFarCascades ?? false;
+
     // This monotonic revision advances when scene-visible mutations invalidate
     // frozen render bundles. Snapshot mode compares it with the captured
     // baseline and thaws stale caches.
@@ -3997,6 +4018,11 @@ class Scene {
     // from a later toggle-off or non-3D frame.
     frameState.useCascadedShadowMaps =
       this.useCascadedShadowMaps === true && this._mode === SceneMode.SCENE3D;
+    // Publish far-cascade amortization with the CSM intent. The WebGPU
+    // cascade cast pass reads it; WebGL ignores the value.
+    frameState.amortizeFarShadowCascades =
+      frameState.useCascadedShadowMaps &&
+      this.cascadedShadowMapAmortizeFarCascades === true;
     // Shared scene truth, published before model / tileset updates can invoke
     // renderer-specific environment capture. A retained prior-frame terrain
     // list is not renderable while the owning globe is hidden.

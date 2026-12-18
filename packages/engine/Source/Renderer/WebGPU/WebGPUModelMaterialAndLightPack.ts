@@ -623,6 +623,21 @@ export function packLightUniforms(
   }
   data[7] = light?.intensity ?? 2.0;
 
+  // `Model#lightColor` replaces the scene light in this model's direct terms,
+  // as `model_lightColorHdr` replaces `czm_lightColorHdr` in
+  // `Model/LightingStageFS.glsl`. The shader lights with
+  // `sunColor * sunIntensity`, so the colour is written as given with an
+  // intensity of 1: the scene light's colour, its intensity and the eclipse
+  // factor do not apply. The image-based term does not take the colour on
+  // either renderer, and the ambient term keeps the scene's value.
+  const modelLightColor = model?.lightColor;
+  if (defined(modelLightColor)) {
+    data[4] = modelLightColor.x;
+    data[5] = modelLightColor.y;
+    data[6] = modelLightColor.z;
+    data[7] = 1.0;
+  }
+
   // ambientColor — small floor so unlit faces aren't pitch black. When the
   // unified aerial-perspective atmosphere is active, Scene publishes a
   // sky-irradiance ambient (`frameState.atmosphereSkyIrradiance`) derived from

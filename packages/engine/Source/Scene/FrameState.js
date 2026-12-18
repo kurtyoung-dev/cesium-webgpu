@@ -295,6 +295,17 @@ class FrameState {
     this.useCascadedShadowMaps = false;
 
     /**
+     * Whether the far cascades of the native cascaded shadow maps may reuse
+     * their last depth on frames their amortized schedule skips. Scene
+     * publishes it from <code>Scene#cascadedShadowMapAmortizeFarCascades</code>;
+     * it is false whenever {@link FrameState#useCascadedShadowMaps} is false.
+     *
+     * @type {boolean}
+     * @default false
+     */
+    this.amortizeFarShadowCascades = false;
+
+    /**
      * Whether the scene's globe is enabled for this frame. This is published
      * before primitive updates so backend feature renderers can reject retained
      * globe work immediately when the shared Scene has hidden the globe.

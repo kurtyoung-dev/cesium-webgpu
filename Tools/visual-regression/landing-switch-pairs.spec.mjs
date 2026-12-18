@@ -441,9 +441,9 @@ for (const item of CASES) {
 // read 912de5197c2528c576497fba60536ea6e34d62e66a5dff7ec73bcd37cda568cf, and
 // the 104 without E-ID-moon read
 // 749fb9b7dea60476804dd1cb40bfecebca92ed2375b4b10e46a7e55bd433a0b0.
-const EXISTING_CELLS_COUNT = 105;
+const EXISTING_CELLS_COUNT = 107;
 const EXISTING_CELLS_FINGERPRINT =
-  "dbf905943e3a6f7bfe46ac19672780b9b79412f6521c2e73aab56b37943b0a57";
+  "a97116addb2c26f3f4ba610cfc671eff395a449992e3e163c936030d796b80e2";
 
 test("every cell that existed before is unchanged: entry, pages, plan and replay keys", () => {
   const rows = {};
@@ -563,6 +563,9 @@ test("every switch group of the two tables has a cell or a stated reason, never 
     "ssr-fresnel-power",
     "vegetation-global-streaming",
     "viirs-night-cities",
+    // The shadow map and the cascaded shadow maps.
+    "shadow-map",
+    "csm",
   ];
   const withCell = SWITCH_CELL_NAMES.map(
     (cell) => SWITCH_CELLS[cell].switchGroup,

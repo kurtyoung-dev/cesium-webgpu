@@ -6,13 +6,16 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   EVALUATE_TIMEOUT,
   buildSandcastle2Url,
+  enumerateGalleryIds,
   evaluateFrameGate,
   evaluateRendererGate,
   evaluateWithDeadline,
   readRendererStateInPage,
+  stripJsSourceComments,
 } from "./lib/sandcastle2-renderer-gate.mjs";
 import {
   computeSandcastle2Origins,
@@ -96,6 +99,9 @@ async function runStub({
       SUPPRESSED_CONSOLE: [],
       isExternalResourceFailure: () => false,
       errorGateInit: () => {},
+      // Every free name runSweepDemoBody reads must be listed here; the
+      // watchdog spec's two runSweepDemoBody harnesses keep lists of their own.
+      installSweepFrameHeartbeat: () => {},
       isNoViewerId: () => false,
       buildSandcastle2Url,
       EVALUATE_TIMEOUT,
@@ -210,5 +216,218 @@ test("completion evidence cannot override a wrong backend or stopped frame loop"
     const { result } = await runStub({ ...options, ready: () => true });
     assert.equal(result.outcome, "FAIL");
     assert.equal(result.ok, false);
+  }
+});
+
+// Readiness declarations. A demo can earn PASS only once it declares
+// `__sandcastleSmokeReady`, so the gallery demos that do not declare it are the
+// floor of the sweep's INCONCLUSIVE count. The baseline lists them, and the list
+// may only shrink: a demo outside it must declare, and a demo that declares must
+// leave it. A declaration counts only as a top-level statement of the demo's own
+// code, so it runs only after every statement above it has completed.
+
+const GALLERY_DIR = new URL(
+  "../../packages/sandcastle/gallery/",
+  import.meta.url,
+);
+const READINESS_BASELINE = new URL(
+  "./sandcastle2-readiness-baseline.json",
+  import.meta.url,
+);
+const DECLARATION = /^globalThis\.__sandcastleSmokeReady\s*=/m;
+
+function declaresReadiness(source) {
+  return DECLARATION.test(stripJsSourceComments(source));
+}
+
+function readinessRatchet(demos, baseline) {
+  const ids = new Set(demos.map((demo) => demo.id));
+  const listed = new Set(baseline);
+  const undeclared = demos
+    .filter((demo) => !declaresReadiness(demo.source))
+    .map((demo) => demo.id);
+  return {
+    undeclared,
+    unlisted: undeclared.filter((id) => !listed.has(id)),
+    stale: baseline.filter((id) => !ids.has(id) || !undeclared.includes(id)),
+    duplicated: baseline.filter((id, index) => baseline.indexOf(id) !== index),
+  };
+}
+
+function assertRatchetHolds(result) {
+  assert.deepEqual(
+    result.unlisted,
+    [],
+    "a gallery demo that does not declare __sandcastleSmokeReady is not in the readiness baseline",
+  );
+  assert.deepEqual(
+    result.stale,
+    [],
+    "the readiness baseline lists a demo that declares __sandcastleSmokeReady or no longer exists",
+  );
+  assert.deepEqual(
+    result.duplicated,
+    [],
+    "the readiness baseline lists a demo twice",
+  );
+}
+
+function galleryDemos() {
+  return enumerateGalleryIds(fileURLToPath(GALLERY_DIR)).map((id) => ({
+    id,
+    source: fs.readFileSync(new URL(`${id}/main.js`, GALLERY_DIR), "utf8"),
+  }));
+}
+
+function readReadinessBaseline() {
+  return JSON.parse(fs.readFileSync(READINESS_BASELINE, "utf8"));
+}
+
+test("readiness ratchet: the gallery demos that cannot earn PASS are exactly the baseline", () => {
+  const baseline = readReadinessBaseline();
+  const familyIds = Object.values(baseline.families).flat();
+  assertRatchetHolds(readinessRatchet(galleryDemos(), baseline.undeclared));
+  for (const id of familyIds) {
+    assert.ok(
+      !baseline.undeclared.includes(id),
+      `${id} is both undeclared and in a readiness family`,
+    );
+  }
+});
+
+test("readiness ratchet: a new demo that never declares readiness turns it red", () => {
+  const demos = [
+    {
+      id: "declares",
+      source: "globalThis.__sandcastleSmokeReady = () => true;\n",
+    },
+    { id: "never-declares", source: "const viewer = {};\n" },
+    {
+      id: "comment-only",
+      source: "// globalThis.__sandcastleSmokeReady = () => true;\n",
+    },
+    {
+      id: "in-a-callback",
+      source:
+        "on(() => {\n  globalThis.__sandcastleSmokeReady = () => true;\n});\n",
+    },
+  ];
+  const quiet = ["never-declares", "comment-only", "in-a-callback"];
+  assert.deepEqual(readinessRatchet(demos, []).unlisted, quiet);
+  assert.throws(
+    () => assertRatchetHolds(readinessRatchet(demos, [])),
+    /not in the readiness baseline/,
+  );
+  assertRatchetHolds(readinessRatchet(demos, quiet));
+  assert.throws(
+    () => assertRatchetHolds(readinessRatchet(demos, [...quiet, "declares"])),
+    /lists a demo that declares/,
+  );
+  assert.throws(
+    () =>
+      assertRatchetHolds(readinessRatchet(demos, [...quiet, "removed-demo"])),
+    /no longer exists/,
+  );
+});
+
+// The adversarial stub demo: each variant is demo code that never leaves a
+// readable declaration behind. It runs as the demo frame's own code, and the
+// sweep's verdict function scores the frame it leaves.
+function declaredByDemo(source, bindings) {
+  const frame = vm.createContext({ ...bindings });
+  vm.runInContext(source, frame);
+  return frame.__sandcastleSmokeReady;
+}
+
+const loadedViewer = {
+  scene: { globe: { tilesLoaded: true } },
+  dataSourceDisplay: { ready: true },
+  entities: { add: (entity) => entity },
+};
+
+const NEVER_DECLARES = [
+  'viewer.entities.add({ name: "box" });\n',
+  "// globalThis.__sandcastleSmokeReady = () => true;\n",
+  "globalThis.__sandcastleSmokeReadyLater = () => true;\n",
+  "const later = () => {\n  globalThis.__sandcastleSmokeReady = () => true;\n};\n",
+];
+
+for (const settle of [40, 80]) {
+  test(`a stub demo that never declares readiness stays INCONCLUSIVE at a ${settle}ms settle`, async () => {
+    for (const source of NEVER_DECLARES) {
+      const { result } = await runStub({
+        settle,
+        ready: declaredByDemo(source, { viewer: loadedViewer }),
+      });
+      assert.equal(
+        result.ok,
+        false,
+        `a demo that never declares readiness earned PASS: ${source}`,
+      );
+      assert.equal(result.outcome, "FAIL");
+      assert.match(result.errors[0], /^INCONCLUSIVE/);
+    }
+  });
+}
+
+// Each readiness family's declaration is run against stand-ins for the public
+// objects it reads, in every state where the demo is still loading (each must
+// stay INCONCLUSIVE) and in the loaded state (PASS).
+const FAMILY_STATES = {
+  "globe-entities": {
+    loading: [
+      [false, true],
+      [true, false],
+      [false, false],
+    ].map(([tilesLoaded, ready]) => ({
+      label: `globe.tilesLoaded=${tilesLoaded}, dataSourceDisplay.ready=${ready}`,
+      bindings: {
+        viewer: {
+          scene: { globe: { tilesLoaded } },
+          dataSourceDisplay: { ready },
+        },
+      },
+    })),
+    loaded: { bindings: { viewer: loadedViewer } },
+  },
+};
+
+function declarationOf(id) {
+  const source = stripJsSourceComments(
+    fs.readFileSync(new URL(`${id}/main.js`, GALLERY_DIR), "utf8"),
+  );
+  const start = source.search(DECLARATION);
+  assert.ok(start >= 0, `${id} does not declare __sandcastleSmokeReady`);
+  const end = source.indexOf(";", start);
+  return source.slice(start, end + 1);
+}
+
+test("readiness families: every member's predicate reads live loading state", async () => {
+  const { families } = readReadinessBaseline();
+  for (const [family, ids] of Object.entries(families)) {
+    const states = FAMILY_STATES[family];
+    assert.ok(states, `no loading states for the readiness family ${family}`);
+    for (const id of ids) {
+      const declaration = declarationOf(id);
+      for (const settle of [40, 80]) {
+        for (const { label, bindings } of states.loading) {
+          const { result } = await runStub({
+            settle,
+            ready: declaredByDemo(declaration, bindings),
+          });
+          assert.equal(
+            result.ok,
+            false,
+            `${id} reported ready while still loading (${label})`,
+          );
+          assert.match(result.errors[0], /^INCONCLUSIVE/);
+        }
+        const { result } = await runStub({
+          settle,
+          ready: declaredByDemo(declaration, states.loaded.bindings),
+        });
+        assert.equal(result.outcome, "PASS", `${id} never reported ready`);
+      }
+    }
   }
 });

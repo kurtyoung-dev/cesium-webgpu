@@ -55,6 +55,7 @@ import {
   resolveNightImageryFadeTilePixels,
 } from "./GlobeNightImagery.js";
 import GlobeSurfaceTile from "./GlobeSurfaceTile.js";
+import executeWebGPUGlobeTileCommand from "./GlobeSurfaceTileCommandExecute.js";
 import ImageryLayer from "./ImageryLayer.js";
 import PerInstanceColorAppearance from "./PerInstanceColorAppearance.js";
 import Primitive from "./Primitive.js";
@@ -63,34 +64,6 @@ import SceneMode from "./SceneMode.js";
 import ShadowMode from "./ShadowMode.js";
 import TerrainFillMesh from "./TerrainFillMesh.js";
 import TileBoundingRegion from "./TileBoundingRegion.js";
-
-// One hoisted `execute` shared by every WebGPU globe tile command, colour and
-// pick alike. The body reads only `this.*` fields and closes over nothing, so a
-// single module-level function stands in for a per-tile-per-pass
-// `execute: function(renderPass){…}` literal, which would allocate one closure
-// per command per frame — on the order of 39,000 per frame on a moving-camera
-// globe view. Call sites invoke it method-style
-// (`command.execute(renderPass)`), so `this` still binds to the command.
-function executeWebGPUGlobeTileCommand(renderPass) {
-  renderPass.setPipeline(this._pipeline);
-  for (let i = 0; i < this._bindGroups.length; i++) {
-    // Group 0 carries dynamic offsets (camera + tile + eclipse UB slices in
-    // their ring pages); pass them so the bind group resolves to this
-    // command's actual UB regions.
-    if (i === 0 && this._bindGroup0DynamicOffsets !== undefined) {
-      renderPass.setBindGroup(
-        0,
-        this._bindGroups[0],
-        this._bindGroup0DynamicOffsets,
-      );
-    } else {
-      renderPass.setBindGroup(i, this._bindGroups[i]);
-    }
-  }
-  renderPass.setVertexBuffer(0, this._vertexBuffer);
-  renderPass.setIndexBuffer(this._indexBuffer, this._indexFormat);
-  renderPass.drawIndexed(this._indexCount);
-}
 
 /**
  * Apply the backend-agnostic globe shadow contract to a native WebGPU tile

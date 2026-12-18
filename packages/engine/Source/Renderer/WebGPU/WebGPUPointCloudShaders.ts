@@ -81,7 +81,8 @@ struct Uniforms {
   _pad3: f32,
   previousEncodedCameraLow: vec3<f32>,
   _pad4: f32,
-  // World-space directional light vector (.xyz) + normalShading enable flag (.w).
+  // World-space directional light vector (.xyz); .w is 1 when normal shading
+  // is on and the cloud has normals, and 0 otherwise.
   lightDirAndNormalShading: vec4<f32>,
   // Translation-free model-view matrix for eye-space shadow lookup.
   mvRelativeToEye: mat4x4<f32>,
@@ -101,6 +102,45 @@ fn csm_updatePositionDepth(clipPosition: vec4<f32>) -> vec4<f32> {
 fn csm_writeLogDepth(d: f32, factor: f32) -> f32 {
   return log2(d) * factor;
 }
+
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+// Model-space normals arrive unit length, or zero for a point the source
+// gives no normal. Zero is tested before the model matrix, so the matrix's
+// scale cannot decide which points are shaded; the world-space normal is
+// returned unit length, and a zero normal stays zero.
+fn pointCloudNormalWS(normalMS: vec3<f32>) -> vec3<f32> {
+  if (dot(normalMS, normalMS) <= 0.01) {
+    return vec3<f32>(0.0);
+  }
+  let normalWS = (u.modelMatrix * vec4<f32>(normalMS, 0.0)).xyz;
+  if (dot(normalWS, normalWS) <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  return normalize(normalWS);
+}
+
+// The WebGL point cloud's shading: a Lambert term with a 0.4 ambient floor.
+// lightDirAndNormalShading.w is set only for a cloud that has normals, so a
+// styled cloud whose normal lanes are zero-filled stays unshaded, while a
+// zero normal in a cloud with normals takes the floor, as WebGL's Lambert
+// term of a zero normal does. WebGL also multiplies by the light colour,
+// which is white for the default sun; this block has no light colour to
+// apply.
+fn pointCloudNormalShading(normalWS: vec3<f32>) -> f32 {
+  var shade = 1.0;
+  if (u.lightDirAndNormalShading.w > 0.5) {
+    var ndl = 0.0;
+    if (dot(normalWS, normalWS) > 0.01) {
+      ndl = max(
+        dot(normalize(normalWS), normalize(u.lightDirAndNormalShading.xyz)),
+        0.0,
+      );
+    }
+    shade = max(ndl, 0.4);
+  }
+  return shade;
+}
+//>>endif
 
 // Shared scene effects uniform block, shadow receive, and aerial-perspective LUT bindings at @group(1).
 struct EffectsUniforms {
@@ -155,7 +195,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     fp = vec4<f32>(0.0, 0.0, 2.0, 1.0);
   }
   output.vHidden = hidden;
-  output.normalWS = (u.modelMatrix * vec4<f32>(input.normalAndSize.xyz, 0.0)).xyz;
+  output.normalWS = pointCloudNormalWS(input.normalAndSize.xyz);
   output.color = input.colorAndAlpha * input.styleColor * u.highlightColor;
 //>>else
   output.color = input.colorAndAlpha * u.highlightColor;
@@ -263,16 +303,10 @@ fn fragmentMain(input: VertexOutput) -> FragOut {
   var finalColor = input.color;
 
 //>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
-  if (u.lightDirAndNormalShading.w > 0.5 && dot(input.normalWS, input.normalWS) > 0.01) {
-    let ndl = max(
-      dot(normalize(input.normalWS), normalize(u.lightDirAndNormalShading.xyz)),
-      0.0,
-    );
-    // The WebGL point cloud's shading: a Lambert term with a 0.4 ambient
-    // floor. WebGL also multiplies by the light colour, which is white for
-    // the default sun; this block has no light colour to apply.
-    finalColor = vec4<f32>(finalColor.rgb * max(ndl, 0.4), finalColor.a);
-  }
+  finalColor = vec4<f32>(
+    finalColor.rgb * pointCloudNormalShading(input.normalWS),
+    finalColor.a,
+  );
 //>>endif
 
   let rawShadowVis = samplePointCloudShadow(input.positionEC);

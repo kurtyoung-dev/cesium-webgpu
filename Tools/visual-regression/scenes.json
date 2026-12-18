@@ -11,7 +11,11 @@
     },
     {
       "name": "globe-zoomed-mountain",
-      "description": "Close zoom on a mountainous region — exercises terrain LOD + lighting",
+      "description": "Close zoom on a mountainous region — exercises terrain LOD + lighting. The clock is pinned to 2026-07-18T20:10:00Z, near local solar noon, so the frame is daylit on every run.",
+      "setupFile": "scenes/clock-pin-setup.js",
+      "setupParams": {
+        "pinnedTimeIso": "2026-07-18T20:10:00Z"
+      },
       "camera": {
         "destination": [-119.5383, 37.8651, 12000],
         "orientation": { "heading": 0, "pitch": -0.6, "roll": 0 }
@@ -19,7 +23,11 @@
     },
     {
       "name": "globe-horizon",
-      "description": "Low-angle horizon shot — exercises atmosphere, fog, sky",
+      "description": "Low-angle horizon shot — exercises atmosphere, fog, sky. The clock is pinned to 2026-07-18T20:10:00Z, local solar noon at -122.4 deg, so the sky and the coast are read in daylight on every run.",
+      "setupFile": "scenes/clock-pin-setup.js",
+      "setupParams": {
+        "pinnedTimeIso": "2026-07-18T20:10:00Z"
+      },
       "camera": {
         "destination": [-122.4, 37.7, 80000],
         "orientation": { "heading": 0, "pitch": -0.15, "roll": 0 }
@@ -27,8 +35,11 @@
     },
     {
       "name": "wgs84-orbit",
-      "description": "Batch 56 regression coverage — WGS84 EllipsoidTerrainProvider + default Bing aerial at orbit altitude. Before Batch 56 this rendered as black wedges with a mesh-pattern artifact (per-vertex ground atmosphere math). The scene's `setupFile` swaps both viewers to WGS84, then waits for settle. Camera at 20 Mm over North America.",
+      "description": "Batch 56 regression coverage — WGS84 EllipsoidTerrainProvider + default Bing aerial at orbit altitude. Before Batch 56 this rendered as black wedges with a mesh-pattern artifact (per-vertex ground atmosphere math). The scene's `setupFile` swaps both viewers to WGS84, then waits for settle. Camera at 20 Mm over North America. The clock is pinned to 2026-06-21T18:00:00Z (sub-solar point near 90 W), so the disc is daylit and the star field stands still on every run.",
       "setupFile": "scenes/wgs84-setup.js",
+      "setupParams": {
+        "pinnedTimeIso": "2026-06-21T18:00:00Z"
+      },
       "camera": {
         "destination": [-100, 40, 20000000],
         "orientation": { "heading": 0, "pitch": -1.5707963267948966, "roll": 0 }
@@ -36,8 +47,11 @@
     },
     {
       "name": "wgs84-close",
-      "description": "Batch 56 close-zoom regression coverage — WGS84 EllipsoidTerrainProvider at 1 Mm altitude (within the per-vertex regime). Verifies we didn't regress close-zoom by making ground atmosphere unconditionally per-fragment.",
+      "description": "Batch 56 close-zoom regression coverage — WGS84 EllipsoidTerrainProvider at 1 Mm altitude (within the per-vertex regime). Verifies we didn't regress close-zoom by making ground atmosphere unconditionally per-fragment. The clock is pinned to 2026-06-21T18:00:00Z (sub-solar point near 90 W), so the frame is daylit on every run.",
       "setupFile": "scenes/wgs84-setup.js",
+      "setupParams": {
+        "pinnedTimeIso": "2026-06-21T18:00:00Z"
+      },
       "camera": {
         "destination": [-100, 40, 1000000],
         "orientation": { "heading": 0, "pitch": -1.5707963267948966, "roll": 0 }
@@ -45,7 +59,11 @@
     },
     {
       "name": "mid-distance-12mm",
-      "description": "Mid-distance coverage at 12 Mm altitude — sits inside the lightingFade ramp where the per-fragment drape is most visible. Uses the default Cesium terrain provider (not WGS84). Catches drape brightness regressions that close-zoom and full-orbit probes can miss.",
+      "description": "Mid-distance coverage at 12 Mm altitude — sits inside the lightingFade ramp where the per-fragment drape is most visible. Uses the default Cesium terrain provider (not WGS84). Catches drape brightness regressions that close-zoom and full-orbit probes can miss. The clock is pinned to 2026-06-21T18:00:00Z (sub-solar point near 90 W), so the disc is daylit and the star field stands still on every run.",
+      "setupFile": "scenes/clock-pin-setup.js",
+      "setupParams": {
+        "pinnedTimeIso": "2026-06-21T18:00:00Z"
+      },
       "camera": {
         "destination": [-100, 40, 12000000],
         "orientation": { "heading": 0, "pitch": -1.5707963267948966, "roll": 0 }
@@ -166,6 +184,27 @@
           "expect": "PASS",
           "trackedBy": "NEW-WEBGPU-POINTCLOUD-NORMAL-SHADING-FORMULA-DIVERGES",
           "rationale": "Measured PASS: 0.56 % against the 2 % threshold with eye-dome lighting on, once WebGPU's eye-dome redraw draws through the point draw shader (8.00 % before) and that shader shades a normal as WebGL does (4.79 % before). Mean lit brightness left / right / top / bottom: WebGPU 55.5 / 69.7 / 77.2 / 53.0, WebGL 55.5 / 69.7 / 77.1 / 53.0. A FAIL here is a regression of one of those two."
+        }
+      ]
+    },
+    {
+      "name": "pointcloud-zero-normals",
+      "description": "NEW-WEBGPU-POINTCLOUD-ZERO-NORMAL-DRAWN-UNSHADED - the scene pointcloud-draco-normals draws, with a frame the setup builds in the page (subsystem-parity-setup.js, frame set zero-normals): 4,096 light grey points on a 3 m sphere around the same RTC centre, with float normals pointing out of the sphere, and every normal on its western half (0, 0, 0), as scanners write for a point without one. WebGL shades a zero normal at the 0.4 ambient floor (the Lambert term of a zero normal is 0); WebGPU must too. The eastern half measures the ordinary shading. Same style, clock and camera as pointcloud-draco-normals, eye-dome lighting off.",
+      "setupFile": "scenes/subsystem-parity-setup.js",
+      "setupParams": {
+        "subsystem": "pointcloud",
+        "sceneName": "pointcloud-zero-normals",
+        "pinnedTimeIso": "2018-07-19T15:18:00Z",
+        "pointCloudFrames": "zero-normals",
+        "pointCloudEdl": false
+      },
+      "camera": null,
+      "expectedMismatch": [
+        {
+          "gate": "crossBackend",
+          "expect": "PASS",
+          "trackedBy": "NEW-WEBGPU-POINTCLOUD-ZERO-NORMAL-DRAWN-UNSHADED",
+          "rationale": "Measured PASS (Edge, both renderers): 0.410 % once WebGPU draws a zero normal in a cloud with normals at the 0.4 floor, as WebGL does, its western half grey as WebGL's. With that fix absent the same scene read 6.52 %, FAIL, the WebGPU western half about 2.5 times brighter. A FAIL here is a regression of NEW-WEBGPU-POINTCLOUD-ZERO-NORMAL-DRAWN-UNSHADED."
         }
       ]
     }

@@ -24,6 +24,7 @@ import {
   scenesJsonPath,
   validateRig,
 } from "./lib/rig-registry.mjs";
+import { createSceneIdentity, sha256 } from "./lib/visual-gate-policy.mjs";
 
 const NEW_IDS = Object.freeze([
   "cloud-flight-multideck-hdr-1080p",
@@ -411,6 +412,11 @@ const TWINS = Object.freeze({
   "globe-horizon-clock-pinned": "globe-horizon",
 });
 
+// Originals that now carry their twin's pin themselves, so the twin adds no
+// capture of its own (R10 below pins every wave-end globe scene but the named
+// wall-clock ones).
+const ABSORBED_TWINS = new Set(["globe-horizon-clock-pinned"]);
+
 // The fields a twin may differ from its original in.
 const TWIN_FIELDS = Object.freeze([
   "id",
@@ -437,7 +443,21 @@ test("R9: each twin is its original with the clock pinned through the clock-pin 
       return copy;
     };
     assert.deepEqual(strip(twin), strip(original), twinId);
-    assert.equal(original.clock, null, `${originalId} follows the wall clock`);
+    if (ABSORBED_TWINS.has(twinId)) {
+      assert.equal(
+        original.clock,
+        twin.clock,
+        `${originalId} is pinned at its twin's instant`,
+      );
+      assert.equal(original.setupFile, twin.setupFile);
+      assert.deepEqual(original.setupParams, twin.setupParams);
+    } else {
+      assert.equal(
+        original.clock,
+        null,
+        `${originalId} follows the wall clock`,
+      );
+    }
     assert.equal(typeof twin.clock, "string");
     assert.deepEqual(twin.setupParams, { pinnedTimeIso: twin.clock });
     assert.equal(twin.setupFile, "scenes/clock-pin-setup.js");
@@ -479,16 +499,25 @@ test("R9: the globe-horizon twin's instant is local solar noon at its camera, on
   );
 });
 
-test("R9: tagging the twins wave-end adds exactly their two entries to scenes.json, each right after its original", () => {
+// The twins whose original does not carry their pin yet; an absorbed twin
+// never enters scenes.json (the test after this one).
+const PROMOTABLE_TWINS = Object.freeze(
+  Object.fromEntries(
+    Object.entries(TWINS).filter(([twinId]) => !ABSORBED_TWINS.has(twinId)),
+  ),
+);
+
+test("R9: tagging a promotable twin wave-end adds exactly its entry to scenes.json, right after its original", () => {
   const promoted = rigs.map((rig) =>
-    Object.hasOwn(TWINS, rig.id)
+    Object.hasOwn(PROMOTABLE_TWINS, rig.id)
       ? { ...rig, tags: [...rig.tags, "wave-end"] }
       : rig,
   );
   const live = JSON.parse(readFileSync(scenesJsonPath(), "utf8"));
   const next = JSON.parse(generateScenesJson(promoted));
   const names = next.scenes.map((scene) => scene.name);
-  for (const [twinId, originalId] of Object.entries(TWINS)) {
+  assert.ok(Object.keys(PROMOTABLE_TWINS).length > 0);
+  for (const [twinId, originalId] of Object.entries(PROMOTABLE_TWINS)) {
     assert.equal(names.indexOf(twinId), names.indexOf(originalId) + 1);
     const entry = next.scenes.find((scene) => scene.name === twinId);
     assert.equal(entry.setupFile, "scenes/clock-pin-setup.js");
@@ -506,6 +535,66 @@ test("R9: tagging the twins wave-end adds exactly their two entries to scenes.js
   );
 });
 
+test("R9: no two wave-end scenes render the same scene, so an absorbed twin cannot be promoted", () => {
+  // What the wave-end runner renders of a scene is its scene identity
+  // (capture-and-diff's sceneIdentityForRun) less the name: the scenes.json
+  // entry and its setup file's bytes, under the settings one run shares.
+  const run = {
+    baseUrl: "http://localhost/",
+    settleFrames: 1,
+    viewport: { width: 1, height: 1 },
+  };
+  const setupText = (file) =>
+    readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+  const setupSha256 = (entry) =>
+    typeof entry.setupFile === "string"
+      ? sha256(setupText(entry.setupFile))
+      : null;
+  const renderKey = (entry) =>
+    createSceneIdentity(
+      { ...entry, name: "" },
+      { ...run, setupFileSha256: setupSha256(entry) },
+    );
+  const duplicates = (set) => {
+    const seen = new Map();
+    const found = [];
+    for (const entry of JSON.parse(generateScenesJson(set)).scenes) {
+      const key = renderKey(entry);
+      if (seen.has(key)) {
+        found.push(`${seen.get(key)} = ${entry.name}`);
+      } else {
+        seen.set(key, entry.name);
+      }
+    }
+    return found;
+  };
+  assert.deepEqual(duplicates(rigs), []);
+  // The guard is live: promoting an absorbed twin adds its original again.
+  assert.ok(ABSORBED_TWINS.size > 0);
+  for (const twinId of ABSORBED_TWINS) {
+    const promoted = rigs.map((rig) =>
+      rig.id === twinId ? { ...rig, tags: [...rig.tags, "wave-end"] } : rig,
+    );
+    assert.deepEqual(duplicates(promoted), [`${TWINS[twinId]} = ${twinId}`]);
+  }
+  // It reads what the page renders, not the rig: a clone that differs only in
+  // a field scenes.json drops (here the viewport) is the same scene.
+  const original = byId("mid-distance-12mm");
+  const clone = {
+    ...original,
+    id: "mid-distance-12mm-clone",
+    description: "the same scene under another name",
+    viewport: { width: 1280, height: 720 },
+  };
+  assert.notEqual(
+    replayKeyFor(clone),
+    replayKeyFor({ ...original, id: clone.id }),
+  );
+  assert.deepEqual(duplicates([...rigs, clone]), [
+    "mid-distance-12mm = mid-distance-12mm-clone",
+  ]);
+});
+
 // The setup file, run the way capture-and-diff's applyScene runs it
 // (`new Function("params", src)(params)`), against a fake split-screen page.
 const CLOCK_PIN_SETUP = readFileSync(
@@ -513,7 +602,11 @@ const CLOCK_PIN_SETUP = readFileSync(
   "utf8",
 );
 
-function clockPage({ holds = true } = {}) {
+function clockPage({
+  holds = true,
+  preload = () => Promise.resolve(),
+  icrfLoads = true,
+} = {}) {
   class JulianDate {
     constructor(seconds) {
       this.s = seconds;
@@ -527,7 +620,20 @@ function clockPage({ holds = true } = {}) {
     static equals(a, b) {
       return !!a && !!b && a.s === b.s;
     }
+    static addDays(date, days) {
+      return new JulianDate(date.s + days * 86400);
+    }
   }
+  class TimeInterval {
+    constructor({ start, stop }) {
+      this.start = start;
+      this.stop = stop;
+    }
+  }
+  // Every ICRF preload the setup asks for, in order, and the intervals whose
+  // data arrived.
+  const preloads = [];
+  const loaded = [];
   const viewer = (shouldAnimate) => {
     const clock = { shouldAnimate, _time: new JulianDate(0) };
     Object.defineProperty(clock, "currentTime", {
@@ -544,9 +650,33 @@ function clockPage({ holds = true } = {}) {
     return { clock, scene: { requestRender() {} } };
   };
   return {
-    Cesium: { JulianDate },
+    Cesium: {
+      JulianDate,
+      TimeInterval,
+      Transforms: {
+        // Like the engine's: it resolves even when the data does not arrive
+        // (a failed chunk fetch is swallowed); only the ICRF matrix tells.
+        preloadIcrfFixed(interval) {
+          preloads.push(interval);
+          return Promise.resolve(preload(interval)).then(() => {
+            if (icrfLoads) {
+              loaded.push(interval);
+            }
+          });
+        },
+        // Undefined, as the engine's is, until data covering the date is in.
+        computeIcrfToFixedMatrix(date) {
+          const covered = loaded.some(
+            (interval) =>
+              interval.start.s <= date.s && date.s <= interval.stop.s,
+          );
+          return covered ? { icrfToFixed: true } : undefined;
+        },
+      },
+    },
     webglViewer: viewer(true),
     webgpuViewer: viewer(false),
+    preloads,
   };
 }
 
@@ -585,6 +715,250 @@ test("R9: the clock-pin setup fails loudly when the clock does not hold or no in
     async () => runClockPin(clockPage(), {}),
     /pinnedTimeIso is required/,
   );
+});
+
+// ---------------------------------------------------------------------------
+// R10: the wave-end scenes render a pinned instant. The split-screen page's
+// clock stands still at the instant the page was built, so a wave-end scene
+// without a pin shows the sun, night side and star field of the moment its
+// run started, and two runs of one build differ. Written from the measured
+// drift (Hanna's DIAGNOSIS.md, wave 1217b), not from the rig files.
+// ---------------------------------------------------------------------------
+
+// The wave-end scenes still on the wall clock, each with what its pin waits on.
+const WALL_CLOCK_WAVE_END = Object.freeze({
+  "globe-default":
+    "its accepted baselines carry the unpinned identity; the clock-pinned twin is the route, with a reviewed baseline re-key",
+  "high-density-5k-spheres":
+    "its banked PNGs are not manifest-listed; the pin lands with its first reviewed baselines",
+});
+
+// Setup files that pin both viewers' clocks to setupParams.pinnedTimeIso.
+const PINNING_SETUPS = Object.freeze([
+  "scenes/clock-pin-setup.js",
+  "scenes/wgs84-setup.js",
+  "scenes/subsystem-parity-setup.js",
+]);
+
+// The five baseline-less globe scenes the pin was written for.
+const PINNED_GLOBE_SCENES = Object.freeze([
+  "globe-zoomed-mountain",
+  "globe-horizon",
+  "wgs84-orbit",
+  "wgs84-close",
+  "mid-distance-12mm",
+]);
+
+// Solar elevation in degrees at (lon, lat) and a UTC instant: declination from
+// the day of the year, hour angle from mean solar time. Good to a few degrees,
+// which is all a daylight floor needs.
+function solarElevationDeg(lon, lat, iso) {
+  const at = new Date(iso);
+  const dayOfYear =
+    (Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) -
+      Date.UTC(at.getUTCFullYear(), 0, 0)) /
+    86400000;
+  const declination =
+    23.44 * DEG * Math.sin((2 * Math.PI * (284 + dayOfYear)) / 365);
+  const utcHours =
+    at.getUTCHours() + at.getUTCMinutes() / 60 + at.getUTCSeconds() / 3600;
+  const hourAngle = (utcHours + lon / 15 - 12) * 15 * DEG;
+  const phi = lat * DEG;
+  return (
+    Math.asin(
+      Math.sin(phi) * Math.sin(declination) +
+        Math.cos(phi) * Math.cos(declination) * Math.cos(hourAngle),
+    ) / DEG
+  );
+}
+
+test("R10: every wave-end scene but the named wall-clock ones pins the page clock to its rig's instant", () => {
+  const scenes = JSON.parse(generateScenesJson(rigs)).scenes;
+  const waveEnd = rigs.filter((rig) => rig.tags.includes("wave-end"));
+  assert.ok(waveEnd.length >= 12, `${waveEnd.length} wave-end rigs`);
+  for (const rig of waveEnd) {
+    const entry = scenes.find((scene) => scene.name === rig.id);
+    assert.ok(entry, `${rig.id} is in scenes.json`);
+    if (Object.hasOwn(WALL_CLOCK_WAVE_END, rig.id)) {
+      assert.equal(rig.clock, null, `${rig.id} is listed as wall-clock`);
+      continue;
+    }
+    assert.equal(typeof rig.clock, "string", `${rig.id} pins a clock`);
+    assert.ok(
+      PINNING_SETUPS.includes(entry.setupFile),
+      `${rig.id}: its setup (${entry.setupFile}) pins the clock`,
+    );
+    assert.equal(
+      entry.setupParams?.pinnedTimeIso,
+      rig.clock,
+      `${rig.id}: scenes.json carries the rig's instant`,
+    );
+  }
+  for (const id of Object.keys(WALL_CLOCK_WAVE_END)) {
+    assert.ok(byId(id).tags.includes("wave-end"), `${id} is still wave-end`);
+  }
+});
+
+test("R10: each pinned globe scene looks at its ground point in a high sun", () => {
+  for (const id of PINNED_GLOBE_SCENES) {
+    const rig = byId(id);
+    const elevation = solarElevationDeg(
+      rig.camera.lon,
+      rig.camera.lat,
+      rig.clock,
+    );
+    assert.ok(
+      elevation > 45,
+      `${id}: the sun stands ${elevation.toFixed(1)} deg over ${rig.camera.lon}, ${rig.camera.lat} at ${rig.clock}`,
+    );
+  }
+  // The floor is not vacuous: the same ground at local midnight is night.
+  const close = byId("wgs84-close");
+  const midnight = new Date(Date.parse(close.clock) + 12 * 3600 * 1000);
+  assert.ok(
+    solarElevationDeg(
+      close.camera.lon,
+      close.camera.lat,
+      midnight.toISOString(),
+    ) < 0,
+  );
+});
+
+test("R10: the Kansas scenes share their CesiumViewer-page siblings' instant, the California ones the horizon twin's", () => {
+  const sibling = byId("wgs84-close-1mm");
+  for (const id of ["wgs84-orbit", "wgs84-close", "mid-distance-12mm"]) {
+    assert.equal(byId(id).clock, sibling.clock, id);
+    assert.equal(byId(id).camera.lon, sibling.camera.lon, id);
+    assert.equal(byId(id).camera.lat, sibling.camera.lat, id);
+  }
+  for (const id of ["globe-horizon", "globe-zoomed-mountain"]) {
+    assert.equal(byId(id).clock, byId("globe-horizon-clock-pinned").clock, id);
+  }
+});
+
+const WGS84_SETUP = readFileSync(
+  new URL("./scenes/wgs84-setup.js", import.meta.url),
+  "utf8",
+);
+
+async function runWgs84Setup(page, params) {
+  for (const viewer of [page.webglViewer, page.webgpuViewer]) {
+    viewer.scene.globe = { tilesLoaded: true };
+  }
+  const previous = globalThis.window;
+  const previousRaf = globalThis.requestAnimationFrame;
+  globalThis.window = page;
+  globalThis.requestAnimationFrame = (callback) => setImmediate(callback);
+  try {
+    // eslint-disable-next-line no-new-func
+    return await new Function("params", WGS84_SETUP)(params);
+  } finally {
+    globalThis.window = previous;
+    globalThis.requestAnimationFrame = previousRaf;
+  }
+}
+
+test("R10: the wgs84 setup freezes both viewers at the scene's instant", async () => {
+  const page = clockPage();
+  const rig = byId("wgs84-orbit");
+  await runWgs84Setup(page, rig.setupParams);
+  for (const viewer of [page.webglViewer, page.webgpuViewer]) {
+    assert.equal(viewer.clock.shouldAnimate, false);
+    assert.equal(viewer.clock.currentTime.s, Date.parse(rig.clock) / 1000);
+  }
+});
+
+test("R10: the wgs84 setup fails loudly when the clock does not hold or no instant is given", async () => {
+  await assert.rejects(
+    runWgs84Setup(clockPage({ holds: false }), {
+      pinnedTimeIso: "2026-06-21T18:00:00Z",
+    }),
+    /did not hold 2026-06-21T18:00:00Z/,
+  );
+  await assert.rejects(
+    async () => runWgs84Setup(clockPage(), {}),
+    /pinnedTimeIso is required/,
+  );
+});
+
+// Both pinning setups, run against the fake page.
+const ICRF_SETUPS = Object.freeze([
+  ["clock-pin-setup", runClockPin],
+  ["wgs84-setup", runWgs84Setup],
+]);
+
+async function turns(count) {
+  for (let i = 0; i < count; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test("R10: the clock-pin and wgs84 setups load the ICRF data for the instant before they pin the clocks", async () => {
+  const iso = "2026-06-21T18:00:00Z";
+  const seconds = Date.parse(iso) / 1000;
+  for (const [name, run] of ICRF_SETUPS) {
+    let release;
+    const page = clockPage({
+      preload: () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    });
+    const done = run(page, { pinnedTimeIso: iso });
+    await turns(5);
+    assert.equal(page.preloads.length, 1, `${name}: one ICRF preload`);
+    const [interval] = page.preloads;
+    // The XYS samples are daily and an instant is interpolated over the nine
+    // days from four before to five after it (Iau2006XysData, order 9).
+    assert.ok(
+      interval.start.s <= seconds - 5 * 86400 &&
+        seconds + 5 * 86400 <= interval.stop.s,
+      `${name}: the preload covers the instant's interpolation window`,
+    );
+    for (const viewer of [page.webglViewer, page.webgpuViewer]) {
+      assert.notEqual(
+        viewer.clock.currentTime.s,
+        seconds,
+        `${name}: no clock is pinned before the data has loaded`,
+      );
+    }
+    release();
+    await done;
+    for (const viewer of [page.webglViewer, page.webgpuViewer]) {
+      assert.equal(viewer.clock.currentTime.s, seconds, `${name}: pinned`);
+    }
+  }
+});
+
+test("R10: the clock-pin and wgs84 setups reject when the ICRF data does not load", async () => {
+  const iso = "2026-06-21T18:00:00Z";
+  for (const [name, run] of ICRF_SETUPS) {
+    // The engine's contract: the preload resolves, the ICRF matrix is missing.
+    const page = clockPage({ icrfLoads: false });
+    await assert.rejects(
+      run(page, { pinnedTimeIso: iso }),
+      /the ICRF data for 2026-06-21T18:00:00Z did not load/,
+      name,
+    );
+    for (const viewer of [page.webglViewer, page.webgpuViewer]) {
+      assert.notEqual(
+        viewer.clock.currentTime.s,
+        Date.parse(iso) / 1000,
+        `${name}: no clock is pinned on the fallback sun`,
+      );
+    }
+    // A preload that rejects outright is not swallowed either.
+    await assert.rejects(
+      run(
+        clockPage({
+          preload: () => Promise.reject(new Error("xys unavailable")),
+        }),
+        { pinnedTimeIso: iso },
+      ),
+      /xys unavailable/,
+      name,
+    );
+  }
 });
 
 test("reconstruction rig: explicit 1080p MEDIUM profile and manifest stay truthful", () => {

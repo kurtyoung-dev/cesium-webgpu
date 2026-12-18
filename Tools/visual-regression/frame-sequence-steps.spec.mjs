@@ -36,6 +36,8 @@ import {
   extensionPayload,
   splitExtensionDials,
 } from "./lib/landing-stage-extensions.mjs";
+import { SWITCH_CELLS } from "./lib/landing-switch-cells.mjs";
+import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { runCameraStepsPage } from "./lib/landing-water-proof-steps.mjs";
 import { WATER_SETTLE_MS, WATER_STABILITY } from "./lib/water-settle.mjs";
 
@@ -443,6 +445,10 @@ const DOMAIN_ROWS = [
   ["globeBaseColor", "rgb(128,128,128)", [0.5, 0.5, 0.5, 1]],
   ["globeBaseColor", "blue", ""],
   ["globeBaseColor", "#0d26d9", 3],
+  ["shadows", true, "on"],
+  ["shadows", false, 1],
+  ["useCascadedShadowMaps", true, null],
+  ["useCascadedShadowMaps", false, "false"],
 ];
 
 test("every dial has a domain, and the stage dials are the change dials but the three existing ones", () => {
@@ -642,6 +648,161 @@ test("mutant: the read-back made unreachable, a dial the tree did not take reads
     { dials: { enableEnhancedOcean: false } },
   );
   assert.equal(answer.dials.enableEnhancedOcean.applied, true);
+});
+
+// The engine's shadow map keeps `enabled` behind a class accessor.
+class FakeShadowMap {
+  constructor({ keeps = null } = {}) {
+    this._enabled = false;
+    this._keeps = keeps;
+  }
+
+  get enabled() {
+    return this._enabled;
+  }
+
+  set enabled(value) {
+    this._enabled = this._keeps === null ? value : this._keeps;
+  }
+}
+
+/** A fake world whose scene has the shadow map and the cascade switch. */
+function shadowWorld(options) {
+  const world = fakeWorld();
+  world.viewer.scene.shadowMap = new FakeShadowMap(options);
+  world.viewer.scene.useCascadedShadowMaps = false;
+  return world;
+}
+
+test("the shadow dials set the shadow map and the cascades and read each back, at the stage and in a change", async () => {
+  assert.ok(FRAME_SEQUENCE_STAGE_DIALS.includes("shadows"));
+  assert.ok(FRAME_SEQUENCE_STAGE_DIALS.includes("useCascadedShadowMaps"));
+  assert.ok(FRAME_SEQUENCE_CHANGE_DIALS.includes("shadows"));
+  assert.ok(FRAME_SEQUENCE_CHANGE_DIALS.includes("useCascadedShadowMaps"));
+  const world = shadowWorld();
+  const on = await fakePage(world).evaluate(pageApplySequenceDials, {
+    dials: { shadows: true, useCascadedShadowMaps: true },
+  });
+  assert.deepEqual(on, {
+    dials: {
+      shadows: { requested: true, observed: true, applied: true },
+      useCascadedShadowMaps: { requested: true, observed: true, applied: true },
+    },
+    notApplied: [],
+  });
+  assert.equal(world.viewer.scene.shadowMap.enabled, true);
+  assert.equal(world.viewer.scene.useCascadedShadowMaps, true);
+  // Switched back between two frames, each reads back its new value.
+  const off = await fakePage(world).evaluate(pageApplySequenceDials, {
+    dials: { shadows: false, useCascadedShadowMaps: false },
+  });
+  assert.deepEqual(off.notApplied, []);
+  assert.equal(world.viewer.scene.shadowMap.enabled, false);
+  assert.equal(world.viewer.scene.useCascadedShadowMaps, false);
+  // A value outside the domain is refused before a browser, at the stage and
+  // in a change.
+  assert.deepEqual(
+    frameSequenceDialViolations(
+      { shadows: "on", useCascadedShadowMaps: 1 },
+      { allowed: FRAME_SEQUENCE_STAGE_DIALS },
+    ),
+    ['shadows="on"', "useCascadedShadowMaps=1"],
+  );
+  assert.deepEqual(frameSequenceDialViolations({ shadows: null }), [
+    "shadows=null",
+  ]);
+});
+
+test("a tree without the shadow map or the cascade switch, or a shadow map that keeps its value, reads applied false", async () => {
+  const bare = fakeWorld();
+  const missing = await fakePage(bare).evaluate(pageApplySequenceDials, {
+    dials: { shadows: true, useCascadedShadowMaps: true },
+  });
+  assert.deepEqual(missing.notApplied.sort(), [
+    "shadows",
+    "useCascadedShadowMaps",
+  ]);
+  assert.match(
+    missing.dials.shadows.reason,
+    /scene.shadowMap is not a property here/,
+  );
+  assert.match(
+    missing.dials.useCascadedShadowMaps.reason,
+    /useCascadedShadowMaps is not a property here/,
+  );
+  const stubborn = shadowWorld({ keeps: false });
+  const refused = await fakePage(stubborn).evaluate(pageApplySequenceDials, {
+    dials: { shadows: true },
+  });
+  assert.equal(refused.dials.shadows.applied, false);
+  assert.equal(refused.dials.shadows.observed, false);
+  assert.match(refused.dials.shadows.reason, /enabled reads back false/);
+  const pinned = shadowWorld();
+  Object.defineProperty(pinned.viewer.scene, "useCascadedShadowMaps", {
+    get: () => false,
+    set: () => {},
+  });
+  const ignored = await fakePage(pinned).evaluate(pageApplySequenceDials, {
+    dials: { useCascadedShadowMaps: true },
+  });
+  assert.equal(ignored.dials.useCascadedShadowMaps.applied, false);
+  assert.match(
+    ignored.dials.useCascadedShadowMaps.reason,
+    /useCascadedShadowMaps reads back false/,
+  );
+});
+
+test("the shadow rigs, staged: one asks for the cascades, the other turns the shadow map on, and each switch cell's on page adds the other", async () => {
+  const rigs = await loadRigs();
+  const stage = async (id, extra = {}) => {
+    const rig = rigById(rigs, id);
+    assert.ok(rig, `rig ${id} is registered`);
+    const split = splitExtensionDials({
+      ...rig,
+      dials: { ...rig.dials, ...extra },
+    });
+    assert.deepEqual(split.violations, [], id);
+    const payload = extensionPayload(split, rig.camera);
+    const world = shadowWorld();
+    const answer = await fakePage(world).evaluate(pageApplySequenceDials, {
+      dials: payload.sequenceDials ?? {},
+    });
+    assert.deepEqual(answer.notApplied, [], id);
+    return {
+      sequence: payload.sequenceDials ?? {},
+      switches: (payload.switchDials ?? []).map((d) => [d.name, d.value]),
+      shadowMap: world.viewer.scene.shadowMap.enabled,
+      cascades: world.viewer.scene.useCascadedShadowMaps,
+    };
+  };
+  assert.deepEqual(await stage("csm-truck-cascade3-pinned"), {
+    sequence: { useCascadedShadowMaps: true },
+    switches: [],
+    shadowMap: false,
+    cascades: true,
+  });
+  assert.deepEqual(await stage("shadow-truck-cascade3-pinned"), {
+    sequence: { shadows: true },
+    switches: [],
+    shadowMap: true,
+    cascades: false,
+  });
+  const shadowCell = SWITCH_CELLS["E-SW-shadow-map"];
+  const csmCell = SWITCH_CELLS["E-SW-csm"];
+  assert.equal(shadowCell.rig, "csm-truck-cascade3-pinned");
+  assert.equal(csmCell.rig, "shadow-truck-cascade3-pinned");
+  assert.deepEqual(await stage(shadowCell.rig, shadowCell.variants.on), {
+    sequence: { useCascadedShadowMaps: true },
+    switches: [["switchShadowMap", true]],
+    shadowMap: false,
+    cascades: true,
+  });
+  assert.deepEqual(await stage(csmCell.rig, csmCell.variants.on), {
+    sequence: { shadows: true },
+    switches: [["switchCascadedShadowMaps", true]],
+    shadowMap: true,
+    cascades: false,
+  });
 });
 
 // ---------------------------------------------------------------------------

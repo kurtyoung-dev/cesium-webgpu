@@ -28,6 +28,7 @@ import {
   createRadianceToSHKernel,
   type RadianceToSHKernel,
 } from "./WebGPURadianceToSHDispatcher.js";
+import type { FallbackLogContext } from "./WebGPUFallbackWarning.js";
 
 interface IBLCache extends IBLPipelineCache {
   owner: CesiumImageBasedLighting;
@@ -129,6 +130,7 @@ export function projectEnvironmentCubemapToSH(
   cubemapSampler: GPUSampler,
   shBuffer: GPUBuffer,
   intensity: number = 1.0,
+  context?: FallbackLogContext,
 ): boolean {
   if (
     typeof device.createComputePipeline !== "function" ||
@@ -138,7 +140,7 @@ export function projectEnvironmentCubemapToSH(
   }
   let kernel = _deviceSHKernels.get(device);
   if (!kernel) {
-    kernel = createRadianceToSHKernel(device);
+    kernel = createRadianceToSHKernel(device, false, context);
     _deviceSHKernels.set(device, kernel);
   }
   const paramBuffer = device.createBuffer({

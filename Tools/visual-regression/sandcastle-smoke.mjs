@@ -83,6 +83,7 @@ import {
   evaluateFrameGate,
   evaluateRendererGate,
   evaluateWithDeadline,
+  installSweepFrameHeartbeat,
   isNoViewerId,
   openSandcastle2Url,
   readRendererStateInPage,
@@ -568,16 +569,9 @@ async function runSweepDemoBody(browser, id, options, progress) {
       );
     }
   });
-  await page.addInitScript(() => {
-    setInterval(() => {
-      for (const instance of globalThis.__sandcastleInstances ?? []) {
-        const frame = instance?.scene?.frameState?.frameNumber;
-        if (Number.isFinite(frame)) {
-          globalThis.__sandcastleSmokeFrame(frame).catch(() => {});
-        }
-      }
-    }, 250);
-  });
+  // Reports each instance's frame number to the binding above every 250 ms;
+  // it starts no timer in a frame sandboxed without allow-scripts.
+  await page.addInitScript(installSweepFrameHeartbeat);
 
   const errors = [];
   const suppressed = [];

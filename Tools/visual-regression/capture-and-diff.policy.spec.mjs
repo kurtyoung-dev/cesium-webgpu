@@ -494,7 +494,7 @@ test("the subsystem scenes are self-sufficient and deterministic", () => {
   );
   assert.deepEqual(
     subsystemScenes.map((scene) => scene.setupParams.subsystem).sort(),
-    ["gsplat", "pointcloud", "pointcloud", "pointcloud", "voxel"],
+    ["gsplat", "pointcloud", "pointcloud", "pointcloud", "pointcloud", "voxel"],
   );
 
   for (const scene of subsystemScenes) {

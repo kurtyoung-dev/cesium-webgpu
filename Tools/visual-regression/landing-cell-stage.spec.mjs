@@ -116,6 +116,10 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
       const inSubjects =
         SUBJECT_DIALS.includes(dialKey) && dialKey in (payload.subjects ?? {});
       const inHorizon3 = dialKey in (payload.horizon3Dials ?? {});
+      // The frame-sequence stage dials (payload.sequenceDials,
+      // lib/frame-sequence-dials.mjs): scene switches the extension sets once,
+      // after the stage's own dials, and reads back from the engine.
+      const inSequence = dialKey in (payload.sequenceDials ?? {});
       const categoryCount =
         Number(inScene) +
         Number(inGlobe) +
@@ -130,7 +134,8 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         Number(inPolylines) +
         Number(inQuads) +
         Number(inSubjects) +
-        Number(inHorizon3);
+        Number(inHorizon3) +
+        Number(inSequence);
       assert.equal(
         categoryCount,
         1,

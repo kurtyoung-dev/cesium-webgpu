@@ -1,7 +1,8 @@
 /**
  * The dials a frame sequence switches: the terrain debug views, the globe's
- * translucency, the tile provider's wireframe overlay and the scene's own globe
- * wireframe, each usable at the landing stage and inside a change of a frame
+ * translucency, the tile provider's wireframe overlay, the scene's own globe
+ * wireframe, the scene's shadow map and its cascaded shadow maps, each usable
+ * at the landing stage and inside a change of a frame
  * sequence, and the three existing dials a change may also switch (the enhanced
  * ocean flag, the logarithmic depth buffer and the globe's base colour); each
  * applied in the page and read back as {requested, observed, applied, reason?}.
@@ -26,6 +27,19 @@
  *   globeTranslucency          globe.translucency.{enabled, frontFaceAlpha,
  *     backFaceAlpha} (an object of one or more of the three; each field set and
  *     read back)
+ *   shadows                    scene.shadowMap.enabled (Scene/ShadowMap.js; the
+ *     shadow map of the scene's light, what Viewer#shadows sets; read every
+ *     frame when the scene gathers its shadow maps, so a change between two
+ *     frames shows in the next)
+ *   useCascadedShadowMaps      scene.useCascadedShadowMaps (Scene/Scene.js; the
+ *     WebGPU cascaded shadow maps, read every frame. They act only while the
+ *     shadow map is enabled: the first frame that has both creates the cascade
+ *     renderer and the frames after it draw with cascades. WebGL keeps its own
+ *     shadow map and the flag only reads back. The cascade renderer's other
+ *     options, `cascadedShadowMapResolution` and
+ *     `cascadedShadowMapSoftShadows`, are read once, when it is created, so
+ *     they are not dials here: a change would read back applied while the
+ *     renderer kept the value it was created with)
  *   globeBaseColor             globe.baseColor (Scene/Globe.js; the stage's own
  *     globe dial, lib/landing-cell-stage.mjs, and in the same form: a CSS colour
  *     string; a change may switch it. The colour the globe draws where no
@@ -39,10 +53,10 @@
  *     dial of lib/water-scene-dials.mjs; a change may switch it; the setter ANDs
  *     the value with `context.fragmentDepth`)
  *
- * AT THE STAGE AND IN A CHANGE. The first six are `FRAME_SEQUENCE_STAGE_DIALS`:
+ * AT THE STAGE AND IN A CHANGE. The first eight are `FRAME_SEQUENCE_STAGE_DIALS`:
  * a rig or a variant may set them, and the stage extension applies them after
  * the stage's own dials (lib/landing-stage-extensions.mjs). A change of a frame
- * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the six and the three
+ * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the eight and the three
  * existing ones, which the stage applies itself at the stage). The same page function applies both, so a dial reads back the
  * same way at the stage and in a change.
  *
@@ -63,6 +77,8 @@ export const FRAME_SEQUENCE_STAGE_DIALS = Object.freeze([
   "debugShowGlobeWireframe",
   "globeTileWireframe",
   "globeTranslucency",
+  "shadows",
+  "useCascadedShadowMaps",
 ]);
 
 /** The dials a change of a frame sequence may set, in the order the page applies them. */
@@ -120,6 +136,8 @@ const DOMAINS = Object.freeze({
   globeTileWireframe: isBoolean,
   globeTranslucency: isTranslucency,
   globeBaseColor: isCssColor,
+  shadows: isBoolean,
+  useCascadedShadowMaps: isBoolean,
 });
 
 /**
@@ -176,6 +194,8 @@ export function pageApplySequenceDials(payload) {
     "debugShowGlobeWireframe",
     "globeTileWireframe",
     "globeTranslucency",
+    "shadows",
+    "useCascadedShadowMaps",
   ];
   const requested = (payload && payload.dials) || {};
   const out = {};
@@ -341,6 +361,23 @@ export function pageApplySequenceDials(payload) {
         reasons.length === 0,
         reasons.length === 0 ? undefined : reasons.join("; "),
       );
+    },
+    shadows(value) {
+      const shadowMap = has(scene, "shadowMap") ? scene.shadowMap : undefined;
+      if (shadowMap === undefined || shadowMap === null) {
+        note(
+          "shadows",
+          value,
+          undefined,
+          false,
+          "scene.shadowMap is not a property here",
+        );
+        return;
+      }
+      assign("shadows", shadowMap, "enabled", value);
+    },
+    useCascadedShadowMaps(value) {
+      assign("useCascadedShadowMaps", scene, "useCascadedShadowMaps", value);
     },
     globeBaseColor(value) {
       if (globe === undefined || globe === null) {

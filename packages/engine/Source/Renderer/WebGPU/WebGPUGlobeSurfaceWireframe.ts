@@ -44,8 +44,8 @@ import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache
 
 /**
  * Wireframe-index-cache slot type. Keyed by tile key in
- * `_wireframeIndexCache`; the buffer is destroyed in `destroy()` /
- * `evictStaleResources()`.
+ * `_wireframeIndexCache`; the buffer is retired with its tile when the globe
+ * frees the tile, and destroyed in `destroy()`.
  */
 export interface WireframeIndexEntry {
   buffer: GPUBuffer;

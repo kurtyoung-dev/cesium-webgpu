@@ -1,5 +1,5 @@
 // CloudNoiseBc3SliceEncode.wgsl — Core-legal BC3 (DXT5) 4x4 block 3D slice encoder
-// for compressed 3D sliced cloud noise textures (Wave 14A).
+// for compressed 3D sliced cloud noise textures.
 //
 // Dispatches 3D `(blocksX, blocksY, depth)` in a single pass with a 256-byte
 // aligned `rowStrideU32` (`bytesPerRow / 4`), emitting one 16-byte (4 x u32)

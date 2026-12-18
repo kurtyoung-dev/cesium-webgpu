@@ -334,6 +334,7 @@ export function syncPointCloudAuxBuffer(
 
   if (!evalResult) {
     cache.hasAuxAttrs = false;
+    cache.hasNormals = false;
     cache.styleTranslucent = false;
     cache.command = null;
     return;
@@ -347,6 +348,7 @@ export function syncPointCloudAuxBuffer(
   device.queue.writeBuffer(buffer, 0, gpuData(evalResult.data));
   cache.auxInstanceBuffer = buffer;
   cache.hasAuxAttrs = true;
+  cache.hasNormals = evalResult.hasNormals;
   cache.styleTranslucent = evalResult.styleTranslucent;
   cache.command = null;
 }

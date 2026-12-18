@@ -1,7 +1,7 @@
 // landing-identity-runs-default.spec.mjs — a landing run that includes an identity
 // cell defaults to two runs, through the real flag parser.
 //
-// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id, the six subject cells E-ID-model, E-ID-tileset, E-ID-cumulus, E-ID-fog, E-ID-classification, E-ID-moon, and the transmission cell E-KHR-transmission) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count; and that each subject cell is an identity cell, off by default, on a rig the registry holds, with its control page first.
+// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-2d-wrap, E-ID-cv, E-OWNMASK-id, the six subject cells E-ID-model, E-ID-tileset, E-ID-cumulus, E-ID-fog, E-ID-classification, E-ID-moon, and the transmission cell E-KHR-transmission) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count; and that each subject cell is an identity cell, off by default, on a rig the registry holds, with its control page first.
 // @status ACTIVE
 //
 // Written from the observable contract: `parseProbeArgs(argv, descriptor.args)`
@@ -30,11 +30,12 @@ const IDENTITY_CELLS = Object.entries(LANDING_CELLS)
   .filter(([, cell]) => cell.identity === true)
   .map(([name]) => name);
 
-test("I1: the identity cells are the twelve the table names (the own-water-mask identity cell, the six subject cells and the transmission cell included)", () => {
+test("I1: the identity cells are the thirteen the table names (the own-water-mask identity cell, the 2D antimeridian wrap cell, the six subject cells and the transmission cell included)", () => {
   assert.deepEqual([...IDENTITY_CELLS].sort(), [
     "E-D",
     "E-D-HDR",
     "E-ID-2d",
+    "E-ID-2d-wrap",
     "E-ID-classification",
     "E-ID-cumulus",
     "E-ID-cv",

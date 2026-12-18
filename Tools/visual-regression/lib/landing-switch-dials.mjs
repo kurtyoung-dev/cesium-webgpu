@@ -337,6 +337,30 @@ export const SWITCH_DIALS = Object.freeze({
     off: false,
     renderers: ["webgpu"],
   }),
+  // The scene's shadow map, `scene.shadowMap.enabled` (what Viewer#shadows
+  // sets), read each frame when the scene gathers its shadow maps.
+  switchShadowMap: dial({
+    group: "shadow-map",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["shadowMap", "enabled"],
+    on: true,
+    off: false,
+    renderers: ["webgl", "webgpu"],
+  }),
+  // Scene `useCascadedShadowMaps`, read each frame by the WebGPU shadow pass;
+  // the first frame with it and the shadow map on creates the cascade
+  // renderer, reading the resolution and soft-shadow options then, after
+  // every dial of the stage is set.
+  switchCascadedShadowMaps: dial({
+    group: "csm",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["useCascadedShadowMaps"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
 });
 
 /** The dial names, in table order. */

@@ -264,6 +264,9 @@ interface PointCloudCache {
   auxInstanceBuffer?: GPUBuffer | null;
   auxRevisionKey?: string;
   hasAuxAttrs?: boolean;
+  // True when the aux buffer's normal lanes hold the cloud's own normals;
+  // a style alone zero-fills them.
+  hasNormals?: boolean;
   styleTranslucent?: boolean;
   shaderCode?: string | null;
   pickColorBuffer?: GPUBuffer | null;

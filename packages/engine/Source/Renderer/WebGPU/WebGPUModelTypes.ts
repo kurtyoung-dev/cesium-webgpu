@@ -658,6 +658,7 @@ export interface ModelLike {
   allowPicking?: boolean;
   debugWireframe?: boolean;
   lightsFromGltf?: PunctualLightLike[] | boolean;
+  lightColor?: Cartesian3;
   isInvisible?: () => boolean;
   featureTableId?: number;
   edgeDisplayMode?: number;

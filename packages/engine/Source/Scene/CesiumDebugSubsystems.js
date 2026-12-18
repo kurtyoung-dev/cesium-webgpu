@@ -1,3 +1,5 @@
+import reportVramBudget from "./CesiumDebugVramLedger.js";
+
 /**
  * Subsystem diagnostic, profiling, containment, cache, pick, and whole-Earth
  * water telemetry commands mixed into `window.CesiumDebug` by
@@ -834,145 +836,12 @@ export function createCesiumDebugSubsystemCommands(scene) {
     },
 
     /**
-     * Reports live estimated WebGPU / WebGL2 transient & resident VRAM budgets
-     * across scene framebuffer, FrameGraph pools, clouds, volumetric fog,
-     * ocean cascades/CDLOD, and shadow maps.
+     * Reports the GPU memory each scene pool holds, in MB: render targets,
+     * frame-graph pools, clouds, volumetric fog, shadows, terrain, 3D Tiles and
+     * the sky box. A pool with no byte source reads "not counted", never 0.
      */
     vramBudgetReport() {
-      const ctx = scene?._context;
-      const stats =
-        typeof ctx?.getRendererStatistics === "function"
-          ? ctx.getRendererStatistics()
-          : null;
-      const backend = stats !== null ? "webgpu" : "webgl2";
-      const pp =
-        scene?._alternateSceneRenderer?._postProcess ?? scene?._postProcess;
-      const fgStats =
-        typeof pp?.getFrameGraphStats === "function"
-          ? pp.getFrameGraphStats()
-          : typeof pp?.getFrameGraphStatistics === "function"
-            ? pp.getFrameGraphStatistics()
-            : (stats?.frameGraph ?? null);
-      const cloudStats = stats?.proceduralClouds ?? null;
-      const fogStats = stats?.volumetricFog ?? null;
-      const oceanStats = stats?.ocean ?? null;
-      const shadowStats = stats?.csm ?? stats?.shadows ?? null;
-
-      const w = ctx?.drawingBufferWidth ?? 1280;
-      const h = ctx?.drawingBufferHeight ?? 720;
-      const msaa = ctx?._msaaSamples ?? scene?.msaaSamples ?? 1;
-      const renderer = scene?._alternateSceneRenderer;
-      let sceneFbBytes = w * h * Math.max(1, msaa) * 16;
-      let gBufferBytes = 0;
-      let globeDepthBytes = 0;
-      let ringAllocatorBytes = 0;
-      let infraAuxBytes = 0;
-      if (renderer) {
-        const sfb = renderer._sceneFramebuffer;
-        const sfColorBpp = renderer._lastHDR ? 8 : 4;
-        const sfW = sfb?._width ?? w;
-        const sfH = sfb?._height ?? h;
-        const sfSamples = sfb?._numSamples ?? msaa;
-        sceneFbBytes = sfb?._colorTarget
-          ? sfW *
-            sfH *
-            (sfColorBpp * Math.max(1, sfSamples) +
-              (sfSamples > 1 ? sfColorBpp : 0) +
-              4 * Math.max(1, sfSamples))
-          : 0;
-        if (sfb?._idTarget) {
-          infraAuxBytes += sfW * sfH * 8;
-        }
-        if (sfb?._velocityTexture) {
-          infraAuxBytes += sfW * sfH * 4;
-        }
-        if (sfb?._refractionTexture) {
-          infraAuxBytes += sfW * sfH * sfColorBpp;
-        }
-        const gbf = scene?._view?.gBufferFramebuffer;
-        if (gbf && gbf.framebuffer && gbf._width > 0 && gbf._height > 0) {
-          const gSamples = gbf._sampleCount ?? 1;
-          gBufferBytes =
-            gbf._width * gbf._height * 8 * (1 + (gSamples > 1 ? gSamples : 0));
-        }
-        const gd = renderer._globeDepth;
-        if (gd) {
-          const gdW = gd._width ?? w;
-          const gdH = gd._height ?? h;
-          const gdSamples = gd._numSamples ?? 1;
-          if (gd._depthCopyTarget) {
-            globeDepthBytes += gdW * gdH * 4;
-          }
-          if (gd._outputTarget) {
-            globeDepthBytes +=
-              gdW * gdH * ((gd._useHdr ? 8 : 4) + 4) * Math.max(1, gdSamples);
-          }
-          if (gd._pickTarget) {
-            globeDepthBytes += gdW * gdH * 8;
-          }
-        }
-        if (ctx?._depthTexture) {
-          infraAuxBytes += w * h * 4;
-        }
-        if (ctx?._postProcessSnapshotTexture) {
-          infraAuxBytes +=
-            (ctx._postProcessSnapshotWidth ?? w) *
-            (ctx._postProcessSnapshotHeight ?? h) *
-            4;
-        }
-        if (renderer._translucentTileClassification?._depthTexture) {
-          infraAuxBytes += w * h * 12;
-        }
-        if (pp?._pingTexture) {
-          infraAuxBytes += w * h * (pp._hdr ? 8 : 4) * 2;
-        }
-        ringAllocatorBytes =
-          ctx?._uniformAllocator?.getStats?.()?.totalCapacity ?? 0;
-      }
-      const fgPoolBytes = (fgStats?.poolAllocatedTextures ?? 0) * w * h * 8;
-      const cloudBytes = cloudStats?.weatherTextureCache?.liveBytes ?? 0;
-      const fogDims = fogStats?.dimensions;
-      const fogBytes = fogDims
-        ? fogDims.width * fogDims.height * fogDims.depth * 8 * 3
-        : 0;
-      const oceanBytes = oceanStats?.estimatedVramBytes ?? 0;
-      const shadowBytes = shadowStats?.estimatedVramBytes ?? 0;
-      const totalEstimatedBytes =
-        sceneFbBytes +
-        gBufferBytes +
-        globeDepthBytes +
-        ringAllocatorBytes +
-        infraAuxBytes +
-        fgPoolBytes +
-        cloudBytes +
-        fogBytes +
-        oceanBytes +
-        shadowBytes;
-
-      const report = {
-        backend,
-        drawingBuffer: `${w}x${h} (msaa=${msaa})`,
-        sceneFbMB: Number((sceneFbBytes / (1024 * 1024)).toFixed(2)),
-        gBufferMB: Number((gBufferBytes / (1024 * 1024)).toFixed(2)),
-        globeDepthMB: Number((globeDepthBytes / (1024 * 1024)).toFixed(2)),
-        ringAllocatorMB: Number(
-          (ringAllocatorBytes / (1024 * 1024)).toFixed(2),
-        ),
-        infraAuxMB: Number((infraAuxBytes / (1024 * 1024)).toFixed(2)),
-        frameGraphPoolTextures: fgStats?.poolAllocatedTextures ?? 0,
-        frameGraphAliasedSaved: fgStats?.aliasedSavedTextures ?? 0,
-        frameGraphPoolMB: Number((fgPoolBytes / (1024 * 1024)).toFixed(2)),
-        cloudWeatherMB: Number((cloudBytes / (1024 * 1024)).toFixed(2)),
-        volumetricFogMB: Number((fogBytes / (1024 * 1024)).toFixed(2)),
-        oceanMB: Number((oceanBytes / (1024 * 1024)).toFixed(2)),
-        shadowMB: Number((shadowBytes / (1024 * 1024)).toFixed(2)),
-        totalEstimatedMB: Number(
-          (totalEstimatedBytes / (1024 * 1024)).toFixed(2),
-        ),
-        totalEstimatedBytes,
-      };
-      console.table(report);
-      return report;
+      return reportVramBudget(scene);
     },
   };
 }

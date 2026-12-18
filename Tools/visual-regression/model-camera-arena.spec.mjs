@@ -1169,7 +1169,7 @@ test("every model command variant forwards the group-0 dynamic offset", () => {
 test("WebGPUDrawCommand binds and clones dynamic offsets", () => {
   assert.match(
     drawCommandSource,
-    /passEncoder\.setBindGroup\(\s*i,\s*resolved \?\? this\.bindGroups\[i\],\s*dynamicOffsets,\s*\)/,
+    /(?:passEncoder|encoder)\.setBindGroup\(\s*i,\s*resolved \?\? this\.bindGroups\[i\],\s*dynamicOffsets,?\s*\)/,
   );
   // A derived command that dropped the offsets would silently bind offset 0,
   // i.e. another model's camera slice.

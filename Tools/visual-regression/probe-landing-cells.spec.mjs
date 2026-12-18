@@ -201,7 +201,12 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // cells of the second contributor's opt-in switches add 36 more
   // (E-SW-flow-advection, E-SW-draco-wait-for-decoder and
   // E-SW-skip-settled-scans on both renderers, the other twelve on WebGPU).
-  assert.equal(plan.length, 464);
+  // The 2D antimeridian wrap cell E-ID-2d-wrap adds one page per renderer: two.
+  // The two shadow switch cells add six (E-SW-shadow-map on both renderers,
+  // E-SW-csm on WebGPU).
+  // The white-furnace cell E-FURNACE (lib/landing-furnace-cells.mjs) adds
+  // three variant pages per renderer (sdr, hdr and locator): six.
+  assert.equal(plan.length, 478);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

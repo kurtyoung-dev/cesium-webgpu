@@ -36,6 +36,8 @@ export const SHADER_READER_ALLOWLIST = Object.freeze({
     "raw read of Subject.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/c16/comment-marker-guard.spec.mjs":
     "scope strings for the comment-marker lint (isInScope, lint-staged inputs), not reads",
+  "Tools/shader-pipeline/variant-census.spec.mjs":
+    "synthetic fixture tree for the variant census (Tiny, Broken, Leftover, Unknown, Sg, Const .wgsl in a temp tree); names no engine shader and reads none",
   "Tools/c16/comment-only-diff.spec.mjs":
     "raw read of Subject.wgsl; not a GlobeTerrain reader, owed to the DX-RAW-SHADER-READERS follow-up",
   "Tools/c16/shader-reader-oit-scope.spec.mjs":

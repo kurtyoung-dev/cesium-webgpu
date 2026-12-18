@@ -1,13 +1,13 @@
 {
  "search": "every `label:` or `label =` in packages/engine/Source (.ts and .js, no .d.ts) whose value is a template literal holding `${`; no label is built by string concatenation there",
- "sites": 323,
- "shapes": 303,
+ "sites": 324,
+ "shapes": 304,
  "shapesByExpressionKind": {
   "structural-key": 11,
   "word": 181,
   "number": 115,
   "sample-count": 15,
-  "format": 8,
+  "format": 9,
   "hex": 7,
   "tile-key": 6,
   "guid": 5
@@ -2701,6 +2701,22 @@
     "i"
    ],
    "keep": []
+  },
+  {
+   "template": "DepthResolveMSAA pipeline (${format})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDepthResolveMSAA.ts:63"
+   ],
+   "exprs": [
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "format"
+   ]
   },
   {
    "template": "DynEnvMap Capture Face ${face}",

@@ -323,11 +323,12 @@ const DENSE_TIMING_SEMANTIC_SOURCE_FILES = Object.freeze([
 ]);
 
 // The timing commands the probe calls (`CesiumDebug.gpuPassCost`,
-// `cpuPassCost`) live in CesiumDebug.js's split companion, so the current
-// contract carries it too. The superseded and legacy contracts keep the source
+// `cpuPassCost`) live in CesiumDebug.js's split companions, so the current
+// contract carries them. The superseded and legacy contracts keep the source
 // set their reports were recorded with.
 export const DENSE_TIMING_SPLIT_COMPANION_FILES = Object.freeze([
   "packages/engine/Source/Scene/CesiumDebugSubsystems.js",
+  "packages/engine/Source/Scene/CesiumDebugVramLedger.js",
 ]);
 
 export const C12_29_S5_DENSE_RAW_GENERATED_PAIRS = Object.freeze([

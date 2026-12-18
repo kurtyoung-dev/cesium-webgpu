@@ -529,18 +529,24 @@ export class WebGPURenderTarget {
    * demand-driven "resolve-on-consume" once per frame, replacing the eager
    * per-segment resolves elided via `getColorAttachments({ resolve:false })`.
    *
-   * `loadOp:"load"` preserves the accumulated MSAA color; `storeOp:"store"`
-   * is mandatory — later scene segments resume with color `loadOp:"load"`, so
-   * a `"discard"` here would destroy the accumulated scene. No depth-stencil
-   * attachment and no MRT slot 1: a pass with zero draws carries no
-   * pipeline-compat constraints, and slot-1 (G-buffer) resolves are a separate
-   * concern owned by `buildMrtSlot1Attachment`.
+   * `loadOp:"load"` preserves the accumulated MSAA color. `storeOp` defaults
+   * to `"store"`, which is mandatory while a later scene segment can resume
+   * with color `loadOp:"load"`: a `"discard"` there would destroy the
+   * accumulated scene. The frame's last resolve passes `"discard"`: the
+   * resolve target is still written, and the multisampled samples are not
+   * stored, since the next frame's first scene segment clears them. No
+   * depth-stencil attachment and no MRT slot 1: a pass with zero draws
+   * carries no pipeline-compat constraints, and slot-1 (G-buffer) resolves are
+   * a separate concern owned by `buildMrtSlot1Attachment`.
    *
+   * @param storeOp - Store op of the multisampled color attachment.
    * @returns The resolve-only descriptor, or `null` when there is no MSAA
    *   resolve target (single-sample) or the target is not single-color
    *   (conservative skip — the scene FB is single-color by construction).
    */
-  createColorResolvePassDescriptor(): GPURenderPassDescriptor | null {
+  createColorResolvePassDescriptor(
+    storeOp: GPUStoreOp = "store",
+  ): GPURenderPassDescriptor | null {
     if (this.resolveTargets.length === 0) {
       return null;
     }
@@ -556,7 +562,7 @@ export class WebGPURenderTarget {
         {
           view: this.colorAttachments[0].view,
           loadOp: "load" as const,
-          storeOp: "store" as const,
+          storeOp,
           resolveTarget: this.resolveTargets[0].view,
         },
       ],

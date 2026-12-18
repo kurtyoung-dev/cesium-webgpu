@@ -64,15 +64,85 @@ export function resolveGlobeTileMaterial<
   return built;
 }
 
+/** The camera position a frame-reuse record's preparation was made for. */
+interface PreparedCamera {
+  x: number;
+  y: number;
+  z: number;
+}
+
+const preparedCameras = new WeakMap<GlobeTileFrameReuse, PreparedCamera>();
+
+/**
+ * The renderer's frame-reuse record for a tile call of a colour pass, else
+ * null. A colour pass builds its globe commands in one synchronous loop. Pick
+ * and offscreen mini-frames (picks, ray and height queries) share its frame
+ * number but may use another camera and depth encoding, so their tiles prepare
+ * for themselves and the record forgets its preparation. With no record
+ * nothing is reused.
+ */
+function selectColourPassFrameReuse(
+  frameReuse: GlobeTileFrameReuse | undefined,
+  frameState: CesiumFrameState,
+): GlobeTileFrameReuse | null {
+  if (frameReuse === undefined) {
+    return null;
+  }
+  if (frameState.passes?.render === true) {
+    return frameReuse;
+  }
+  frameReuse.preparedFrameNumber = -1;
+  frameReuse.effectsBindGroup = null;
+  return null;
+}
+
+/**
+ * Whether the call's camera position is the one the record's preparation was
+ * made for. A new position is recorded and drops the shared effects bind
+ * group: one frame can build globe commands for two cameras (the halves of a
+ * wrapped 2D view), and the effects bind group and the ocean tier depend on
+ * the eye.
+ */
+function holdsPreparedCamera(
+  frameReuse: GlobeTileFrameReuse,
+  uniformState: CesiumUniformState,
+): boolean {
+  const position = uniformState.cameraPosition;
+  const x = position?.x ?? 0;
+  const y = position?.y ?? 0;
+  const z = position?.z ?? 0;
+  const prepared = preparedCameras.get(frameReuse);
+  if (
+    prepared !== undefined &&
+    prepared.x === x &&
+    prepared.y === y &&
+    prepared.z === z
+  ) {
+    return true;
+  }
+  if (prepared === undefined) {
+    preparedCameras.set(frameReuse, { x, y, z });
+  } else {
+    prepared.x = x;
+    prepared.y = y;
+    prepared.z = z;
+  }
+  frameReuse.effectsBindGroup = null;
+  return false;
+}
+
 /**
  * Prepares the frame context for a tile call and returns the frame's shared
- * effects bind group.
+ * effects bind group, or null when each pass of the tile asks for its own.
  *
- * The once-a-frame reuse below and the per-tile fast path serve a frame only
- * while the uniform slot pool does, that is under
- * `scene.useGlobeRenderBundles` (`reuse` is not null). Without it every tile
- * prepares the frame context, asks for its effects bind group in each pass
- * and writes its uniforms as before, and this returns null.
+ * The first tile call of a globe loop prepares the frame, and later calls
+ * reuse that preparation while its key holds: the frame number, context, tile
+ * provider, pick state, enhanced-ocean and toroidal-clipmap state, and the
+ * camera position. `reuse` is the record of `scene.useGlobeRenderBundles`,
+ * which serves every pass that builds globe commands. Without it only a colour
+ * pass reuses, through the renderer's own record. With logical counters
+ * attached, each call that skips the preparation adds one to
+ * `framePrepReuses`.
  */
 export function prepareGlobeTileFrame(
   this: WebGPUGlobeSurfaceRenderer,
@@ -83,15 +153,21 @@ export function prepareGlobeTileFrame(
   logicalCounters: WebGPUGlobeLogicalCounters | null,
   reuse: GlobeTileFrameReuse | null,
 ): GPUBindGroup | null {
-  if (
-    reuse === null ||
-    !canReuseGlobeTileFramePrep(
-      reuse,
+  const frameReuse =
+    reuse ?? selectColourPassFrameReuse(this._frameReuse, frameState);
+  // Both checks run on every call: the first keys the record for this call and
+  // the second records its camera.
+  const keyHolds =
+    frameReuse !== null &&
+    canReuseGlobeTileFramePrep(
+      frameReuse,
       frameState,
       tileProvider,
       logicalCounters,
-    )
-  ) {
+    );
+  const cameraHolds =
+    frameReuse !== null && holdsPreparedCamera(frameReuse, uniformState);
+  if (!keyHolds || !cameraHolds) {
     const prevFmtGen = this._scenePipelineFormatGeneration;
     prepareGlobeTileFrameContext.call(this, device, frameState);
     if (this._scenePipelineFormatGeneration !== prevFmtGen) {
@@ -106,25 +182,34 @@ export function prepareGlobeTileFrame(
       frameState,
     );
     this._tickOceanTier(tileProvider, frameState, uniformState);
-    if (reuse !== null) {
-      rememberGlobeTileFramePrep(reuse, tileProvider);
+    if (frameReuse !== null) {
+      rememberGlobeTileFramePrep(frameReuse, tileProvider);
     }
+  } else {
+    if (logicalCounters) {
+      logicalCounters.framePrepReuses =
+        (logicalCounters.framePrepReuses ?? 0) + 1;
+    }
+    // A tile built earlier in the loop can start the ocean fade, which asks
+    // for the next frame; the full preparation's tick would ask here.
+    this._oceanTier.requestFrame(
+      (frameState as { afterRender?: Array<() => boolean> } | null | undefined)
+        ?.afterRender,
+    );
   }
 
-  // One effects bind group for the frame's tiles, under the switch only;
-  // null leaves each pass to ask for its own.
-  const frameEffectsBindGroup =
-    reuse === null
-      ? null
-      : resolveSharedGlobeFrameEffects(
-          reuse,
-          this,
-          device,
-          frameState,
-          tileProvider,
-          uniformState,
-        );
-  return frameEffectsBindGroup;
+  // One effects bind group for the loop's tiles while a record serves; null
+  // leaves each pass to ask for its own.
+  return frameReuse === null
+    ? null
+    : resolveSharedGlobeFrameEffects(
+        frameReuse,
+        this,
+        device,
+        frameState,
+        tileProvider,
+        uniformState,
+      );
 }
 
 /**

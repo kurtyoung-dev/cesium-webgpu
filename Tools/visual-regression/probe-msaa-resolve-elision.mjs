@@ -58,7 +58,14 @@ async function launch() {
 
 // Bucketed beginRenderPass counter, installed BEFORE any GPU work.
 const INIT = () => {
-  window.__rc = { slot0: 0, slot1: 0, total: 0, demand: 0, labels: [] };
+  window.__rc = {
+    slot0: 0,
+    slot1: 0,
+    total: 0,
+    demand: 0,
+    labels: [],
+    demandStoreOps: [],
+  };
   const proto = GPUCommandEncoder.prototype;
   const orig = proto.beginRenderPass;
   proto.beginRenderPass = function (desc) {
@@ -74,7 +81,12 @@ const INIT = () => {
         }
       }
       const label = desc && desc.label ? String(desc.label) : "";
-      if (label.indexOf("_demand_resolve") >= 0) window.__rc.demand++;
+      if (label.indexOf("_demand_resolve") >= 0) {
+        window.__rc.demand++;
+        // The store op of the multisampled color: the frame's last demand
+        // resolve discards it, every earlier one stores it.
+        window.__rc.demandStoreOps.push(String(atts[0] && atts[0].storeOp));
+      }
     } catch (e) {
       /* never break rendering */
     }
@@ -129,7 +141,14 @@ async function countOneFrame(page) {
     s.requestRender();
     s.render();
     await new Promise((r) => requestAnimationFrame(r));
-    window.__rc = { slot0: 0, slot1: 0, total: 0, demand: 0, labels: [] };
+    window.__rc = {
+      slot0: 0,
+      slot1: 0,
+      total: 0,
+      demand: 0,
+      labels: [],
+      demandStoreOps: [],
+    };
     s.requestRender();
     s.render();
     const rc = JSON.parse(JSON.stringify(window.__rc));
@@ -275,6 +294,13 @@ async function diff(page, a, b) {
     "MSAA4 POST scene-COLOR resolves === exactly 1 (demand pass)",
     post.rc.slot0 === 1 && post.rc.demand === 1,
     `slot0=${post.rc.slot0} demand=${post.rc.demand}`,
+  );
+  check(
+    "MSAA4 POST the frame's last demand resolve discards the samples",
+    post.rc.demandStoreOps.length > 0 &&
+      post.rc.demandStoreOps[post.rc.demandStoreOps.length - 1] === "discard" &&
+      post.rc.demandStoreOps.slice(0, -1).every((op) => op === "store"),
+    `storeOps=${post.rc.demandStoreOps.join(",")}`,
   );
   // Slot-1 (G-buffer) resolves must be PRESERVED (not eliminated) — my change
   // touches only colorAttachments[0]; `buildMrtSlot1Attachment` is untouched.

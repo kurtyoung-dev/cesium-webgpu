@@ -406,6 +406,8 @@ const POINT_CLOUD_DATES = [
  * positions, colours and oct-encoded normals, around the same RTC centre, so
  * the same framing holds. `TimeDynamicPointCloud` makes each frame a legacy
  * `PointCloud`, so both renderers decode and shade its normals on that path.
+ * `zero-normals` draws a frame built in the page (`zeroNormalPointCloudUri`):
+ * float normals, half of them zero, around the same RTC centre.
  * `params.pointCloudEdl` (default true) turns eye-dome lighting on or off.
  */
 const POINT_CLOUD_FRAME_SETS = Object.freeze({
@@ -416,6 +418,10 @@ const POINT_CLOUD_FRAME_SETS = Object.freeze({
   "draco-normals": new Array(5).fill(
     "/Apps/SampleData/Cesium3DTiles/PointCloud/PointCloudDraco/pointCloudDraco.pnts",
   ),
+  // Built on first read: this file runs for every subsystem scene.
+  get "zero-normals"() {
+    return new Array(5).fill(zeroNormalPointCloudUri());
+  },
 });
 
 /**
@@ -429,6 +435,80 @@ const POINT_CLOUD_SPHERE = new Cesium.BoundingSphere(
   new Cesium.Cartesian3(1215012.9, -4736312.85, 4081606.1),
   4.1,
 );
+
+/**
+ * A point cloud tile (`.pnts`, version 1) as a data URI, so the scene stays
+ * offline: 4,096 light grey points on a 3 m sphere around the sample's centre
+ * (RTC_CENTER), with float normals (NORMAL) pointing out of the sphere, except
+ * on its western half, where every normal is (0, 0, 0), as scanners write for
+ * a point without one. WebGL shades a zero normal at the 0.4 ambient floor.
+ */
+function zeroNormalPointCloudUri() {
+  const pointsLength = 4096;
+  const radius = 3.0;
+  const enu = Cesium.Transforms.eastNorthUpToFixedFrame(
+    POINT_CLOUD_SPHERE.center,
+  );
+  const rotation = Cesium.Matrix4.getMatrix3(enu, new Cesium.Matrix3());
+  const positions = new Float32Array(pointsLength * 3);
+  const colors = new Uint8Array(pointsLength * 3).fill(230);
+  const normals = new Float32Array(pointsLength * 3);
+  const local = new Cesium.Cartesian3();
+  const fixed = new Cesium.Cartesian3();
+  const goldenAngle = Math.PI * (3.0 - Math.sqrt(5.0));
+  for (let i = 0; i < pointsLength; i++) {
+    // A Fibonacci sphere in east-north-up, turned into the tile's frame.
+    const up = 1.0 - (2.0 * (i + 0.5)) / pointsLength;
+    const ring = Math.sqrt(1.0 - up * up);
+    local.x = Math.cos(goldenAngle * i) * ring;
+    local.y = Math.sin(goldenAngle * i) * ring;
+    local.z = up;
+    Cesium.Matrix3.multiplyByVector(rotation, local, fixed);
+    positions[i * 3] = fixed.x * radius;
+    positions[i * 3 + 1] = fixed.y * radius;
+    positions[i * 3 + 2] = fixed.z * radius;
+    if (local.x >= 0.0) {
+      normals[i * 3] = fixed.x;
+      normals[i * 3 + 1] = fixed.y;
+      normals[i * 3 + 2] = fixed.z;
+    }
+  }
+  const center = POINT_CLOUD_SPHERE.center;
+  let featureTableJson = JSON.stringify({
+    POINTS_LENGTH: pointsLength,
+    RTC_CENTER: [center.x, center.y, center.z],
+    POSITION: { byteOffset: 0 },
+    RGB: { byteOffset: pointsLength * 12 },
+    NORMAL: { byteOffset: pointsLength * 15 },
+  });
+  // The binary body starts on an 8-byte boundary after the 28-byte header.
+  while ((28 + featureTableJson.length) % 8 !== 0) {
+    featureTableJson += " ";
+  }
+  const binaryLength = pointsLength * 27;
+  const byteLength = 28 + featureTableJson.length + binaryLength;
+  const bytes = new Uint8Array(byteLength);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x70, 0x6e, 0x74, 0x73], 0); // magic "pnts"
+  view.setUint32(4, 1, true);
+  view.setUint32(8, byteLength, true);
+  view.setUint32(12, featureTableJson.length, true);
+  view.setUint32(16, binaryLength, true);
+  for (let i = 0; i < featureTableJson.length; i++) {
+    bytes[28 + i] = featureTableJson.charCodeAt(i);
+  }
+  let offset = 28 + featureTableJson.length;
+  bytes.set(new Uint8Array(positions.buffer), offset);
+  offset += pointsLength * 12;
+  bytes.set(colors, offset);
+  offset += pointsLength * 3;
+  bytes.set(new Uint8Array(normals.buffer), offset);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `data:application/octet-stream;base64,${btoa(binary)}`;
+}
 
 async function setUpPointCloudScene(
   sceneName,

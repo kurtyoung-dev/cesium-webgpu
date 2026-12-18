@@ -131,7 +131,8 @@ try {
     );
 
     // enumerate nodes and add options
-    const options = Object.keys(model._nodesByName).map(function (nodeName) {
+    const nodeNames = Array.from(model._nodesByName.keys());
+    const options = nodeNames.map(function (nodeName) {
       return {
         text: nodeName,
         onselect: function () {

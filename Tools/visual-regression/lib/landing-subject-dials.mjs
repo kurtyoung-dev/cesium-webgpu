@@ -3,7 +3,7 @@
  * billboards of a CloudCollection, a classification primitive over the
  * tileset and a label, built on the staged page from repository data, awaited until each
  * is ready and read back with what the camera sees of it.
- * @purpose Dial piece for the landing stage (through lib/landing-stage-extensions.mjs): `SUBJECT_DIALS` (model with its optional silhouette, tileset, cumulusClouds, classification, label), the Node-side check `subjectDialViolations` (shapes, finite numbers, colours in [0, 1], a label text of 1 to 64 characters, local /Apps/SampleData/ URLs only, a classification only over a tileset), `subjectPayload` (the JSON-safe payload, a model's URL defaulting to the rig's `asset`) and `applySubjectDials`, which adds every subject in the page, renders frames at the pinned clock until each is ready or the frame cap, and records one {requested, observed, applied, reason?} row per dial: the model's and the tileset's readiness, the tileset's selected tiles and commands, the cloud collection's length and readiness, the classification primitive's readiness, the label collection's length and laid-out state, and for each whether its bounding sphere is inside the view frustum with its centre on the canvas.
+ * @purpose Dial piece for the landing stage (through lib/landing-stage-extensions.mjs): `SUBJECT_DIALS` (model with its optional silhouette and lighting - image-based lighting from local data, the dynamic environment map's switch, the scene light's intensity and the model's own light colour, each read back -, tileset, cumulusClouds, classification, label), the Node-side check `subjectDialViolations` (shapes, finite numbers, colours in [0, 1], a label text of 1 to 64 characters, local /Apps/SampleData/ URLs only, a classification only over a tileset), `subjectPayload` (the JSON-safe payload, a model's URL defaulting to the rig's `asset`) and `applySubjectDials`, which adds every subject in the page, renders frames at the pinned clock until each is ready or the frame cap, and records one {requested, observed, applied, reason?} row per dial: the model's and the tileset's readiness, the tileset's selected tiles and commands, the cloud collection's length and readiness, the classification primitive's readiness, the label collection's length and laid-out state, and for each whether its bounding sphere is inside the view frustum with its centre on the canvas.
  * @status ACTIVE
  *
  * THE DIALS. On a rig or a variant, each optional; `null` declares the subject
@@ -13,6 +13,19 @@
  *   up axis, default 0; `url` defaults to the rig's `asset`; `silhouetteSize`
  *   in pixels, default 0, and `silhouetteColor` `[r, g, b, a]`, the model's
  *   own silhouette options). One `Model.fromGltfAsync` at that pose.
+ *   Lighting, each optional: `imageBasedLighting` `{sphericalHarmonicCoefficients?,
+ *   specularEnvironmentMaps?, imageBasedLightingFactor?}` (nine `[r, g, b]`
+ *   triples; a `.ktx2` file under `/Apps/SampleData/`; `[diffuse, specular]`
+ *   in [0, 1]), the model's own `ImageBasedLighting`; `environmentMapEnabled`
+ *   (the model's dynamic environment map on or off); `sceneLightIntensity`
+ *   (the scene's light replaced, before the model is added, by a
+ *   `DirectionalLight` of that intensity, so 0 removes the direct term on
+ *   both renderers); `lightColor` (`[r, g, b]`, non-negative, the
+ *   model's own `lightColor`, which replaces the scene light's colour for
+ *   this model). The row reads each back (the frame's light intensity,
+ *   the manager's switch, the coefficient count, the specular cube ready,
+ *   the model's light colour) and the model is ready only once a
+ *   requested specular cube is.
  * - `tileset`: `{url, maximumScreenSpaceError?}`. One `Cesium3DTileset.fromUrl`.
  * - `cumulusClouds`: `{clouds: [{lon, lat, height, scale: [x, y],
  *   maximumSize: [x, y, z], slice, brightness}], noiseDetail?}`. One
@@ -93,6 +106,80 @@ function listViolations(at, list, check) {
   );
 }
 
+/** The fields a model dial's `imageBasedLighting` may carry. */
+const MODEL_IBL_FIELDS = Object.freeze([
+  "sphericalHarmonicCoefficients",
+  "specularEnvironmentMaps",
+  "imageBasedLightingFactor",
+]);
+
+/**
+ * PURE. What is wrong with a model dial's lighting fields; empty when nothing
+ * is or when it declares none.
+ *
+ * @param {Record<string, unknown>} model
+ * @returns {string[]}
+ */
+function modelLightingViolations(model) {
+  const out = [];
+  if (
+    model.sceneLightIntensity !== undefined &&
+    !(isNumber(model.sceneLightIntensity) && model.sceneLightIntensity >= 0)
+  ) {
+    out.push("model.sceneLightIntensity must be a non-negative number");
+  }
+  if (
+    model.environmentMapEnabled !== undefined &&
+    typeof model.environmentMapEnabled !== "boolean"
+  ) {
+    out.push("model.environmentMapEnabled must be true or false");
+  }
+  if (
+    model.lightColor !== undefined &&
+    !(isVector(model.lightColor, 3) && model.lightColor.every((c) => c >= 0))
+  ) {
+    out.push("model.lightColor must be three non-negative numbers");
+  }
+  const ibl = model.imageBasedLighting;
+  if (ibl === undefined) {
+    return out;
+  }
+  if (!isObject(ibl)) {
+    out.push("model.imageBasedLighting must be an object");
+    return out;
+  }
+  for (const key of Object.keys(ibl)) {
+    if (!MODEL_IBL_FIELDS.includes(key)) {
+      out.push(`model.imageBasedLighting.${key} is not a lighting field`);
+    }
+  }
+  const sh = ibl.sphericalHarmonicCoefficients;
+  if (
+    sh !== undefined &&
+    !(Array.isArray(sh) && sh.length === 9 && sh.every((c) => isVector(c, 3)))
+  ) {
+    out.push(
+      "model.imageBasedLighting.sphericalHarmonicCoefficients must be nine [r, g, b] triples",
+    );
+  }
+  const maps = ibl.specularEnvironmentMaps;
+  if (maps !== undefined && !(isLocalAsset(maps) && /\.ktx2$/i.test(maps))) {
+    out.push(
+      "model.imageBasedLighting.specularEnvironmentMaps must name a .ktx2 file under /Apps/SampleData/",
+    );
+  }
+  const factor = ibl.imageBasedLightingFactor;
+  if (
+    factor !== undefined &&
+    !(isVector(factor, 2) && factor.every((c) => c >= 0 && c <= 1))
+  ) {
+    out.push(
+      "model.imageBasedLighting.imageBasedLightingFactor must be two numbers in [0, 1]",
+    );
+  }
+  return out;
+}
+
 /**
  * PURE. What is wrong with a rig's subject dials; empty when nothing is.
  *
@@ -146,6 +233,7 @@ export function subjectDialViolations(subjects, rig = {}) {
     ) {
       reasons.push("model.silhouetteColor must be four numbers in [0, 1]");
     }
+    reasons.push(...modelLightingViolations(model));
     out.push(...reasons.map((r) => `model (${r})`));
   }
   if (tileset) {
@@ -288,9 +376,50 @@ export async function pageApplySubjectDials(input) {
         0,
         0,
       );
+      if (m.sceneLightIntensity !== undefined) {
+        scene.light = new C.DirectionalLight({
+          direction: new C.Cartesian3(0, 0, -1),
+          intensity: m.sceneLightIntensity,
+        });
+      }
+      const ibl = m.imageBasedLighting;
       built.model = scene.primitives.add(
         await C.Model.fromGltfAsync({
           url: assetUrl(m.url),
+          ...(m.lightColor === undefined
+            ? {}
+            : { lightColor: new C.Cartesian3(...m.lightColor) }),
+          ...(m.environmentMapEnabled === undefined
+            ? {}
+            : { environmentMapOptions: { enabled: m.environmentMapEnabled } }),
+          ...(ibl === undefined
+            ? {}
+            : {
+                imageBasedLighting: new C.ImageBasedLighting({
+                  ...(ibl.sphericalHarmonicCoefficients === undefined
+                    ? {}
+                    : {
+                        sphericalHarmonicCoefficients:
+                          ibl.sphericalHarmonicCoefficients.map(
+                            (c) => new C.Cartesian3(...c),
+                          ),
+                      }),
+                  ...(ibl.specularEnvironmentMaps === undefined
+                    ? {}
+                    : {
+                        specularEnvironmentMaps: assetUrl(
+                          ibl.specularEnvironmentMaps,
+                        ),
+                      }),
+                  ...(ibl.imageBasedLightingFactor === undefined
+                    ? {}
+                    : {
+                        imageBasedLightingFactor: new C.Cartesian2(
+                          ...ibl.imageBasedLightingFactor,
+                        ),
+                      }),
+                }),
+              }),
           modelMatrix: C.Transforms.headingPitchRollToFixedFrame(position, hpr),
           scale: m.scale ?? 1,
           ...(m.silhouetteSize === undefined
@@ -394,7 +523,13 @@ export async function pageApplySubjectDials(input) {
   }
 
   const readiness = {
-    model: (p) => p.ready === true,
+    // A requested specular cube loads after the model is ready; the model
+    // is ready only once the cube is, on either renderer.
+    model: (p) =>
+      p.ready === true &&
+      (subjects.model?.imageBasedLighting?.specularEnvironmentMaps ===
+        undefined ||
+        p.imageBasedLighting?.specularEnvironmentCubeMap?.ready === true),
     tileset: (p) =>
       p.tilesLoaded === true && p.statistics.numberOfTilesWithContentReady > 0,
     // WebGL bakes the noise texture in a compute command and sets `_ready`;
@@ -446,6 +581,60 @@ export async function pageApplySubjectDials(input) {
   const spheresIn = (list, extentOf) =>
     list.map((s) => inFrame(sphereOf(s, extentOf(s))));
 
+  // The model's lighting fields read back: the frame's light intensity, the
+  // dynamic environment map's switch, the coefficient count and the
+  // specular cube's readiness. Null when the model declares none.
+  const modelLighting = (p, m) => {
+    if (
+      m.sceneLightIntensity === undefined &&
+      m.environmentMapEnabled === undefined &&
+      m.imageBasedLighting === undefined &&
+      m.lightColor === undefined
+    ) {
+      return null;
+    }
+    const ibl = p.imageBasedLighting;
+    const shOf = ibl?.sphericalHarmonicCoefficients;
+    const lc = p.lightColor;
+    const out = {
+      sceneLightIntensity: scene.light?.intensity,
+      environmentMapEnabled: p.environmentMapManager?.enabled,
+      sphericalHarmonics: Array.isArray(shOf) ? shOf.length : 0,
+      specularReady: ibl?.specularEnvironmentCubeMap?.ready === true,
+      lightColor: lc ? [lc.x, lc.y, lc.z] : null,
+      mismatch: [],
+    };
+    if (
+      m.lightColor !== undefined &&
+      JSON.stringify(out.lightColor) !== JSON.stringify(m.lightColor)
+    ) {
+      out.mismatch.push("lightColor");
+    }
+    if (
+      m.sceneLightIntensity !== undefined &&
+      out.sceneLightIntensity !== m.sceneLightIntensity
+    ) {
+      out.mismatch.push("sceneLightIntensity");
+    }
+    if (
+      m.environmentMapEnabled !== undefined &&
+      out.environmentMapEnabled !== m.environmentMapEnabled
+    ) {
+      out.mismatch.push("environmentMapEnabled");
+    }
+    const askedIbl = m.imageBasedLighting ?? {};
+    if (
+      askedIbl.sphericalHarmonicCoefficients !== undefined &&
+      out.sphericalHarmonics !== 9
+    ) {
+      out.mismatch.push("sphericalHarmonicCoefficients");
+    }
+    if (askedIbl.specularEnvironmentMaps !== undefined && !out.specularReady) {
+      out.mismatch.push("specularEnvironmentMaps");
+    }
+    return out;
+  };
+
   const dials = {};
   for (const key of Object.keys(subjects)) {
     const requested = subjects[key];
@@ -464,8 +653,12 @@ export async function pageApplySubjectDials(input) {
     let visible;
     if (key === "model") {
       const view = ready ? inFrame(p.boundingSphere) : inFrame(null);
-      observed = { ready, ...view };
-      visible = view.inFrustum && view.onCanvas;
+      const lighting = modelLighting(p, requested);
+      observed = { ready, ...view, ...(lighting ? { lighting } : {}) };
+      visible =
+        view.inFrustum &&
+        view.onCanvas &&
+        (lighting === null || lighting.mismatch.length === 0);
     } else if (key === "tileset") {
       const s = p.statistics;
       const view = inFrame(p.boundingSphere);
@@ -522,7 +715,9 @@ export async function pageApplySubjectDials(input) {
         ? {}
         : {
             reason: ready
-              ? "the subject is ready but not in the frame"
+              ? observed?.lighting?.mismatch?.length > 0
+                ? `the model's lighting did not read back: ${observed.lighting.mismatch.join(", ")}`
+                : "the subject is ready but not in the frame"
               : `the subject was not ready after ${frames} frames`,
           }),
     };

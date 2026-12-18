@@ -1,5 +1,5 @@
 // Unified cloud field morphology, vertical height gradients, weather channels,
-// and Wave 4/5 extension seams (3-Ring Toroidal Clipmap + Nubis3 Storm Stamps).
+// and extension seams (3-Ring Toroidal Clipmap + Nubis3 Storm Stamps).
 // All directional morphology (fibrous streaks, mammatus, lenticularis,
 // asperitas, Kelvin-Helmholtz billows, arcus, virga) projects onto true local
 // ENU via `cloudProjectEnuCoord` from CloudGeometryENU.wgsl.
@@ -318,7 +318,7 @@ fn decodeWeatherChannels(gba: vec3<f32>, deckThickness: f32) -> WeatherChannels 
 }
 //>>endif
 
-// Extension seams for Wave 4 (Toroidal 3D Cloud Clipmap) and Wave 5 (Nubis3
+// Extension seams for the Toroidal 3D Cloud Clipmap and the stamps (Nubis3
 // Hero Storm & Vortex Stamps). Bound on @group(1) whenever CLOUD_TOROIDAL_CLIPMAP
 // is set, leaving @group(0) byte-identical for all legacy and compute variants.
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP

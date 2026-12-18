@@ -648,6 +648,8 @@ const INTENTIONAL_POST_SPLIT_MEMBERS = {
     "Round 5 lazy scene render pass resumption before depth plane draw",
   "WebGPUSceneRenderer.gpuCullCommands":
     "Round 6 Step 3 (A1) FP64 RTE frustum culling upload helper unification",
+  "WebGPUSceneRenderer._ensureSceneColorResolved":
+    "The post-frustum chain's last resolve passes finalResolve so the multisampled color is discarded",
   "WebGPUSceneRenderer.gpuCullCommandsForTranslucent":
     "Horizon 0.2b per-frustum translucent culler pool and readback-in-flight guard",
   "WebGPURenderPipelineCache.getPipeline":

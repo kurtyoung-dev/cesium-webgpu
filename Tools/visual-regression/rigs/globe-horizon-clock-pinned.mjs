@@ -1,6 +1,6 @@
-// Rig record for "globe-horizon-clock-pinned": the clock-pinned twin of the wave-end scene "globe-horizon", held out of scenes.json until its baselines exist.
+// Rig record for "globe-horizon-clock-pinned": the clock-pinned twin of the wave-end scene "globe-horizon", absorbed by it: globe-horizon pins this instant itself, so this rig never enters scenes.json.
 //
-// @purpose Rig record for "globe-horizon-clock-pinned", the clock-pinned twin of the wave-end scene "globe-horizon" (held out of scenes.json until its baselines exist): globe-horizon with both viewers' clocks pinned to a stated daylit instant (local solar noon over the camera), so the historical gates and a PNG reading see the coast in daylight on every run.
+// @purpose Rig record for "globe-horizon-clock-pinned", the clock-pinned twin of the wave-end scene "globe-horizon", absorbed by it (globe-horizon pins this instant itself, so this rig never enters scenes.json): globe-horizon with both viewers' clocks pinned to a stated daylit instant (local solar noon over the camera), so the historical gates and a PNG reading see the coast in daylight on every run.
 // @status ACTIVE
 //
 // WHY A TWIN (round 5, K5-5; Calenhad N7). "globe-horizon" follows the wall
@@ -13,14 +13,13 @@
 // deliberate, reviewed baseline-refresh commit (R-2026-08-29-2), not by the
 // lane that declared it.
 //
-// HELD OUT OF scenes.json. No scene enters scenes.json without its reviewed
-// baselines (cloud-scenes-contract.spec.mjs: a scene without them makes
-// capture-and-diff report NON_CERTIFYING and exit 1 by construction), so this
-// rig is tagged "globe", not "wave-end", and generateScenesJson does not see
-// it. The refresh commit adds the "wave-end" tag, regenerates scenes.json
-// (the entry lands directly after its original), captures the baselines with
-// --update and reviews them, all in one commit; landing-rigs.spec.mjs R9
-// asserts that regeneration moves nothing else.
+// ABSORBED, NEVER PROMOTED. The wave-end rig "globe-horizon" now pins this
+// instant through the same setup, so this rig renders exactly what
+// globe-horizon renders. Do not tag it "wave-end": that would add
+// globe-horizon to scenes.json a second time under another name, and
+// landing-rigs.spec.mjs R9 fails any two wave-end rigs that render the same
+// scene. It stays as the record of how the instant was chosen (R9 checks
+// its solar-noon rule).
 //
 // ORDER. capture-and-diff applies every scene of a sweep to ONE page, so a
 // scene inherits what earlier scenes left (the subsystem scenes hide the globe;

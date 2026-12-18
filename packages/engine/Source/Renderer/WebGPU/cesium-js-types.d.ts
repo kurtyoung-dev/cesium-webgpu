@@ -356,6 +356,12 @@ interface CesiumFrameState {
   camera: CesiumCamera | undefined;
   cameraUnderground: boolean;
   useCascadedShadowMaps: boolean;
+  /**
+   * Whether cascades 2 and 3 may reuse their last depth layer on frames their
+   * amortized schedule skips. Published by `Scene.updateFrameState`; false
+   * whenever `useCascadedShadowMaps` is false.
+   */
+  amortizeFarShadowCascades: boolean;
   globeVisible: boolean;
   globeTranslucencyState: CesiumGlobeTranslucencyState | undefined;
   cullingVolume: CesiumOpaqueCullingVolume;
@@ -1242,6 +1248,12 @@ interface CesiumScene {
    * Defaults to true when omitted.
    */
   readonly cascadedShadowMapSoftShadows?: boolean;
+  /**
+   * Whether the far cascades may reuse their last depth layer while this
+   * frame's cascade box lies inside the one it was drawn with. Read every
+   * frame through the frame state. Defaults to false when omitted.
+   */
+  readonly cascadedShadowMapAmortizeFarCascades?: boolean;
   readonly weather: CesiumWeatherConfig | undefined;
   readonly snapshotMode:
     | {

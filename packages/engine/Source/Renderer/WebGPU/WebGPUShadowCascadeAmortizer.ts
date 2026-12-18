@@ -189,3 +189,107 @@ export class WebGPUShadowCascadeAmortizer {
     return this._states.get(cascadeIndex);
   }
 }
+
+// Scratch for `isCascadeBoxWithin`: the two linear parts (row-major), the
+// inverse of the current one, their product and two reference-point NDCs.
+const _linearCurrent = new Float64Array(9);
+const _linearPinned = new Float64Array(9);
+const _inverseCurrent = new Float64Array(9);
+const _carry = new Float64Array(9);
+const _ndcCurrent = new Float64Array(3);
+const _ndcPinned = new Float64Array(3);
+
+function isOrthographic(vp: ArrayLike<number>): boolean {
+  return vp[3] === 0 && vp[7] === 0 && vp[11] === 0 && vp[15] === 1;
+}
+
+/**
+ * Whether the orthographic cascade box drawn with `currentVP` lies inside the
+ * box drawn with `pinnedVP`. Both are column-major world-space light VPs with
+ * NDC x and y in -1..1 and depth in 0..1. The eight NDC corners of the current
+ * box are carried into the pinned box's NDC through one reference point near
+ * the boxes (`referenceWC`) and the pinned linear part times the inverse of
+ * the current one, so the Earth-scale translations enter only at that point
+ * and two bit-identical matrices give corners exactly on the box.
+ *
+ * @param currentVP This frame's world-space light VP.
+ * @param pinnedVP The world-space light VP the kept layer was drawn with.
+ * @param referenceWC A world point near both boxes, such as the cascade
+ *   sphere centre.
+ * @param tolerance Allowed overhang in the pinned box's NDC units.
+ */
+export function isCascadeBoxWithin(
+  currentVP: ArrayLike<number>,
+  pinnedVP: ArrayLike<number>,
+  referenceWC: ArrayLike<number>,
+  tolerance = 1.0e-6,
+): boolean {
+  if (!isOrthographic(currentVP) || !isOrthographic(pinnedVP)) {
+    return false;
+  }
+  const qx = referenceWC[0];
+  const qy = referenceWC[1];
+  const qz = referenceWC[2];
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      _linearCurrent[row * 3 + col] = currentVP[col * 4 + row];
+      _linearPinned[row * 3 + col] = pinnedVP[col * 4 + row];
+    }
+    _ndcCurrent[row] =
+      currentVP[row] * qx +
+      currentVP[4 + row] * qy +
+      currentVP[8 + row] * qz +
+      currentVP[12 + row];
+    _ndcPinned[row] =
+      pinnedVP[row] * qx +
+      pinnedVP[4 + row] * qy +
+      pinnedVP[8 + row] * qz +
+      pinnedVP[12 + row];
+  }
+
+  // Inverse of the current linear part: adjugate over determinant.
+  const m = _linearCurrent;
+  const c00 = m[4] * m[8] - m[5] * m[7];
+  const c01 = m[5] * m[6] - m[3] * m[8];
+  const c02 = m[3] * m[7] - m[4] * m[6];
+  const det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+  if (!(Math.abs(det) > 0)) {
+    return false;
+  }
+  const inv = _inverseCurrent;
+  inv[0] = c00 / det;
+  inv[1] = (m[2] * m[7] - m[1] * m[8]) / det;
+  inv[2] = (m[1] * m[5] - m[2] * m[4]) / det;
+  inv[3] = c01 / det;
+  inv[4] = (m[0] * m[8] - m[2] * m[6]) / det;
+  inv[5] = (m[2] * m[3] - m[0] * m[5]) / det;
+  inv[6] = c02 / det;
+  inv[7] = (m[1] * m[6] - m[0] * m[7]) / det;
+  inv[8] = (m[0] * m[4] - m[1] * m[3]) / det;
+  for (let row = 0; row < 3; row++) {
+    for (let col = 0; col < 3; col++) {
+      _carry[row * 3 + col] =
+        _linearPinned[row * 3] * inv[col] +
+        _linearPinned[row * 3 + 1] * inv[3 + col] +
+        _linearPinned[row * 3 + 2] * inv[6 + col];
+    }
+  }
+
+  for (let corner = 0; corner < 8; corner++) {
+    const dx = (corner & 1 ? 1 : -1) - _ndcCurrent[0];
+    const dy = (corner & 2 ? 1 : -1) - _ndcCurrent[1];
+    const dz = (corner & 4 ? 1 : 0) - _ndcCurrent[2];
+    const x = _ndcPinned[0] + _carry[0] * dx + _carry[1] * dy + _carry[2] * dz;
+    const y = _ndcPinned[1] + _carry[3] * dx + _carry[4] * dy + _carry[5] * dz;
+    const z = _ndcPinned[2] + _carry[6] * dx + _carry[7] * dy + _carry[8] * dz;
+    if (
+      Math.abs(x) > 1 + tolerance ||
+      Math.abs(y) > 1 + tolerance ||
+      z < -tolerance ||
+      z > 1 + tolerance
+    ) {
+      return false;
+    }
+  }
+  return true;
+}

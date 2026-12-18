@@ -1,7 +1,7 @@
 /**
  * The opt-in page readers of the landing probe (`--readers`): numbers read
  * from the live page into the page record, never from source.
- * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs) and workers and requests (the workers a page constructed and the requests it made, as classes; lib/landing-request-census.mjs; the three of pipeline-keys, workers and requests also run on every identity cell's pages); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
+ * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs) and workers and requests (the workers a page constructed and the requests it made, as classes; lib/landing-request-census.mjs; the three of pipeline-keys, workers and requests also run on every identity cell's pages) and encoder-calls (the calls on the page's render-pass, compute-pass and render-bundle encoders per method per frame, over frames it renders after the capture; lib/encoder-call-counter.mjs); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
  * @status ACTIVE
  *
  * THE CONTRACT. A reader is off unless named in `--readers` (or switched on by
@@ -38,6 +38,13 @@ import {
   readRequestCensus,
   readWorkerObservations,
 } from "./landing-request-census.mjs";
+import {
+  ENCODER_CALLS_READER,
+  ENCODER_CALL_COUNTER_INIT_SOURCE,
+  ENCODER_CALL_FRAMES,
+  buildEncoderCallsRecord,
+  pageReadEncoderCalls,
+} from "./encoder-call-counter.mjs";
 import { ProbeRefusal } from "./probe-runtime.mjs";
 
 /** The reader names `--readers` accepts, in the order their records are read. */
@@ -51,6 +58,7 @@ export const READER_NAMES = Object.freeze([
   ENGINE_TELEMETRY_READER,
   WORKERS_READER,
   REQUESTS_READER,
+  ENCODER_CALLS_READER,
 ]);
 
 /**
@@ -977,6 +985,7 @@ export const READER_PAGE_FUNCTIONS = Object.freeze({
   pageSampleCloudPassCounts,
   pageReadAutoLayouts,
   pageReadPipelineKeys,
+  pageReadEncoderCalls,
 });
 
 /**
@@ -993,6 +1002,9 @@ export function readerInitSources(readers) {
   }
   if (readers.includes("auto-layouts")) {
     sources.push(AUTO_LAYOUT_INIT_SOURCE);
+  }
+  if (readers.includes(ENCODER_CALLS_READER)) {
+    sources.push(ENCODER_CALL_COUNTER_INIT_SOURCE);
   }
   return sources;
 }
@@ -1075,6 +1087,13 @@ export async function readCaptureReaders(page, readers) {
   }
   if (readers.includes(REQUESTS_READER)) {
     out.requests = readRequestCensus(page);
+  }
+  if (readers.includes(ENCODER_CALLS_READER)) {
+    out.encoderCalls = buildEncoderCallsRecord(
+      await page.evaluate(pageReadEncoderCalls, {
+        frames: ENCODER_CALL_FRAMES,
+      }),
+    );
   }
   return out;
 }

@@ -272,13 +272,25 @@ export function resumeSceneRendererPass(
  *
  * The resolve is a raw zero-draw pass on the frame command encoder (mirrors
  * `WebGPUSceneFramebuffer._clearTarget`) so it never touches the context's
- * tracked pass state (`_activePassTarget` / canvas-demand bookkeeping).
+ * tracked pass state (`_activePassTarget` / canvas-demand bookkeeping). It
+ * still takes timestamp writes from the context, so per-pass GPU timing
+ * reports the MSAA resolve under the descriptor's label.
+ *
+ * A resolve that a later scene segment can follow keeps the multisampled
+ * color (`storeOp:"store"`), because that segment resumes with
+ * `loadOp:"load"`. The post-frustum chain's resolve is the last one of the
+ * frame: nothing loads the multisampled color again before the next frame's
+ * first segment clears it, so it passes `finalResolve` and the samples are
+ * discarded after the resolve instead of being written back.
  *
  * @param context - The active WebGPU context.
+ * @param finalResolve - Whether no scene segment follows this resolve in
+ *   the frame.
  */
 export function ensureSceneRendererColorResolved(
   host: WebGPUSceneRenderer,
   context: WebGPUContext,
+  finalResolve = false,
 ): void {
   if (context._sceneColorResolveElisionEnabled !== true) {
     // Kill switch off — the open sites baked eager resolveTargets, so the
@@ -292,7 +304,9 @@ export function ensureSceneRendererColorResolved(
     return;
   }
   const colorTarget = host._sceneFramebuffer?.colorTarget;
-  const desc = colorTarget?.createColorResolvePassDescriptor?.();
+  const desc = colorTarget?.createColorResolvePassDescriptor?.(
+    finalResolve ? "discard" : "store",
+  );
   if (!desc) {
     // No resolve target (single-sample) or non-single-color target —
     // leave the flag set (conservative) and skip.
@@ -307,7 +321,7 @@ export function ensureSceneRendererColorResolved(
     // consumer with a valid encoder resolves.
     return;
   }
-  const pass = encoder.beginRenderPass(desc);
+  const pass = encoder.beginRenderPass(context.withRenderPassTimestamps(desc));
   pass.end();
   context._sceneColorResolvePending = false;
   const actual = context._attachmentDemandActual;

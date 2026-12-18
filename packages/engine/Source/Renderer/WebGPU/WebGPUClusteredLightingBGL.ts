@@ -234,9 +234,9 @@ export function getClusteredLightingPlaceholders(
 }
 
 /**
- * Drop the per-device placeholder cache entry. Called from
- * WebGPUContext device-loss recovery so the dead device's placeholder
- * buffers become unreachable immediately.
+ * Drop the per-device placeholder cache entry. Called when the last context
+ * on the device releases its lease (`WebGPUDeviceCacheLease`): on destroy, on
+ * device-loss recovery and when a recovery candidate is discarded.
  */
 export function clearClusteredLightingPlaceholdersForDevice(
   device: GPUDevice,

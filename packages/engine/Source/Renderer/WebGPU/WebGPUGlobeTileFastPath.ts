@@ -25,6 +25,7 @@ import {
   OCEAN_WAVE_SECONDS_OFFSET,
   TIME_OFFSET,
   type TileDrawDescriptor,
+  type WebGPUGlobeLogicalCounters,
 } from "./WebGPUGlobeSurfaceTypes.js";
 import type { WebGPUGlobeTileUniformSlotPool } from "./WebGPUGlobeTileUniformSlotPool.js";
 import { getTileKey } from "./WebGPUGlobeSurfaceTileBuffers.js";
@@ -665,6 +666,7 @@ export interface GlobeTileFrameReuse {
   fastCache: WeakMap<object, CachedGlobeTileFastEntry>;
   slotPool: WebGPUGlobeTileUniformSlotPool | null;
   eligible: boolean;
+  counters: WebGPUGlobeLogicalCounters | null;
   frameNumber: number;
   context: unknown;
   isPick: boolean;
@@ -690,6 +692,7 @@ export function createGlobeTileFrameReuse(): GlobeTileFrameReuse {
     fastCache: new WeakMap(),
     slotPool: null,
     eligible: false,
+    counters: null,
     frameNumber: -1,
     context: null,
     isPick: false,
@@ -713,18 +716,21 @@ export function createGlobeTileFrameReuse(): GlobeTileFrameReuse {
 /**
  * Keys this tile's call and reports whether the frame context prepared for an
  * earlier tile of the same frame serves it. Reuse needs a positive frame
- * number and no logical counters (a counted frame prepares every tile).
+ * number. Logical counters only observe: a counted frame takes the same
+ * reuse and fast-path decisions as an uncounted one, and the caller counts
+ * a reuse only where it skips the preparation.
  */
 export function canReuseGlobeTileFramePrep(
   reuse: GlobeTileFrameReuse,
   frameState: CesiumFrameState,
   tileProvider: CesiumGlobeTileProvider,
-  logicalCounters: unknown,
+  logicalCounters: WebGPUGlobeLogicalCounters | null,
 ): boolean {
   const frameNumber =
     (frameState as unknown as { frameNumber?: number }).frameNumber ?? -1;
   reuse.frameNumber = frameNumber;
-  reuse.eligible = logicalCounters === null && frameNumber > 0;
+  reuse.eligible = frameNumber > 0;
+  reuse.counters = logicalCounters;
   reuse.context = frameState.context;
   reuse.isPick = frameState.passes?.pick === true;
   reuse.enhancedOcean = tileProvider.enableEnhancedOcean ?? false;
@@ -826,7 +832,7 @@ export function tryGlobeTileFastCommands(
     true,
   );
   const tileKey = getTileKey(tile);
-  return tryReuseGlobeTileFastCommand(
+  const commands = tryReuseGlobeTileFastCommand(
     reuse.fastFrame,
     reuse.fastCache,
     slotPool,
@@ -845,6 +851,11 @@ export function tryGlobeTileFastCommands(
     host._toroidalClipmapView,
     host._tileBufferCache.has(tileKey),
   );
+  const counters = reuse.counters;
+  if (commands !== null && counters) {
+    counters.fastPathTileHits = (counters.fastPathTileHits ?? 0) + 1;
+  }
+  return commands;
 }
 
 /**

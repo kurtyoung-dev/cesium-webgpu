@@ -246,3 +246,8 @@ Sandcastle.addToggleButton("Show antipodal point", false, function (checked) {
     antipodalPoint.label.show = showAntipodalPoint;
   }
 });
+
+// For automated gallery checks: true once the globe tiles for the current view
+// and every entity are loaded. It does not change what the demo does.
+globalThis.__sandcastleSmokeReady = () =>
+  viewer.scene.globe.tilesLoaded && viewer.dataSourceDisplay.ready;

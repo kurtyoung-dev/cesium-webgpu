@@ -557,8 +557,10 @@ function updateWebGPUPointCloud(
       alpha: 1.0,
     },
     cache.uniformScratch,
+    // Normal shading needs the cloud's own normals: a style alone zero-fills
+    // the normal lanes, and those points draw unshaded, as on WebGL.
     (pointCloud as { _webgpuNormalShading?: boolean })._webgpuNormalShading ===
-      true,
+      true && cache.hasNormals === true,
   );
   device.queue.writeBuffer(cache.uniformBuffer!, 0, gpuData(uniforms));
 

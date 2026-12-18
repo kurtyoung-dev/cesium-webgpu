@@ -589,8 +589,11 @@ export class WebGPUSceneRenderer {
     resumeSceneRendererPass(this, context);
   }
 
-  public _ensureSceneColorResolved(context: WebGPUContext): void {
-    ensureSceneRendererColorResolved(this, context);
+  public _ensureSceneColorResolved(
+    context: WebGPUContext,
+    finalResolve = false,
+  ): void {
+    ensureSceneRendererColorResolved(this, context, finalResolve);
   }
 
   public _clearDepthStencil(context: WebGPUContext): void {

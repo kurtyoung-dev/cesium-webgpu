@@ -80,6 +80,8 @@ export const RIG_TAGS = Object.freeze([
   "taa",
   "billboard",
   "transmission",
+  "shadow",
+  "model-shading",
 ]);
 
 /** `readiness.kind` vocabulary a rig may declare. */

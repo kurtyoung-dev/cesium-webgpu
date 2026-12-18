@@ -60,7 +60,7 @@ function buildDepthResolveDescriptor(
   format: ResolveDepthFormat,
 ): GPURenderPipelineDescriptor {
   return {
-    label: "DepthResolveMSAA pipeline",
+    label: `DepthResolveMSAA pipeline (${format})`,
     layout: device.createPipelineLayout({
       bindGroupLayouts: [bindGroupLayout],
     }),
@@ -100,6 +100,7 @@ export async function warmDepthResolvePipelineAsync(
     inflightMap = new Map();
     _perDeviceInflight.set(device, inflightMap);
   }
+  let settled = false;
   const task = (async () => {
     try {
       const { shaderModule, bindGroupLayout } = createDepthResolveSetup(device);
@@ -125,10 +126,15 @@ export async function warmDepthResolvePipelineAsync(
     } catch {
       return false;
     } finally {
+      settled = true;
       _perDeviceInflight.get(device)?.delete(format);
     }
   })();
-  inflightMap.set(format, task);
+  // A creation that failed before its first await has settled already and
+  // is not in flight.
+  if (!settled) {
+    inflightMap.set(format, task);
+  }
   return task;
 }
 

@@ -417,6 +417,9 @@ The rule above says a functional change to an oversize file should decompose it.
 |---|---|---|---|
 | `Renderer/WebGPU/WebGPUVoxelRenderer.ts` | 4,363 → 4,365 | 1723 | A regression repair of the voxel pick id: one WGSL function and its two call sites. The renderer's decomposition is a lane of its own. |
 | `Renderer/WebGPU/WebGPUPickFramebuffer.ts` | 2,379 → 2,381 | 1723 | The same repair: the value of one clear constant and its comment. |
+| `Scene/Scene.js`, `Scene/FrameState.js` | 7,075 → 7,101; 1,570 → 1,581 | far-cascade amortization switch | The option sits beside its sibling `cascadedShadowMap*` properties and its frame-state publish follows the existing mirror pattern; splitting `Scene.js`, the top upstream-sync conflict file, is a lane of its own (seat call, 2026-12-17). |
+| `Scene/GlobeSurfaceTileProviderRendering.js` | 3,109 → 3,082 | 1746 | The globe tile execute moved out, as its own text plus the optional redundant-state filter path, into `Scene/GlobeSurfaceTileCommandExecute.js` (39 lines). The file shrinks; its decomposition stays owed. |
+| `Scene/GlobeSurfaceTile.js` | 1,503 → 1,484 | 1746 | The tile's WebGPU terrain buffers are released through a lease when the globe frees the tile, and `releaseWaterMaskTexture` moved into `Scene/GlobeSurfaceTileWaterMask.js` (29 lines). The file shrinks; its decomposition stays owed. |
 
 ## Cloud march recipe composition
 
@@ -447,3 +450,11 @@ The intake grew three host files past the line caps their specs hold. Each was s
 | `Scene/EllipsoidalOceanQuadtree.ts` | 1,120 → 937 | `Scene/EllipsoidalOceanQuadtreeSeams.ts` (202, new) | longitude wrap, spatial key, coarse-edge tide reconciliation, neighbour edge masks and morph start |
 
 The quadtree's 2:1 balance pass (112 lines inside `selectNodes`) stays in the host because it reads private members. The oversize files this landing changed without a split are listed in `DEFERRED_WORK.md`, row `NEON-INTAKE-FILE-CEILINGS`; their decomposition stays owed.
+
+## Companions split out under the line cap (Batch 1746, 2026-12-18)
+
+A host still under the 1,000-line cap gave a block to a new companion; recorded so every move has a line.
+
+| Host | Lines, before → after | Companion | What moved |
+|---|---|---|---|
+| `Scene/CesiumDebugSubsystems.js` | 980 → 849 | `Scene/CesiumDebugVramLedger.js` (325, new) | `vramBudgetReport`: the render-target estimates moved unchanged; the ledger now reads the statistics keys the renderers write, the counted terrain and 3D Tiles bytes and the estimated sky-box bytes, and prints "not counted" for a pool with no byte source |

@@ -4,9 +4,9 @@
  * projection pipeline builder for `ProjectRadianceToSH.wgsl`.
  *
  * Selects the `enable subgroups; subgroupAdd(...)` fast-path (`IBL_SH_SUBGROUPS`)
- * when `device.features.has("subgroups")`, and falls back seamlessly to the
- * 256-thread `var<workgroup>` shared-memory tree reduction when `subgroups` is
- * unavailable.
+ * when `device.features.has("subgroups")`, and falls back to the 256-thread
+ * `var<workgroup>` shared-memory tree reduction when `subgroups` is unavailable
+ * or the device rejects the subgroup variant.
  *
  * @module WebGPURadianceToSHDispatcher
  */
@@ -17,6 +17,10 @@ import {
   ShaderDefineExt,
   type ShaderDefineLoMask,
 } from "./WebGPUShaderDefines.js";
+import {
+  warnWebGPUFallbackOnce,
+  type FallbackLogContext,
+} from "./WebGPUFallbackWarning.js";
 
 export interface RadianceToSHKernel {
   pipeline: GPUComputePipeline;
@@ -128,9 +132,111 @@ export function buildRadianceToSHSource(useSubgroups: boolean): string {
   return preprocess(unifiedTemplate, 0 as ShaderDefineLoMask, 0, definesExt);
 }
 
+/**
+ * Builds the 256-thread `var<workgroup>` tree-reduction pipeline, which runs
+ * on every device.
+ */
+function createSharedMemoryPipeline(
+  device: GPUDevice,
+  pipelineLayout: GPUPipelineLayout,
+): { pipeline: GPUComputePipeline; wgslCode: string } {
+  const wgslCode = buildRadianceToSHSource(false);
+  const module = device.createShaderModule({
+    label: "DynEnvMap SH Module (workgroup-tree, wg256)",
+    code: wgslCode,
+  });
+  const pipeline = device.createComputePipeline({
+    label: "DynEnvMap SH Pipeline (workgroup-tree, wg256)",
+    layout: pipelineLayout,
+    compute: { module, entryPoint: "main" },
+  });
+  return { pipeline, wgslCode };
+}
+
+function buildSubgroupKernel(
+  device: GPUDevice,
+  pipelineLayout: GPUPipelineLayout,
+  bindGroupLayout: GPUBindGroupLayout,
+): RadianceToSHKernel | undefined {
+  try {
+    const wgslCode = buildRadianceToSHSource(true);
+    const module = device.createShaderModule({
+      label: "DynEnvMap SH Module (subgroups, wg256)",
+      code: wgslCode,
+    });
+    const pipeline = device.createComputePipeline({
+      label: "DynEnvMap SH Pipeline (subgroups, wg256)",
+      layout: pipelineLayout,
+      compute: { module, entryPoint: "main" },
+    });
+    return { pipeline, bindGroupLayout, usesSubgroups: true, wgslCode };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Builds the subgroup kernel inside a `validation` and an `internal` error
+ * scope.
+ *
+ * A device that advertises `subgroups` can still reject the variant, and it
+ * reports a rejected shader module or pipeline through its error scopes after
+ * the calls return, not by throwing. The kernel is returned at once; when
+ * either scope reports an error, the same kernel object is switched to the
+ * shared-memory pipeline, so a caller that cached it dispatches the working
+ * pipeline from then on, and the switch is reported once on `context`.
+ * Dispatches recorded before the device reports the error still use the
+ * rejected pipeline.
+ *
+ * Returns `undefined` when building the variant throws.
+ */
+function createSubgroupKernel(
+  device: GPUDevice,
+  pipelineLayout: GPUPipelineLayout,
+  bindGroupLayout: GPUBindGroupLayout,
+  context: FallbackLogContext | undefined,
+): RadianceToSHKernel | undefined {
+  const scoped =
+    typeof device.pushErrorScope === "function" &&
+    typeof device.popErrorScope === "function";
+  if (!scoped) {
+    return buildSubgroupKernel(device, pipelineLayout, bindGroupLayout);
+  }
+  device.pushErrorScope("internal");
+  device.pushErrorScope("validation");
+  const kernel = buildSubgroupKernel(device, pipelineLayout, bindGroupLayout);
+  // Scopes pop in the reverse order of their push.
+  const validationError = device.popErrorScope();
+  const internalError = device.popErrorScope();
+  Promise.all([validationError, internalError]).then(
+    ([validation, internal]) => {
+      const error = validation ?? internal;
+      if (kernel && error) {
+        const fallback = createSharedMemoryPipeline(device, pipelineLayout);
+        kernel.pipeline = fallback.pipeline;
+        kernel.usesSubgroups = false;
+        kernel.wgslCode = fallback.wgslCode;
+        warnWebGPUFallbackOnce(
+          context,
+          "radiance-to-sh",
+          "subgroups",
+          () =>
+            `The device rejected the subgroup spherical-harmonic projection ` +
+            `pipeline (${error.message}); using the shared-memory reduction.`,
+        );
+      }
+    },
+    () => {
+      // A scope that cannot be popped leaves the kernel as built.
+    },
+  );
+  return kernel;
+}
+
 export function createRadianceToSHKernel(
   device: GPUDevice,
   forceDisableSubgroups: boolean = false,
+  context?: FallbackLogContext,
 ): RadianceToSHKernel {
   const supportsSubgroups =
     !forceDisableSubgroups && Boolean(device.features?.has?.("subgroups"));
@@ -167,43 +273,23 @@ export function createRadianceToSHKernel(
   });
 
   if (supportsSubgroups) {
-    try {
-      const subgroupWgsl = buildRadianceToSHSource(true);
-      const module = device.createShaderModule({
-        label: "DynEnvMap SH Module (subgroups, wg256)",
-        code: subgroupWgsl,
-      });
-      const pipeline = device.createComputePipeline({
-        label: "DynEnvMap SH Pipeline (subgroups, wg256)",
-        layout: pipelineLayout,
-        compute: { module, entryPoint: "main" },
-      });
-      return {
-        pipeline,
-        bindGroupLayout,
-        usesSubgroups: true,
-        wgslCode: subgroupWgsl,
-      };
-    } catch {
-      // Fall back to shared-memory workgroup reduction
+    const kernel = createSubgroupKernel(
+      device,
+      pipelineLayout,
+      bindGroupLayout,
+      context,
+    );
+    if (kernel) {
+      return kernel;
     }
   }
 
-  const sharedMemWgsl = buildRadianceToSHSource(false);
-  const fallbackModule = device.createShaderModule({
-    label: "DynEnvMap SH Module (workgroup-tree, wg256)",
-    code: sharedMemWgsl,
-  });
-  const fallbackPipeline = device.createComputePipeline({
-    label: "DynEnvMap SH Pipeline (workgroup-tree, wg256)",
-    layout: pipelineLayout,
-    compute: { module: fallbackModule, entryPoint: "main" },
-  });
+  const fallback = createSharedMemoryPipeline(device, pipelineLayout);
   return {
-    pipeline: fallbackPipeline,
+    pipeline: fallback.pipeline,
     bindGroupLayout,
     usesSubgroups: false,
-    wgslCode: sharedMemWgsl,
+    wgslCode: fallback.wgslCode,
   };
 }
 

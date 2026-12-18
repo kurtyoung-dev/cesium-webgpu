@@ -213,50 +213,6 @@ function logPermanentUnderwaterError(
   }
 }
 
-/**
- * Release GPU textures and uniform buffers owned by the underwater volumetric
- * god-ray pass on `cache`.
- */
-export function destroyUnderwaterVolumePassHandles(cache: OceanCache): void {
-  safeDestroyGpuHandle(cache.underwaterQuarterTexture);
-  safeDestroyGpuHandle(cache.underwaterUpsampledTexture);
-  safeDestroyGpuHandle(cache.underwaterParamsBuffer);
-  cache.underwaterQuarterTexture = null;
-  cache.underwaterQuarterSampleView = null;
-  cache.underwaterQuarterStorageView = null;
-  cache.underwaterUpsampledTexture = null;
-  cache.underwaterUpsampledSampleView = null;
-  cache.underwaterUpsampledStorageView = null;
-  cache.underwaterQuarterWidth = 0;
-  cache.underwaterQuarterHeight = 0;
-  cache.underwaterFullWidth = 0;
-  cache.underwaterFullHeight = 0;
-  cache.underwaterParamsBuffer = null;
-  cache.underwaterMarchBGL = null;
-  cache.underwaterUpsampleBGL = null;
-  cache.underwaterMarchPipeline = null;
-  cache.underwaterUpsamplePipeline = null;
-  cache.underwaterPipelinesReady = false;
-  cache.underwaterPipelinesRequested = false;
-  cache.underwaterPipelinesFailed = false;
-  cache.underwaterMarchBindGroup = null;
-  cache.underwaterUpsampleBindGroup = null;
-  cache.underwaterGodRaysView = null;
-  cache.underwaterGodRaysActive = false;
-  cache._lastUnderwaterDepthView = undefined;
-  cache._lastUnderwaterSlopeView = undefined;
-  cache._underwaterPassInFlight = false;
-  cache._underwaterReentryLogged = false;
-  cache._underwaterMissingSlopeLogged = false;
-  cache._underwaterCompositeActive = false;
-  cache.underwaterCompositeBGL = null;
-  cache.underwaterCompositeBindGroup = null;
-  cache.underwaterCompositePipelines?.clear();
-  cache.underwaterCompositePipelines = null;
-  cache._lastUnderwaterCompositeUpsampledView = null;
-  cache._lastUnderwaterCompositeParamsBuffer = null;
-}
-
 function ensureUnderwaterPipelines(
   device: GPUDevice,
   cache: OceanCache,

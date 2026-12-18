@@ -12,7 +12,9 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   RIG_TAGS,
@@ -63,9 +65,13 @@ const REGISTRY_CENSUS = {
   // One more: the relief cell's land 50 m above the sea (rigs/water-proof-fft-relief-land.mjs, landing cell E-FFT-relief), tagged water.
   // One more: the full Moon from the ground (rigs/moon-full-pinned.mjs, landing cell E-ID-moon), tagged saved-view.
   // Two more: a legacy point cloud with Draco oct-encoded normals, without and with eye-dome lighting (rigs/pointcloud-draco-normals.mjs and pointcloud-draco-normals-edl.mjs), tagged wave-end.
-  total: 341,
+  // One more: default-2d-pinned across the antimeridian, so the 2D frame renders as two viewport halves (rigs/default-2d-antimeridian-pinned.mjs), tagged saved-view.
+  // One more: a legacy point cloud whose western half has zero normals (rigs/pointcloud-zero-normals.mjs), tagged wave-end.
+  // Two more: the shadow switch cells' milk truck with its shadow in the far cascade (rigs/csm-truck-cascade3-pinned.mjs and rigs/shadow-truck-cascade3-pinned.mjs), tagged shadow.
+  // One more: the white-furnace model-shading rig (rigs/model-white-furnace.mjs), tagged model-shading.
+  total: 346,
   byTag: {
-    "wave-end": 12,
+    "wave-end": 13,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
     // when `orbital-fulldisc-6608km` and its `-imagery` sibling joined it:
     // the orbital full-disc recipe camera every banded orbital capture on
@@ -102,7 +108,9 @@ const REGISTRY_CENSUS = {
     // default-2d-pinned and default-columbus-pinned (the identity rigs for
     // landing cells E-ID-2d and E-ID-cv) joined the three default views.
     // moon-full-pinned (landing cell E-ID-moon) joined them.
-    "saved-view": 10,
+    // default-2d-antimeridian-pinned, the 2D view wrapping the antimeridian,
+    // joined them.
+    "saved-view": 11,
     // The Sandcastle2 Video demo joined the three legacy-gallery demos for
     // `probe-stub-texture-uploads.mjs`.
     // The Sandcastle2 global water and weather demo (lane A salvage of the
@@ -204,6 +212,11 @@ const REGISTRY_CENSUS = {
     billboard: 2,
     // The transmission cell's rig, a glass cube over a flat ground (lib/landing-transmission-cells.mjs).
     transmission: 1,
+    // The shadow switch cells' rigs: the milk truck with cascaded shadow maps
+    // asked for (E-SW-shadow-map) and with the shadow map on (E-SW-csm).
+    shadow: 2,
+    // The white-furnace cell's rig, white spheres in a uniform white environment (lib/landing-furnace-cells.mjs).
+    "model-shading": 1,
   },
 };
 
@@ -397,4 +410,130 @@ test("validateRig: `reconstruction` is admitted only as true, and any other valu
       `reconstruction: ${JSON.stringify(value)}`,
     );
   }
+});
+
+/**
+ * The passes the engine's 2D frame takes on a rig's camera: the bundled
+ * `execute2DViewportCommands` run with a recording viewport executor. The
+ * camera is what `setView2D` (`Scene/CameraHelpers.js`) leaves after
+ * `Camera.setView` in 2D: the destination projected, its x and y in
+ * `camera.position`, the orthographic frustum as wide as the height with the
+ * viewport's aspect; `positionWC` goes through `Camera.TRANSFORM_2D`
+ * (`Scene/Camera.js`), the transform a 2D camera with an identity transform
+ * renders through.
+ *
+ * @param {object} engine The bundled module namespace.
+ * @param {object} rig A 2D rig.
+ * @returns {Array<{first: boolean, x: number, width: number, split: boolean}>}
+ *   One entry per viewport pass.
+ */
+function splitPassesFor(engine, rig) {
+  const {
+    BoundingRectangle,
+    Cartesian3,
+    Cartographic,
+    GeographicProjection,
+    Matrix4,
+    OrthographicOffCenterFrustum,
+  } = engine;
+  const { width, height } = rig.viewport;
+  const projection = new GeographicProjection();
+  const projected = projection.project(
+    Cartographic.fromDegrees(rig.camera.lon, rig.camera.lat, rig.camera.height),
+  );
+  const frustum = new OrthographicOffCenterFrustum();
+  frustum.right = projected.z * 0.5;
+  frustum.left = -frustum.right;
+  frustum.top = frustum.right * (height / width);
+  frustum.bottom = -frustum.top;
+  frustum.near = 1.0;
+  frustum.far = 2.0 * rig.camera.height;
+  // Camera.TRANSFORM_2D, row by row.
+  const transform2D = Matrix4.fromRowMajorArray([
+    0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1,
+  ]);
+  const camera = {
+    position: new Cartesian3(projected.x, projected.y, rig.camera.height),
+    direction: new Cartesian3(0, 0, -1),
+    up: new Cartesian3(0, 1, 0),
+    right: new Cartesian3(1, 0, 0),
+    transform: Matrix4.clone(Matrix4.IDENTITY),
+    frustum,
+    _setTransform() {},
+    get positionWC() {
+      return Matrix4.multiplyByPoint(
+        transform2D,
+        this.position,
+        new Cartesian3(),
+      );
+    },
+    get directionWC() {
+      return Matrix4.multiplyByPointAsVector(
+        transform2D,
+        this.direction,
+        new Cartesian3(),
+      );
+    },
+    get upWC() {
+      return Matrix4.multiplyByPointAsVector(
+        transform2D,
+        this.up,
+        new Cartesian3(),
+      );
+    },
+  };
+  const scene = {
+    camera,
+    mapProjection: projection,
+    frameState: { cullingVolume: undefined },
+    context: { uniformState: { update() {} } },
+  };
+  const passState = { viewport: new BoundingRectangle(0, 0, width, height) };
+  const passes = [];
+  engine.execute2DViewportCommands(scene, passState, (first, live, state) => {
+    passes.push({
+      first,
+      x: state.viewport.x,
+      width: state.viewport.width,
+      split: live._is2DViewportSplit,
+    });
+  });
+  return passes;
+}
+
+test("default-2d-antimeridian-pinned: the engine's 2D frame on the rig's camera renders as two halves meeting at the antimeridian, and default-2d-pinned's renders as one", async () => {
+  // Imported here, not at the top: the bundler reads the core package's
+  // generated barrel when it loads, so only this case needs a built tree.
+  const { bundle } = await import("./lib/engine-stub-bundler.mjs");
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const engine = await bundle({
+    path: path.join(root, "packages/engine/Source/Scene/__wrap2dRigSpec.js"),
+    source: [
+      'export { execute2DViewportCommands } from "./ViewportExecutor.js";',
+      'export { BoundingRectangle, Cartesian3, Cartographic, GeographicProjection, Matrix4, OrthographicOffCenterFrustum } from "@cesium/core";',
+      "",
+    ].join("\n"),
+    real: ["ViewportExecutor", "Transforms", "Pass", "SceneMode"],
+    realDir: path.join(root, "packages/engine/Source/Core"),
+  });
+  const rigs = await loadRigs();
+  const wrap = rigs.find((rig) => rig.id === "default-2d-antimeridian-pinned");
+  const pinned = rigs.find((rig) => rig.id === "default-2d-pinned");
+  assert.ok(wrap && pinned, "both 2D rigs are registered");
+  assert.equal(wrap.dials.sceneMode, "SCENE2D");
+  assert.deepEqual(
+    splitPassesFor(engine, wrap),
+    [
+      { first: true, x: 0, width: 654, split: true },
+      { first: false, x: 654, width: wrap.viewport.width - 654, split: true },
+    ],
+    "default-2d-antimeridian-pinned must render as two viewport halves meeting at column 654, the antimeridian's window column at this camera",
+  );
+  // The control: the same harness on default-2d-pinned's camera (lon 0, an
+  // easting of exactly 0) takes the single full-viewport pass.
+  assert.deepEqual(
+    splitPassesFor(engine, pinned),
+    [{ first: true, x: 0, width: pinned.viewport.width, split: false }],
+    "default-2d-pinned renders as one pass",
+  );
 });

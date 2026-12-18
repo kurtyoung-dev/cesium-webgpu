@@ -746,8 +746,8 @@ describe("Wave 15C/15D Guarded Fusion, Amortized CSM, Async Warmup, Telemetry & 
         _msaaSamples: 4,
         getRendererStatistics: () => ({
           volumetricFog: { dimensions: { width: 160, height: 90, depth: 128 } },
-          proceduralClouds: {
-            weatherTextureCache: { liveBytes: 16 * 1024 * 1024 },
+          volumetricClouds: {
+            weather: { liveBytes: 16 * 1024 * 1024 },
           },
         }),
       },
@@ -792,18 +792,18 @@ describe("Wave 15C/15D Guarded Fusion, Amortized CSM, Async Warmup, Telemetry & 
     modM6.applyBiomeVisualPreset(m6Scene, p9.id);
     assert.equal(m6Scene.realismPostProcess.gradeLut.warmth, 0);
 
-    // M7 Mutant: zero totalEstimatedBytes in CesiumDebugSubsystems.js
+    // M7 Mutant: zero totalEstimatedBytes in CesiumDebugVramLedger.js
     const debugSrc = readFileSync(
       path.join(engineSourceDir, "Scene/CesiumDebug.js"),
       "utf8",
     );
     assert.ok(debugSrc.includes("vramBudgetReport()"));
     const modM7 = await importMutatedModule(
-      "Scene/CesiumDebugSubsystems.js",
-      /CesiumDebugSubsystems\.js$/,
-      (code) => code.replace("totalEstimatedBytes,", "totalEstimatedBytes: 0,"),
+      "Scene/CesiumDebugVramLedger.js",
+      /CesiumDebugVramLedger\.js$/,
+      (code) => code.replace("Bytes = totalEstimatedBytes;", "Bytes = 0;"),
     );
-    const m7Report = modM7.default(fakeScene).vramBudgetReport();
+    const m7Report = modM7.collectVramLedger(fakeScene);
     assert.equal(m7Report.totalEstimatedBytes, 0);
   });
 

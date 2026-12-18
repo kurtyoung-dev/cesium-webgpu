@@ -179,7 +179,7 @@ test.before(() => {
   pipelinePredicateSource = extractBetween(
     drawCommandSource,
     "    const pipelineToBind =",
-    "    passEncoder.setPipeline(pipelineToBind);",
+    "    encoder.setPipeline(pipelineToBind);",
     "WebGPUDrawCommand pipeline predicate",
   );
   pvsMethodSource = extractBalanced(
@@ -243,7 +243,7 @@ function compilePipelinePredicate(source) {
   // eslint-disable-next-line no-new-func
   const execute = new Function(
     "defined",
-    `return function executeExtract(passEncoder) {\n${erased}\n};`,
+    `return function executeExtract(encoder) {\n${erased}\n};`,
   )((value) => value !== undefined && value !== null);
   return (command) => {
     const passEncoder = {

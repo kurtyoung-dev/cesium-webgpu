@@ -75,7 +75,9 @@ const FOG_DIAL_KEYS = [
  * for a rig that declares a fog dial, plus `reconstruction` exactly for a rig
  * that declares `reconstruction: true`, plus the two stage-extension keys
  * (lib/landing-stage-extensions.mjs) exactly for a rig with water/scene dials
- * or a synthetic terrain, plus `polylines` exactly for a rig with a polylines
+ * or a synthetic terrain, plus `sequenceDials` exactly for a rig with a
+ * frame-sequence stage dial (lib/frame-sequence-dials.mjs), plus `polylines`
+ * exactly for a rig with a polylines
  * dial, `flatQuads` exactly for a rig with a flat-quad dial, `subjects` exactly
  * for a rig with a model, tileset, cumulus or classification subject,
  * `taaDials` exactly for a rig with a TAA dial and `horizon3Dials` exactly for
@@ -93,6 +95,7 @@ const landingPayloadKeysFor = (rig) => {
       : []),
     ...(rig.reconstruction === true ? ["reconstruction"] : []),
     ...(extended ? ["waterScene", "syntheticTerrain"] : []),
+    ...(Object.keys(split.sequence ?? {}).length > 0 ? ["sequenceDials"] : []),
     ...(split.polylines !== null ? ["polylines"] : []),
     ...(split.flatQuads !== null ? ["flatQuads"] : []),
     ...(split.subjects !== null ? ["subjects"] : []),

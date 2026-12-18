@@ -163,7 +163,10 @@ function parseRegexLiteral(raw) {
 
 function parseLiteral(raw) {
   if (raw.startsWith('"') || raw.startsWith("'")) {
-    const text = runInNewContext(raw, Object.create(null), { timeout: 2000 });
+    // `raw` is one quote-delimited literal from the shared tokenizer, which
+    // ends it at the first unescaped matching quote or the end of the line,
+    // so it evaluates to a constant or fails to compile: no timeout needed.
+    const text = runInNewContext(raw, Object.create(null));
     if (typeof text !== "string") {
       return null;
     }
@@ -221,8 +224,9 @@ export function extractSpecLiterals(source) {
     try {
       parsed = parseLiteral(raw);
     } catch (error) {
-      // A timeout is the machine, not the source: dropping the literal would
-      // hide an anchor, so it fails the sweep instead.
+      // `parseLiteral` sets no timeout, so this is a backstop. A timeout is the
+      // machine, not the source: dropping the literal would hide an anchor, so
+      // it fails the sweep instead.
       if (error?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
         throw error;
       }

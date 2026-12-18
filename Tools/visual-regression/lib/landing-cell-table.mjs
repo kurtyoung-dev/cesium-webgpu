@@ -40,6 +40,7 @@ import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
 import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
 import { TAA_CELLS } from "./landing-taa-cells.mjs";
 import { TRANSMISSION_CELLS } from "./landing-transmission-cells.mjs";
+import { FURNACE_CELLS } from "./landing-furnace-cells.mjs";
 import { HORIZON3_CELLS } from "./landing-horizon3-cells.mjs";
 import { SWITCH_CELLS } from "./landing-switch-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
@@ -535,6 +536,14 @@ export const LANDING_CELLS = Object.freeze({
     crossRenderer: true,
     crossRendererBand: POST_FIX_2D_CV_BAND,
   }),
+  // Not in DEFAULT_CELLS: the default viewer in 2D across the antimeridian,
+  // so the frame renders as two viewport halves; an identity cell like E-ID-2d.
+  "E-ID-2d-wrap": Object.freeze({
+    rig: "default-2d-antimeridian-pinned",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+  }),
   // The Chukotka antimeridian coast on both renderers, the WebGPU capture
   // diffed against the same run's WebGL capture. No band is registered yet:
   // the first capture registers it.
@@ -902,6 +911,7 @@ export const LANDING_CELLS = Object.freeze({
   ...TAA_CELLS,
   // Not in DEFAULT_CELLS: the transmission cell (lib/landing-transmission-cells.mjs).
   ...TRANSMISSION_CELLS,
+  ...FURNACE_CELLS,
   ...HORIZON3_CELLS,
   // Not in DEFAULT_CELLS: the switch-pair cells E-SW-<group>
   // (lib/landing-switch-cells.mjs), an `off` and an `on` page per switch.

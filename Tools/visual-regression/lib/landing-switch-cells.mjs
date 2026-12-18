@@ -45,6 +45,13 @@
  * worker dequantize on WebGPU, whose float attributes are close to but not
  * bit-identical with the quantized path).
  *
+ * The shadow switches: the milk truck on the bare ellipsoid under a low
+ * morning sun, its shadow in the WebGPU far cascade. The shadow map's pair
+ * runs on csm-truck-cascade3-pinned, which asks for cascaded shadow maps, so
+ * its on page draws the cascades on WebGPU and the shadow map on WebGL; the
+ * cascades' pair runs on shadow-truck-cascade3-pinned, whose shadow map is
+ * on, so its off page draws the single shadow map.
+ *
  * @module Tools/visual-regression/lib/landing-switch-cells
  */
 
@@ -160,6 +167,11 @@ export const SWITCH_CELLS = Object.freeze({
   "E-SW-skip-settled-scans": switchCell(
     "switchSkipSettledScans",
     "draco-truck-label-pinned",
+  ),
+  "E-SW-shadow-map": switchCell("switchShadowMap", "csm-truck-cascade3-pinned"),
+  "E-SW-csm": switchCell(
+    "switchCascadedShadowMaps",
+    "shadow-truck-cascade3-pinned",
   ),
 });
 

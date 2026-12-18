@@ -44,9 +44,16 @@ import {
   getShadowCastTopology,
   getShadowCastVariant,
 } from "./WebGPUShadowMapRenderer.js";
-import { CSM_CAST_UBO_SIZE, BASE_MIN_BIAS } from "./WebGPUCSMRenderer.js";
+import {
+  CSM_CAST_UBO_SIZE,
+  BASE_MIN_BIAS,
+  applyCameraTranslationToVP,
+} from "./WebGPUCSMRenderer.js";
 import type { CSMCastPassHost, CastCommandShape } from "./WebGPUCSMRenderer.js";
-import { WebGPUShadowCascadeAmortizer } from "./WebGPUShadowCascadeAmortizer.js";
+import {
+  WebGPUShadowCascadeAmortizer,
+  isCascadeBoxWithin,
+} from "./WebGPUShadowCascadeAmortizer.js";
 
 const _csmAmortizers = new WeakMap<
   CSMCastPassHost,
@@ -65,6 +72,22 @@ export function getCSMCascadeAmortizer(
 }
 
 const _scratchEncodedCamera = new EncodedCartesian3();
+
+// Receive matrix for a far cascade whose depth layer is reused this frame.
+const _scratchReanchoredVP = new Float32Array(16);
+
+// Byte stride of one cascade's light VP in the receive UBO (16 floats).
+const CSM_PARAMS_VP_STRIDE = 64;
+
+/**
+ * Cast-pass host plus the receive-side state a reused far cascade needs: the
+ * world-space light VP its layer was drawn with, and the receive UBO every
+ * CSM receiver binds. `WebGPUCSMRenderer` provides both.
+ */
+type CSMAmortizedCastPassHost = CSMCastPassHost & {
+  readonly cascadeParamsBuffer?: GPUBuffer | null;
+  _cascades: ReadonlyArray<{ viewProjection?: Float32Array }>;
+};
 
 // Match the opaque Hi-Z hysteresis thresholds because shadow casting iterates
 // the same command set and should activate culling at the same density.
@@ -103,6 +126,12 @@ interface CSMTerrainFrameState {
    * `WebGPUShadowCastTargetState`.
    */
   frameNumber?: number;
+  /**
+   * When true, cascades 2 and 3 re-render on their amortized schedule and
+   * reuse their last depth layer in between. The scene publishes it from
+   * `Scene#cascadedShadowMapAmortizeFarCascades`.
+   */
+  amortizeFarShadowCascades?: boolean;
 }
 
 interface CommandSphereScratch {
@@ -370,7 +399,7 @@ export function prepareCSMTerrainGlobals(
 }
 
 export function renderCSMCastPass(
-  host: CSMCastPassHost,
+  host: CSMAmortizedCastPassHost,
   encoder: GPUCommandEncoder,
   castCommands: ReadonlyArray<unknown>,
   cameraPositionWC: { x: number; y: number; z: number },
@@ -408,6 +437,8 @@ export function renderCSMCastPass(
       });
       pass.end();
     }
+    // Every layer is clear now, so no far cascade may reuse its depth.
+    getCSMCascadeAmortizer(host).invalidateAll();
     host._shadowContentState = "empty";
     return;
   }
@@ -489,9 +520,13 @@ export function renderCSMCastPass(
   const refRadius = Math.max(1.0, host._cascades[0].sphereRadius);
   const amortizer = getCSMCascadeAmortizer(host);
   const amortizeEnabled =
-    (host as unknown as { _amortizeFarCascades?: boolean })
-      ._amortizeFarCascades === true &&
-    typeof frameState?.frameNumber === "number";
+    frameState?.amortizeFarShadowCascades === true &&
+    typeof frameState.frameNumber === "number";
+  // Cascades redrawn while the switch is off are not re-pinned, so no pin may
+  // outlive a frame with the switch off.
+  if (!amortizeEnabled) {
+    amortizer.invalidateAll();
+  }
   const sunDirWC = (
     frameState as unknown as {
       sunDirectionWC?: { x: number; y: number; z: number };
@@ -503,23 +538,61 @@ export function renderCSMCastPass(
 
   for (let ci = 0; ci < host._cascadeCount; ci++) {
     const cascade = host._cascades[ci];
-    if (amortizeEnabled && ci >= 2) {
-      const dec = amortizer.evaluateCascade({
+    // A host without the world-space VP cannot re-anchor a reused layer, so
+    // its far cascades render every frame.
+    if (amortizeEnabled && ci >= 2 && cascade.viewProjection) {
+      const amortizeInput = {
         frameNumber: frameState!.frameNumber!,
         cascadeIndex: ci,
         cameraPositionWC,
         sunDirectionWC: sunDirWC,
         verticalExaggeration: vertExag,
         currentViewProjectionRTE: cascade.viewProjectionRTE,
-      });
-      if (!dec.shouldRender && dec.pinnedViewProjectionRTE) {
-        const pinned = dec.pinnedViewProjectionRTE;
-        const cVp = cascade.viewProjectionRTE as unknown as
-          number[] | Float32Array;
-        for (let k = 0; k < 16; k++) {
-          cVp[k] = pinned[k];
+        currentViewProjection: cascade.viewProjection,
+        forceRefresh: false,
+      };
+      const dec = amortizer.evaluateCascade(amortizeInput);
+      if (!dec.shouldRender && dec.pinnedViewProjection) {
+        // Receivers pick their cascade by this frame's splits and read a
+        // receiver outside the layer's box as lit, so the kept layer may
+        // serve only while this frame's box lies inside the one it was
+        // drawn with.
+        if (
+          isCascadeBoxWithin(
+            cascade.viewProjection,
+            dec.pinnedViewProjection,
+            cascade.sphereCenter,
+          )
+        ) {
+          // The layer holds depth drawn with the pinned world-space VP,
+          // while `computeCascadeVPs` already uploaded this frame's VP for
+          // the receivers. Receivers feed eye positions relative to this
+          // frame's camera, so re-anchor the pinned VP on it and overwrite
+          // the cascade's receive slot.
+          const reanchored = applyCameraTranslationToVP(
+            dec.pinnedViewProjection,
+            cameraPositionWC.x,
+            cameraPositionWC.y,
+            cameraPositionWC.z,
+            _scratchReanchoredVP,
+          );
+          const cVp = cascade.viewProjectionRTE;
+          for (let k = 0; k < 16; k++) {
+            cVp[k] = reanchored[k];
+          }
+          const paramsBuffer = host.cascadeParamsBuffer;
+          if (paramsBuffer) {
+            host._device.queue.writeBuffer(
+              paramsBuffer,
+              ci * CSM_PARAMS_VP_STRIDE,
+              _scratchReanchoredVP,
+            );
+          }
+          continue;
         }
-        continue;
+        // Redraw the layer and pin this frame's box.
+        amortizeInput.forceRefresh = true;
+        amortizer.evaluateCascade(amortizeInput);
       }
     }
     const data = host._cascadeCastBufferData![ci];

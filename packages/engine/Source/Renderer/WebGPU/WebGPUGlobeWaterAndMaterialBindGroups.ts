@@ -906,13 +906,18 @@ export function emitGlobePrimaryAndTranslucentPassCommands(
     }
   }
 
-  const bindGroup2Final = host._createWaterOceanMaterialBindGroup(
-    surfaceTile,
-    tileProvider,
-    materialEntry,
-    materialEntry ? tpMaterial! : null,
-    tile,
-  );
+  // Pass 0 without a globe material asks for group 2 with the arguments the
+  // pass bundle used, so it draws with the bundle's bind group.
+  const bindGroup2Final =
+    materialEntry === null && !isSubsequentPass
+      ? bundle.baseBindGroups[2]
+      : host._createWaterOceanMaterialBindGroup(
+          surfaceTile,
+          tileProvider,
+          materialEntry,
+          materialEntry ? tpMaterial! : null,
+          tile,
+        );
   const frontStart = commands.length;
   pushGlobeFinalPassCommand(
     host,

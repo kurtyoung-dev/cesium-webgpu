@@ -3,9 +3,10 @@
  * that otherwise follows the wall clock (globe-default, globe-horizon) shows
  * the same sun, terminator and sky on every run (round 5, K5-5).
  *
- * WHY. `split-screen-comparison.html` starts the WebGL viewer's clock at page
- * load with `shouldAnimate = true` and copies it into the WebGPU viewer every
- * frame (VR3-SPLIT-SCREEN-CLOCK-SYNC). The two halves agree with each other,
+ * WHY. `split-screen-comparison.html` builds the WebGL viewer's clock at page
+ * load, standing still at that instant (the viewer's `shouldAnimate` defaults
+ * to false), and copies it into the WebGPU viewer every frame
+ * (VR3-SPLIT-SCREEN-CLOCK-SYNC). The two halves agree with each other,
  * but a capture at night is compared with a historical baseline captured in
  * daylight: on 2026-10-23 the globe-default historical gates measured 99.3 %
  * mismatch and passed only by the letter, with no sensitivity. The clock-pinned
@@ -18,6 +19,18 @@
  * neither half waits on the copy. The file then waits until both clocks read
  * the instant and throws if they do not within the budget, because a twin
  * that silently kept the wall clock would certify the night capture again.
+ *
+ * THE ICRF DATA FIRST. The sun direction is taken in the ICRF frame once the
+ * Earth-orientation (IAU 2006 XYS) data around the instant has loaded, and in
+ * a fallback frame until then, a few tenths of a degree away; the WebGPU sky
+ * tables keep the first direction they are baked with until the sun turns
+ * further than that. So this file loads the data for the pinned instant
+ * (`Transforms.preloadIcrfFixed`, padded to cover the interpolation window)
+ * before it touches either clock: the first pinned frame already uses the ICRF
+ * sun, whatever instant the page rendered before. The preload resolves even
+ * when the data does not arrive (the engine swallows a failed fetch), so the
+ * file then asks for the ICRF matrix at the instant and rejects when there is
+ * none: a scene never draws on the fallback-frame sun without saying so.
  *
  * Called as `new Function("params", src)(params)` from `capture-and-diff.mjs`'s
  * `applyScene` with `params.pinnedTimeIso`, an ISO-8601 UTC instant (the
@@ -36,36 +49,64 @@ if (typeof params?.pinnedTimeIso !== "string") {
 }
 
 const CLOCK_PIN_BUDGET_FRAMES = 120;
+// Days either side of the instant the ICRF preload covers: the XYS samples
+// around an instant are interpolated over a window of several days.
+const ICRF_PRELOAD_PAD_DAYS = 10;
 const pinned = Cesium.JulianDate.fromIso8601(params.pinnedTimeIso);
+const icrfReady = Cesium.Transforms.preloadIcrfFixed(
+  new Cesium.TimeInterval({
+    start: Cesium.JulianDate.addDays(
+      pinned,
+      -ICRF_PRELOAD_PAD_DAYS,
+      new Cesium.JulianDate(),
+    ),
+    stop: Cesium.JulianDate.addDays(
+      pinned,
+      ICRF_PRELOAD_PAD_DAYS,
+      new Cesium.JulianDate(),
+    ),
+  }),
+);
 
-for (const viewer of viewers) {
-  viewer.clock.shouldAnimate = false;
-  viewer.clock.currentTime = Cesium.JulianDate.clone(pinned);
+function requireIcrf() {
+  if (!Cesium.Transforms.computeIcrfToFixedMatrix(pinned)) {
+    throw new Error(
+      `clock-pin-setup: the ICRF data for ${params.pinnedTimeIso} did not load; the sun would take the fallback frame`,
+    );
+  }
 }
 
-return new Promise((resolve, reject) => {
-  let frames = 0;
-  function tick() {
-    frames++;
-    for (const viewer of viewers) {
-      viewer.scene.requestRender();
-    }
-    const held = viewers.every(
-      (viewer) =>
-        viewer.clock.shouldAnimate === false &&
-        Cesium.JulianDate.equals(viewer.clock.currentTime, pinned),
-    );
-    if (held && frames > 2) {
-      resolve();
-    } else if (frames > CLOCK_PIN_BUDGET_FRAMES) {
-      reject(
-        new Error(
-          `clock-pin-setup: the viewers' clocks did not hold ${params.pinnedTimeIso} within ${CLOCK_PIN_BUDGET_FRAMES} frames`,
-        ),
-      );
-    } else {
-      requestAnimationFrame(tick);
-    }
+function pinAndHold() {
+  for (const viewer of viewers) {
+    viewer.clock.shouldAnimate = false;
+    viewer.clock.currentTime = Cesium.JulianDate.clone(pinned);
   }
-  tick();
-});
+  return new Promise((resolve, reject) => {
+    let frames = 0;
+    function tick() {
+      frames++;
+      for (const viewer of viewers) {
+        viewer.scene.requestRender();
+      }
+      const held = viewers.every(
+        (viewer) =>
+          viewer.clock.shouldAnimate === false &&
+          Cesium.JulianDate.equals(viewer.clock.currentTime, pinned),
+      );
+      if (held && frames > 2) {
+        resolve();
+      } else if (frames > CLOCK_PIN_BUDGET_FRAMES) {
+        reject(
+          new Error(
+            `clock-pin-setup: the viewers' clocks did not hold ${params.pinnedTimeIso} within ${CLOCK_PIN_BUDGET_FRAMES} frames`,
+          ),
+        );
+      } else {
+        requestAnimationFrame(tick);
+      }
+    }
+    tick();
+  });
+}
+
+return icrfReady.then(requireIcrf).then(pinAndHold);

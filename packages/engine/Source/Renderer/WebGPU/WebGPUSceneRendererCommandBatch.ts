@@ -6,6 +6,7 @@ import {
   frontToBack as _commandSorterFrontToBack,
 } from "../../Scene/CommandSorter.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
+import WebGPURenderStateFilter from "./WebGPURenderStateFilter.js";
 import type { TwoPhaseIndirectRunRecord } from "./WebGPUSceneRendererGpuCulling.js";
 
 /**
@@ -225,6 +226,7 @@ function executeWebGPUCommand(
   scene: CesiumScene,
   context: WebGPUContext,
   passState: CesiumPassState,
+  stateFilter?: WebGPURenderStateFilter,
 ): void {
   if (scene.debugCommandFilter && !scene.debugCommandFilter(command)) {
     return;
@@ -257,13 +259,19 @@ function executeWebGPUCommand(
 
   if (isGPU) {
     const renderPass = context.currentRenderPassEncoder;
-    if (renderPass) {
+    if (renderPass && stateFilter) {
+      stateFilter.beginCommand();
+      dispatched.execute(renderPass, context, stateFilter);
+      stateFilter.endCommand();
+    } else if (renderPass) {
       dispatched.execute(renderPass, context);
     }
     return;
   }
   if (dispatched.execute) {
     dispatched.execute(context, passState);
+    // A WebGL-shaped command draws through the context, past the filter.
+    stateFilter?.forget();
     return;
   }
 }
@@ -434,15 +442,19 @@ export function executeBatch(
   context: WebGPUContext,
   passState: CesiumPassState,
 ): void {
+  // One filter per loop: writers between loops never pass through it.
+  const stateFilter = WebGPURenderStateFilter.acquire();
   for (let i = 0; i < count; i++) {
     try {
-      executeWebGPUCommand(commands[i], scene, context, passState);
+      executeWebGPUCommand(commands[i], scene, context, passState, stateFilter);
     } catch (e: unknown) {
+      stateFilter.forget();
       // Log once per command type rather than flooding — the command might
       // fail every frame, but we don't want to stop all rendering.
       _warnCommandFailure(context, commands[i], "Command execution failed", e);
     }
   }
+  WebGPURenderStateFilter.release(stateFilter);
 }
 
 /**

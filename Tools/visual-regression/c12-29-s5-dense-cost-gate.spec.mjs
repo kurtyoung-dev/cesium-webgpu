@@ -1212,12 +1212,12 @@ test("24 static packet pins new namespace, source closure, wrapper finally, fres
   assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 75);
   // 70 = union(62 NASA, DENSE_TIMING_SEMANTIC); five of the six added files are
   // new to the union and one was already carried by the timing set (65 + 5),
-  // plus the two companions named above and CesiumDebug.js's split companion,
-  // which holds the timing commands the probe calls (73), plus the eleven (84).
-  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 84);
-  // 82 = 84 minus the two raw shader sources (.glsl/.wgsl), which do not occur
+  // plus the two companions named above and CesiumDebug.js's two split
+  // companions (timing commands and the VRAM ledger) (74), plus the eleven (85).
+  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 85);
+  // 83 = 85 minus the two raw shader sources (.glsl/.wgsl), which do not occur
   // in the bundle's sourcesContent and are proved by raw/generated equality.
-  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 82);
+  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 83);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_SOURCE_FILES.length, 46);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_BUILD_SOURCE_FILES.length, 44);
   // The current contract carries the companion; reports recorded under the

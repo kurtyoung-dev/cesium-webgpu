@@ -2,7 +2,7 @@
 // device sees when the WebGPU post-process pipeline runs a frame. Pure Node:
 // no browser, no GPU, no build.
 //
-// @purpose Executes the real WebGPUPostProcessPipeline.execute under a recording device (the user-stage sync's arguments are pinned by webgpu-postprocess-user-stage-rebuild.spec.mjs, which runs the real configure pass) and pins, per scenario, which view each pass samples and which it writes: the auto-exposure dispatch's choice of texture, the display tail's depth, TAA's motion and normal views.
+// @purpose Executes the real WebGPUPostProcessPipeline.execute under a recording device (the user-stage sync's arguments are pinned by webgpu-postprocess-user-stage-rebuild.spec.mjs, which runs the real configure pass) and pins, per scenario, which view each pass samples and which it writes: the auto-exposure dispatch's choice of texture, the display tail's depth, TAA's motion and normal views; and that a frame with no stage reaches the destination through the frame graph's identity plan.
 // @status ACTIVE
 //
 // ── WHAT THIS PINS ──────────────────────────────────────────────────────────
@@ -20,6 +20,12 @@
 //     binding;
 //   - the library depth view: the display tail hands it the depth view, which
 //     it samples (without depth it passes through and draws nothing).
+//
+// A fifth test runs a frame with no stage, twice. The device must see one
+// identity blit of the source view to the destination, and the frame graph
+// must hold its identity plan: the full chain would end in the same blit, so
+// only the plan tells the fast path for a frame with no effect from the
+// full-frame path.
 //
 // The same tables hold for the code before and after the post-process files
 // were split; the spec was written and run green against the unsplit files
@@ -330,3 +336,20 @@ for (const scenario of SCENARIOS) {
     }
   });
 }
+
+// A frame with no stage, no auto exposure and no auxiliary node. The linear
+// chain and the display tail would end in the same single blit, so the pass
+// list alone cannot tell the fast path from the full-frame path; the frame
+// graph's plan can.
+test("a frame with no stage takes the identity plan: one blit of the source view to the destination", () => {
+  let pipeline;
+  const passes = frame((p) => {
+    pipeline = p;
+  }, 2);
+  assert.deepEqual(passes, [
+    "render PostProcess-IdentityBlit -> dest-view | g0:0=source-view",
+  ]);
+  const stats = pipeline.getFrameGraphStats();
+  assert.match(stats.lastSignature, /^identity\|64x32\|/);
+  assert.equal(stats.lastLivePasses, 1);
+});

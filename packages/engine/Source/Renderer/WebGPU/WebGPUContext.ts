@@ -25,6 +25,7 @@ import WebGPUSync from "./WebGPUSync.js";
 import {
   destroyDeferredResources,
   scheduleCloudResourceDestroy,
+  scheduleDeferredResourceDestroy,
   submitDeferredResourceDestroys,
   type DeferredDestroyEntry,
   type DeferredDestroyResource,
@@ -185,9 +186,9 @@ import WebGPUModelCameraArena from "./WebGPUModelCameraArena.js";
 import { destroyEnvironmentalEffectsCompositor } from "./WebGPUEnvironmentalEffectsCompositor.js";
 import {
   refreshShadowReceiveUniformPrefix,
-  releaseEffectsPlaceholderCacheForContext,
   retainEffectsPlaceholderCacheForContext,
 } from "./WebGPUEffectsBindGroup.js";
+import { releaseDeviceCachesForContext } from "./WebGPUDeviceCacheLease.js";
 import {
   applyCanvasConfig as applyCanvasConfigExt,
   reconfigureCanvas as reconfigureCanvasExt,
@@ -3363,9 +3364,6 @@ export class WebGPUContext extends GraphicsContext {
   }
 
   /**
-   * End the current frame - ends render pass and submits commands
-   */
-  /**
    * Queues a GPUTexture for destruction after the current frame's submitted
    * GPU work has completed. Use this — never `texture.destroy()` — for any
    * texture that may still be referenced by an in-flight command buffer, such
@@ -3377,19 +3375,20 @@ export class WebGPUContext extends GraphicsContext {
    * destroyed / lost) the texture is freed immediately — a safe no-op.
    */
   scheduleTextureDestroy(texture: GPUTexture | null | undefined): void {
-    if (!texture) {
-      return;
-    }
-    if (!this._device || this._isDeviceUnavailable) {
-      try {
-        texture.destroy();
-      } catch {
-        // Device already lost — GPUTexture.destroy() is a safe no-op, but
-        // guard anyway so eviction never throws during teardown.
-      }
-      return;
-    }
-    this._pendingTextureDestroys.push(texture);
+    scheduleDeferredResourceDestroy(
+      this._pendingTextureDestroys,
+      texture,
+      !this._device || this._isDeviceUnavailable,
+    );
+  }
+
+  /** As {@link WebGPUContext#scheduleTextureDestroy}, for a GPUBuffer. */
+  scheduleBufferDestroy(buffer: GPUBuffer | null | undefined): void {
+    scheduleDeferredResourceDestroy(
+      this._pendingTextureDestroys,
+      buffer,
+      !this._device || this._isDeviceUnavailable,
+    );
   }
 
   scheduleCloudResourceDestroy(
@@ -6239,12 +6238,12 @@ export class WebGPUContext extends GraphicsContext {
       this._gl.destroyCompatibilityBufferHandles(),
     );
 
-    // Release this context's lease on device-level effects resources before
-    // returning a pooled device. The final context owner drains buffers and
-    // placeholder textures; earlier owners leave the shared cache intact.
+    // Release this context's lease on the per-device caches (effects,
+    // clustered-lighting placeholders, surface-track clipmap) before returning
+    // a pooled device; the final owner drains them, earlier ones leave them.
     if (this._device) {
       continueFinalCleanupAfter(() =>
-        releaseEffectsPlaceholderCacheForContext(this._device!, this),
+        releaseDeviceCachesForContext(this._device!, this),
       );
     }
 
@@ -8672,7 +8671,7 @@ export class WebGPUContext extends GraphicsContext {
     // never be force-cleared here.
     if (previousDevice && previousDevice !== this._device) {
       continueLostNativeCleanupAfter(() =>
-        releaseEffectsPlaceholderCacheForContext(previousDevice, this),
+        releaseDeviceCachesForContext(previousDevice, this),
       );
     }
     if (this._device) {
@@ -8756,7 +8755,7 @@ export class WebGPUContext extends GraphicsContext {
       // A failed wrapper restoration must not block the remaining lease drains.
     }
     try {
-      releaseEffectsPlaceholderCacheForContext(candidateDevice, this);
+      releaseDeviceCachesForContext(candidateDevice, this);
     } catch {
       // Candidate release remains mandatory even if cache cleanup misbehaves.
     }

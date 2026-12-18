@@ -696,6 +696,13 @@ export interface WebGPUGlobeLogicalCounters {
   effectsHandlePrepares?: number;
   /** Times a tile or pass reused the prepared globe effects handle. */
   effectsHandleReuses?: number;
+  /** Tile calls that skipped the frame preparation because an earlier call
+   * of the same globe loop prepared it for the same frame key and camera
+   * (every colour pass, and every pass under `scene.useGlobeRenderBundles`). */
+  framePrepReuses?: number;
+  /** Tile calls the cached-command fast path served (only under
+   * `scene.useGlobeRenderBundles`). */
+  fastPathTileHits?: number;
 }
 
 /** Descriptor for a single tile draw pass */

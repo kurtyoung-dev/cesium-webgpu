@@ -7,6 +7,10 @@ import {
   normalizeCommandSortByte,
 } from "../CommandOrdering.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
+import type {
+  default as WebGPURenderStateFilter,
+  WebGPURenderStateSink,
+} from "./WebGPURenderStateFilter.js";
 import {
   applyPerEncoderState,
   type CesiumRenderStateLike,
@@ -598,6 +602,8 @@ class WebGPUDrawCommand {
    * @param {GPURenderPassEncoder} passEncoder The render pass encoder to encode commands into.
    * @param dynamicStateOverride Optional pass-owned viewport/scissor applied
    * after command renderState so the pass restriction wins.
+   * @param stateFilter The command loop's redundant-state filter. When given,
+   * the pipeline, bind groups and buffers are bound through it.
    *
    * @example
    * const passEncoder = commandEncoder.beginRenderPass(renderPassDescriptor);
@@ -607,6 +613,7 @@ class WebGPUDrawCommand {
   execute(
     passEncoder: GPURenderPassEncoder,
     dynamicStateOverride?: WebGPUDynamicStateOverride,
+    stateFilter?: WebGPURenderStateFilter,
   ): void {
     //>>includeStart('debug', pragmas.debug);
     if (!defined(passEncoder)) {
@@ -638,6 +645,12 @@ class WebGPUDrawCommand {
       return;
     }
 
+    // Pipeline, bind groups and buffers go through the loop's filter when
+    // there is one; dynamic state and draws go to the encoder directly.
+    const encoder: WebGPURenderStateSink = stateFilter
+      ? stateFilter.bind(passEncoder)
+      : passEncoder;
+
     // When a translucent 3D Tiles command is flagged for classification depth
     // and a depth-write variant has been provided, bind the variant
     // instead of the default. The variant differs only in
@@ -652,7 +665,7 @@ class WebGPUDrawCommand {
       defined(this.classificationDepthPipeline)
         ? this.classificationDepthPipeline!
         : this.pipeline;
-    passEncoder.setPipeline(pipelineToBind);
+    encoder.setPipeline(pipelineToBind);
 
     // Apply per-encoder dynamic state (stencilRef / blendConstant /
     // viewport / scissor) from any WebGL-style renderState before the draw
@@ -684,19 +697,15 @@ class WebGPUDrawCommand {
       const resolved = resolver ? resolver() : null;
       const dynamicOffsets = this.bindGroupDynamicOffsets?.[i];
       if (dynamicOffsets !== undefined) {
-        passEncoder.setBindGroup(
-          i,
-          resolved ?? this.bindGroups[i],
-          dynamicOffsets,
-        );
+        encoder.setBindGroup(i, resolved ?? this.bindGroups[i], dynamicOffsets);
       } else {
-        passEncoder.setBindGroup(i, resolved ?? this.bindGroups[i]);
+        encoder.setBindGroup(i, resolved ?? this.bindGroups[i]);
       }
     }
 
     // Set all vertex buffers
     for (let i = 0; i < this.vertexBuffers.length; i++) {
-      passEncoder.setVertexBuffer(i, resolveBuffer(this.vertexBuffers[i]));
+      encoder.setVertexBuffer(i, resolveBuffer(this.vertexBuffers[i]));
     }
 
     // Execute draw call — indirect takes priority over CPU-specified
@@ -707,7 +716,7 @@ class WebGPUDrawCommand {
     if (defined(this.drawIndirectBuffer)) {
       const indirectBuf = resolveBuffer(this.drawIndirectBuffer!);
       if (defined(this.indexBuffer)) {
-        passEncoder.setIndexBuffer(
+        encoder.setIndexBuffer(
           resolveBuffer(this.indexBuffer!),
           this.indexFormat,
         );
@@ -717,7 +726,7 @@ class WebGPUDrawCommand {
       }
     } else if (defined(this.indexBuffer) && defined(this.indexCount)) {
       // Indexed draw - use detected/configured index format
-      passEncoder.setIndexBuffer(
+      encoder.setIndexBuffer(
         resolveBuffer(this.indexBuffer!),
         this.indexFormat,
       );

@@ -24,6 +24,7 @@ import {
   exitCodeForOutcome,
   verdictResultLabel,
 } from "./lib/probe-refusal.mjs";
+import { parseProbeArgs } from "./lib/probe-runtime.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
 import * as bindGroupCache from "./probe-globe-bindgroup-cache.mjs";
 import * as clippoly from "./probe-globe-clippoly-geodetic.mjs";
@@ -250,6 +251,223 @@ test("pick-h44: every WebGPU and WebGL clause fails on its own", () => {
       ]),
     ),
     true,
+  );
+});
+
+test("pick-h44 drape scene: --rigs selects it, its cell is the rig's page, and every drape clause fails on its own", async () => {
+  const rig = pickH44.DRAPE_SCENES["globe-clip-drape-pick"];
+  assert.ok(rig, "the drape rig is in the probe's table");
+  // The runtime parses the flag the descriptor declares, and only on request.
+  assert.equal(
+    parseProbeArgs(["--rigs", "globe-clip-drape-pick"], pickH44.descriptor.args)
+      .rigs,
+    "globe-clip-drape-pick",
+  );
+  assert.equal(parseProbeArgs([], pickH44.descriptor.args).rigs, undefined);
+  assert.equal(pickH44.selectDrapeScene(undefined), null);
+  assert.equal(
+    pickH44.selectDrapeScene("globe-clip-drape-pick"),
+    rig,
+    "--rigs globe-clip-drape-pick selects the drape rig",
+  );
+  assert.throws(
+    () => pickH44.selectDrapeScene("globe-pick-h44"),
+    /no drape scene/,
+  );
+  assert.throws(
+    () => pickH44.selectDrapeScene("globe-clip-drape-pick,globe-pick-h44"),
+    /one drape scene per run/,
+  );
+  await assert.rejects(
+    pickH44.descriptor.cells({
+      browser: null,
+      run: 0,
+      options: { renderers: ["webgl", "webgpu"], rigs: "no-such-rig" },
+      origin: "http://localhost:8094",
+      outputDirectory: "out",
+    }),
+    (error) => error.reason === "rig-unknown",
+    "an unknown --rigs value refuses before any page opens",
+  );
+
+  const cell = pickH44.drapeCellFor({
+    rig,
+    renderer: "webgpu",
+    origin: "http://localhost:8094",
+    outputDirectory: "out",
+    run: 1,
+  });
+  assert.equal(
+    cell.url,
+    "http://localhost:8094/Apps/CesiumViewer/index.html?renderer=webgpu",
+  );
+  assert.equal(cell.rigId, rig.id);
+  assert.equal(cell.captureName, "run1");
+  assert.equal(cell.outputDirectory, path.join("out", rig.id, "webgpu"));
+  assert.deepEqual(cell.viewport, rig.viewport);
+  assert.equal(cell.readiness, rig.readiness);
+
+  const answers = ["polygon", "none", "polyline-east", "none", "none"];
+  const picks = (modals) =>
+    rig.dials.pickPoints.map((point, index) => ({
+      id: point.id,
+      resolved: true,
+      modal: modals[index],
+      counts: { [modals[index]]: 5 },
+      stability: "hit",
+    }));
+  const leg = (overrides) => ({
+    staged: {
+      clippingPlaneCount: 1,
+      subjects: ["polygon", "polyline-east", "polyline-west"],
+    },
+    picks: picks(answers),
+    gate: { errors: [], deviceLost: null },
+    ...overrides,
+  });
+  const good = {
+    run: 0,
+    rig: rig.id,
+    kind: "drape",
+    webgl: leg({}),
+    webgpu: leg({}),
+  };
+  const all = pickH44.descriptor.verdicts([good]);
+  assert.equal(all.length, 2 + rig.dials.pickPoints.length + 2);
+  assert.ok(allPass(all), JSON.stringify(all.filter((v) => !v.pass)));
+  const at = (drape) => passed(pickH44.descriptor.verdicts([drape]));
+
+  // A different answer at one point fails that point and no other.
+  const moved = at({
+    ...good,
+    webgpu: leg({
+      picks: picks(["polygon", "polygon", "polyline-east", "none", "none"]),
+    }),
+  });
+  assert.equal(
+    moved["drape-polygon-clipped-webgpu-answers-as-webgl/run0"],
+    false,
+  );
+  assert.equal(moved["drape-polygon-kept-webgpu-answers-as-webgl/run0"], true);
+  // Agreeing answers still fail when one of them is not stable.
+  const unstable = picks(answers).map((pick, index) =>
+    index === 0 ? { ...pick, stability: "indeterminate" } : pick,
+  );
+  assert.equal(
+    at({ ...good, webgl: leg({ picks: unstable }) })[
+      "drape-polygon-kept-webgpu-answers-as-webgl/run0"
+    ],
+    false,
+  );
+  // A point a renderer did not answer fails.
+  assert.equal(
+    at({ ...good, webgpu: leg({ picks: [] }) })[
+      "drape-bare-globe-kept-webgpu-answers-as-webgl/run0"
+    ],
+    false,
+  );
+  // What the page staged is checked against the rig, per renderer.
+  assert.equal(
+    at({
+      ...good,
+      webgl: leg({
+        staged: {
+          clippingPlaneCount: 0,
+          subjects: ["polygon", "polyline-east", "polyline-west"],
+        },
+      }),
+    })["webgl-drape-staged/run0"],
+    false,
+  );
+  assert.equal(
+    at({
+      ...good,
+      webgpu: leg({ staged: { clippingPlaneCount: 1, subjects: ["polygon"] } }),
+    })["webgpu-drape-staged/run0"],
+    false,
+  );
+  // WebGPU validation errors and a lost device fail; WebGL's are not a clause.
+  assert.equal(
+    at({ ...good, webgpu: leg({ gate: { errors: ["v"], deviceLost: null } }) })[
+      "webgpu-drape-validation-errors/run0"
+    ],
+    false,
+  );
+  assert.equal(
+    at({
+      ...good,
+      webgpu: leg({
+        gate: { errors: [], deviceLost: { reason: "destroyed" } },
+      }),
+    })["webgpu-drape-validation-errors/run0"],
+    false,
+  );
+  assert.ok(
+    allPass(
+      pickH44.descriptor.verdicts([
+        { ...good, webgl: leg({ gate: { errors: ["g"], deviceLost: null } }) },
+      ]),
+    ),
+  );
+});
+
+test("pick-h44 drape scene: WebGL must give the answers the rig declares, so a run where nothing resolves fails", () => {
+  const rig = pickH44.DRAPE_SCENES["globe-clip-drape-pick"];
+  const declared = rig.dials.pickPoints.map((point) => point.expectedPick);
+  assert.deepEqual(
+    declared,
+    ["polygon", "none", "polyline-east", "none", "none"],
+    "the rig declares each point's answer",
+  );
+  const leg = (modals) => ({
+    staged: {
+      clippingPlaneCount: 1,
+      subjects: ["polygon", "polyline-east", "polyline-west"],
+    },
+    picks: rig.dials.pickPoints.map((point, index) => ({
+      id: point.id,
+      resolved: true,
+      modal: modals[index],
+      counts: { [modals[index]]: 5 },
+      stability: "hit",
+    })),
+    gate: { errors: [], deviceLost: null },
+  });
+  const verdictsFor = (webglModals, webgpuModals) =>
+    passed(
+      pickH44.descriptor.verdicts([
+        {
+          run: 0,
+          rig: rig.id,
+          kind: "drape",
+          webgl: leg(webglModals),
+          webgpu: leg(webgpuModals),
+        },
+      ]),
+    );
+  const CLAUSE = "webgl-drape-answers-as-declared/run0";
+  assert.equal(verdictsFor(declared, declared)[CLAUSE], true);
+
+  // Neither renderer resolves a subject anywhere: every parity clause holds,
+  // and only this clause catches it.
+  const nothing = ["none", "none", "none", "none", "none"];
+  const blind = verdictsFor(nothing, nothing);
+  assert.equal(blind[CLAUSE], false, "a run where nothing resolves fails");
+  assert.deepEqual(
+    Object.entries(blind)
+      .filter(([, pass]) => !pass)
+      .map(([id]) => id),
+    [CLAUSE],
+  );
+  // WebGL answering differently at one point fails it, even with WebGPU agreeing.
+  const shifted = ["polygon", "polygon", "polyline-east", "none", "none"];
+  assert.equal(verdictsFor(shifted, shifted)[CLAUSE], false);
+  // WebGPU differing from a correct WebGL leaves this clause to the parity one.
+  const gpuWrong = verdictsFor(declared, shifted);
+  assert.equal(gpuWrong[CLAUSE], true);
+  assert.equal(
+    gpuWrong["drape-polygon-clipped-webgpu-answers-as-webgl/run0"],
+    false,
   );
 });
 

@@ -5,12 +5,15 @@
  *
  *   - `getTileKey(tile)` — pure helper that produces the cache key for
  *     a tile (`${level}_${x}_${y}`). No host needed.
- *   - `getOrCreateTileBuffers(host, tileKey, mesh)` — builds the per-tile
+ *   - `getOrCreateTileBuffers(host, tileKey, mesh, owner)` — builds the per-tile
  *     vertex and index GPU buffers, handles `Uint8Array` index
  *     up-conversion, validates stride against actual vertex data
  *     (fill-tile correction), pads to 4-byte alignment, retains the
  *     shadow-cast mesh source, and caches the result. Returns null on any
- *     unrecoverable encoding mismatch.
+ *     unrecoverable encoding mismatch. Buffers realized for an `owner`
+ *     surface tile are leased to it, so freeing the tile retires them
+ *     (`WebGPUGlobeTileResidency`); a mesh replacement retires the buffers
+ *     it replaces through the deferred-destroy queue.
  *   - `ensureTerrainShadowCastUniformBuffer(device, resources)` lazily
  *     packs, realizes, and uploads the per-tile shadow UB on the first real
  *     cast pass, then reuses it until mesh replacement, eviction, or device
@@ -40,8 +43,15 @@ import type {
   WebGPUGlobeLogicalCounters,
 } from "./WebGPUGlobeSurfaceTypes.js";
 import type { WebGPUSharedImageryRealizations } from "./WebGPUSharedImageryRealizations.js";
+import {
+  TERRAIN_SHADOW_UNIFORM_SIZE,
+  leaseTileGPUResources,
+  recordTileResourcesRetired,
+  retireTerrainShadowCastUniformBuffer,
+  retireTileGPUResources,
+  tileResourceBytes,
+} from "./WebGPUGlobeTileResidency.js";
 
-const TERRAIN_SHADOW_UNIFORM_SIZE = 96;
 const _scratchTerrainShadowCenterCartesian = new Cartesian3();
 const _scratchTerrainShadowCenter = new EncodedCartesian3();
 
@@ -52,7 +62,10 @@ const _scratchTerrainShadowCenter = new EncodedCartesian3();
  *   - `_tileBufferCache` / `_imageryTextureCache`: read+write Maps.
  *   - `_sharedImageryRealizations` / `_webgpuContext` (optional):
  *     shared-realization reference release plus deferred and inline-destroy
- *     stamping for evicted imagery entries.
+ *     stamping for evicted imagery entries; `scheduleBufferDestroy` retires
+ *     released tile buffers after the frame's submit.
+ *   - `_wireframeIndexCache` (optional): a tile's debug wireframe index
+ *     buffer, retired with the tile.
  */
 export interface TileBuffersHost {
   readonly _device: GPUDevice | null;
@@ -63,15 +76,9 @@ export interface TileBuffersHost {
   _webgpuContext?: {
     scheduleTextureDestroy(texture: GPUTexture | null | undefined): void;
     noteInlineTextureDestroy?(texture: GPUTexture): void;
+    scheduleBufferDestroy?(buffer: GPUBuffer | null | undefined): void;
   } | null;
-}
-
-function tileResourceBytes(resources: TileGPUResources): number {
-  return (
-    (resources.vertexBuffer.size ?? 0) +
-    (resources.indexBuffer.size ?? 0) +
-    (resources.shadowCastUB?.size ?? 0)
-  );
+  readonly _wireframeIndexCache?: Map<string, { buffer: GPUBuffer }>;
 }
 
 function recordTileResourcesAdded(
@@ -90,23 +97,6 @@ function recordTileResourcesAdded(
   counters.tileBufferHighWaterBytes = Math.max(
     counters.tileBufferHighWaterBytes ?? 0,
     counters.tileBufferLiveBytes,
-  );
-}
-
-function recordTileResourcesRetired(
-  host: TileBuffersHost,
-  resources: TileGPUResources,
-): void {
-  const counters = host._logicalCounters;
-  if (!counters) return;
-  counters.tileBufferRetirements = (counters.tileBufferRetirements ?? 0) + 1;
-  counters.tileBufferLiveEntries = Math.max(
-    0,
-    (counters.tileBufferLiveEntries ?? 0) - 1,
-  );
-  counters.tileBufferLiveBytes = Math.max(
-    0,
-    (counters.tileBufferLiveBytes ?? 0) - tileResourceBytes(resources),
   );
 }
 
@@ -139,35 +129,6 @@ function recordTerrainShadowUniformBufferCreated(
   );
 }
 
-function retireTerrainShadowCastUniformBuffer(
-  resources: TileGPUResources,
-): void {
-  const buffer = resources.shadowCastUB;
-  if (!buffer) return;
-
-  const byteSize = buffer.size ?? TERRAIN_SHADOW_UNIFORM_SIZE;
-  buffer.destroy();
-  resources.shadowCastUB = undefined;
-  resources.shadowCastDevice = undefined;
-
-  const counters = resources.shadowCastCounters;
-  if (!counters) return;
-  counters.terrainShadowUniformBufferRetirements =
-    (counters.terrainShadowUniformBufferRetirements ?? 0) + 1;
-  counters.terrainShadowUniformBufferLiveEntries = Math.max(
-    0,
-    (counters.terrainShadowUniformBufferLiveEntries ?? 0) - 1,
-  );
-  counters.terrainShadowUniformBufferLiveBytes = Math.max(
-    0,
-    (counters.terrainShadowUniformBufferLiveBytes ?? 0) - byteSize,
-  );
-  counters.tileBufferLiveBytes = Math.max(
-    0,
-    (counters.tileBufferLiveBytes ?? 0) - byteSize,
-  );
-}
-
 /** Stable per-tile cache key. Pure function — no host needed. */
 export function getTileKey(tile: {
   level: number;
@@ -177,10 +138,27 @@ export function getTileKey(tile: {
   return `${tile.level}_${tile.x}_${tile.y}`;
 }
 
+/**
+ * Caches a tile's new resources, counts them, and leases them to the surface
+ * tile they were realized for.
+ */
+function storeTileResources(
+  host: TileBuffersHost,
+  tileKey: string,
+  resources: TileGPUResources,
+  owner: object | undefined,
+): TileGPUResources {
+  host._tileBufferCache.set(tileKey, resources);
+  recordTileResourcesAdded(host, resources);
+  leaseTileGPUResources(host, owner, tileKey, resources);
+  return resources;
+}
+
 export function getOrCreateTileBuffers(
   host: TileBuffersHost,
   tileKey: string,
   mesh: CesiumTerrainMesh,
+  owner?: object,
 ): TileGPUResources | null {
   const device = host._device!;
   const generation = mesh._webgpuGeneration || 0;
@@ -215,15 +193,13 @@ export function getOrCreateTileBuffers(
 
   const replacesCachedResources = cached !== undefined;
   if (cached) {
-    // Retire the optional lazy UB first so generic tile accounting subtracts
-    // its bytes exactly once; the remaining record then contains VB+IB only.
-    retireTerrainShadowCastUniformBuffer(cached);
-    recordTileResourcesRetired(host, cached);
-    cached.vertexBuffer.destroy();
-    cached.indexBuffer.destroy();
-    // Never leave destroyed resources addressable after a failed rebuild.
+    // A command recorded earlier in this frame may still bind the replaced
+    // buffers, so they go to the deferred-destroy queue instead of being
+    // destroyed here.
+    retireTileGPUResources(host, cached);
+    // Never leave retired resources addressable after a failed rebuild.
     // Validation below can legitimately return null; a later retry must see a
-    // clean miss rather than retire/destroy the same dead entry again.
+    // clean miss rather than retire the same entry again.
     host._tileBufferCache.delete(tileKey);
   }
 
@@ -386,9 +362,7 @@ export function getOrCreateTileBuffers(
             counters.tileBufferRebuilds =
               (counters.tileBufferRebuilds ?? 0) + 1;
           }
-          host._tileBufferCache.set(tileKey, resources);
-          recordTileResourcesAdded(host, resources);
-          return resources;
+          return storeTileResources(host, tileKey, resources, owner);
         }
       }
 
@@ -441,9 +415,7 @@ export function getOrCreateTileBuffers(
   if (replacesCachedResources && counters) {
     counters.tileBufferRebuilds = (counters.tileBufferRebuilds ?? 0) + 1;
   }
-  host._tileBufferCache.set(tileKey, resources);
-  recordTileResourcesAdded(host, resources);
-  return resources;
+  return storeTileResources(host, tileKey, resources, owner);
 }
 
 /**

@@ -89,8 +89,12 @@ export interface PostFrustumChainHost {
     overrideSourceView?: GPUTextureView,
     overrideSourceTexture?: GPUTexture | null,
   ): void;
-  // Resolves multisampled scene color only when a consumer needs it.
-  _ensureSceneColorResolved(context: WebGPUContext): void;
+  // Resolves multisampled scene color only when a consumer needs it;
+  // `finalResolve` marks the frame's last resolve.
+  _ensureSceneColorResolved(
+    context: WebGPUContext,
+    finalResolve?: boolean,
+  ): void;
 }
 
 function asCloudFramePreparationOutcome(
@@ -450,11 +454,17 @@ export function executePostFrustumChain(
   // With `pruneWork`, a multisampled frame with no post-process,
   // environmental, HDR or debug stage resolves straight into the canvas
   // instead and skips the identity blit.
+  //
+  // This is the frame's last scene-color resolve: every stage that resumes
+  // the scene pass has run above, the stages below read only the resolved
+  // view, and the next frame's first scene segment clears the multisampled
+  // color. The resolve therefore discards the multisampled samples, as the
+  // direct resolve to the canvas does.
   const directResolvedToCanvas =
     earlyCloudPlan !== null &&
     tryDirectResolveSceneColorToCanvas(host, context, config, earlyCloudPlan);
   if (!directResolvedToCanvas) {
-    host._ensureSceneColorResolved(context);
+    host._ensureSceneColorResolved(context, true);
   }
 
   // Clear publication before request resolution or a starting lazy lookup. A
@@ -695,31 +705,39 @@ export function executePostFrustumChain(
         const hdrW = hdrCanvas?.width ?? 0;
         const hdrH = hdrCanvas?.height ?? 0;
         if (resolvedColorView && hdrW > 0 && hdrH > 0) {
-          // In pre-tonemap HDR frames aerial perspective runs on the opaque
-          // scene geometry before the depthless clouds and volumetric fog, so
-          // neither is hazed a second time inside `_runPostProcessing`.
-          let envSourceView = resolvedColorView;
-          const ppSampler = (
-            host._postProcess as unknown as {
-              _linearSampler?: GPUSampler | null;
-            } | null
-          )?._linearSampler;
-          if (
-            apEffect?.enabled === true &&
-            context._currentCommandEncoder &&
-            ppSampler
-          ) {
-            const preApOut = apEffect.execute(
-              context._currentCommandEncoder,
-              resolvedColorView,
-              cloudDepthView ?? null,
-              ppSampler,
-            );
-            if (preApOut && preApOut !== resolvedColorView) {
-              envSourceView = preApOut;
-              apEffect.setSkipPostProcessOnce(true);
-            }
-          }
+          // Aerial perspective is light scattered between the eye and the
+          // opaque surface. In pre-tonemap HDR frames the environmental
+          // composition applies it after the stages that shade that surface
+          // and before the clouds, fog and other stages in the air or on the
+          // screen, so `_runPostProcessing` does not haze them a second time.
+          // Post-processing skips its own pass only when this one recorded.
+          const ppSampler = host._postProcess?._sampler;
+          const apEncoder = context._currentCommandEncoder;
+          const apDepthView = cloudDepthView ?? null;
+          const applyAerialPerspective =
+            apEffect?.enabled === true && apEncoder && ppSampler
+              ? (
+                  sourceView: GPUTextureView,
+                  targetView: GPUTextureView,
+                  targetFormat: GPUTextureFormat,
+                ): boolean => {
+                  if (host._postProcess?._intermediateFormat !== targetFormat) {
+                    return false;
+                  }
+                  const outView = apEffect.execute(
+                    apEncoder,
+                    sourceView,
+                    apDepthView,
+                    ppSampler,
+                    targetView,
+                  );
+                  if (outView !== targetView) {
+                    return false;
+                  }
+                  apEffect.setSkipPostProcessOnce(true);
+                  return true;
+                }
+              : undefined;
           if (cloudRenderer?.completePreparedCloudMask && cloudPreparation) {
             cloudRenderer.completePreparedCloudMask(cloudPreparation);
             cloudMaskSettled = true;
@@ -738,7 +756,8 @@ export function executePostFrustumChain(
             preTonemapFrame,
             {
               preTonemapHdr: true,
-              preTonemapSourceView: envSourceView,
+              preTonemapSourceView: resolvedColorView,
+              applyAerialPerspective,
               width: hdrW,
               height: hdrH,
             },

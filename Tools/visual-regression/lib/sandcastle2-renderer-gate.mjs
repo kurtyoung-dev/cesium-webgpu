@@ -436,6 +436,58 @@ export function readRendererStateInPage() {
 }
 
 /**
+ * The sweep's per-demo frame heartbeat, installed as a Playwright init script
+ * (`page.addInitScript(installSweepFrameHeartbeat)`). Every 250 ms it passes the
+ * frame number of each Sandcastle instance in the frame to the
+ * `__sandcastleSmokeFrame` binding, so a demo that runs out of time is reported
+ * with the last frame it reached.
+ *
+ * Playwright runs an init script in every document of the page, child frames
+ * included. In a frame sandboxed without `allow-scripts`, such as the Viewer
+ * InfoBox's `about:blank` iframe, the injected script still runs, but Chromium
+ * refuses every timer callback and logs "Blocked script execution in
+ * 'about:blank' ..." as a console error, which the sweep counts against the
+ * demo. So the heartbeat starts no timer in a frame whose host element declares
+ * a sandbox without `allow-scripts`. A frame whose host element it cannot read
+ * (the top-level page, or a frame inside a cross-origin parent such as the
+ * Sandcastle2 bucket) gets the heartbeat.
+ *
+ * Self-contained, because Playwright serialises it as source text and calls it
+ * with its argument (`undefined` here).
+ *
+ * @param {undefined} [_arg] Playwright's init-script argument; unused.
+ * @param {object} [scope] The frame's global object; a spec passes a stand-in.
+ * @returns {boolean} Whether the heartbeat started.
+ */
+export function installSweepFrameHeartbeat(_arg, scope = globalThis) {
+  let host;
+  try {
+    host = scope.frameElement ?? null;
+  } catch {
+    host = null;
+  }
+  const sandbox =
+    host && typeof host.getAttribute === "function"
+      ? host.getAttribute("sandbox")
+      : null;
+  if (
+    sandbox !== null &&
+    !String(sandbox).toLowerCase().split(/\s+/).includes("allow-scripts")
+  ) {
+    return false;
+  }
+  scope.setInterval(() => {
+    for (const instance of scope.__sandcastleInstances ?? []) {
+      const frame = instance?.scene?.frameState?.frameNumber;
+      if (Number.isFinite(frame)) {
+        scope.__sandcastleSmokeFrame(frame).catch(() => {});
+      }
+    }
+  }, 250);
+  return true;
+}
+
+/**
  * Returned when a frame read never came back, so the caller can report TIMEOUT
  * rather than folding a wedged demo in with a wrong-backend failure.
  */

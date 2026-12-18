@@ -822,7 +822,12 @@ export function prepareGlobeTileMeshAndInputs(
   }
   host._bindGroupCache.beginFrame(frameState.frameNumber ?? 0);
   const tileKey = getTileKeyHelper(tile);
-  const gpuResources = getOrCreateTileBuffersHelper(host, tileKey, mesh);
+  const gpuResources = getOrCreateTileBuffersHelper(
+    host,
+    tileKey,
+    mesh,
+    surfaceTile,
+  );
   if (!gpuResources) {
     return null;
   }

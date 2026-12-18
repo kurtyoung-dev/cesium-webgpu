@@ -536,6 +536,10 @@ export async function stageLandingCellInPage(payload) {
       assign(key, scene.screenSpaceCameraController, "enableInputs", value);
     } else if (key === "enableSSR") {
       assign(key, scene, "enableSSR", value);
+    } else if (key === "aerialPerspective") {
+      assign(key, scene, "aerialPerspective", value);
+    } else if (key === "unifiedLinearHdr") {
+      assign(key, scene, "unifiedLinearHdr", value);
     } else if (key === "deferredLighting") {
       assign(key, scene, "deferredLighting", value);
     } else if (key === "sceneMode") {

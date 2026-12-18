@@ -70,6 +70,32 @@ export function scheduleCloudResourceDestroy(
   }
 }
 
+/**
+ * Queue a GPU resource (texture or buffer) on a frame flush list, to be
+ * destroyed once the work submitted with that frame has completed. When the
+ * device is already unavailable the resource is destroyed at once, which is a
+ * safe no-op on a lost device. No-op for a null or undefined resource.
+ */
+export function scheduleDeferredResourceDestroy(
+  pending: DeferredDestroyEntry[],
+  resource: DeferredDestroyResource | null | undefined,
+  unavailable: boolean,
+): void {
+  if (!resource) {
+    return;
+  }
+  if (unavailable) {
+    try {
+      resource.destroy();
+    } catch {
+      // The device is already gone; destruction must never throw during
+      // eviction or teardown.
+    }
+    return;
+  }
+  pending.push(resource);
+}
+
 export function submitDeferredResourceDestroys(
   pending: DeferredDestroyEntry[],
   queue: Pick<GPUQueue, "onSubmittedWorkDone">,

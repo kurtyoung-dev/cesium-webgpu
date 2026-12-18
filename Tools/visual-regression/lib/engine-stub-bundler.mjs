@@ -276,7 +276,7 @@ export const SPLIT_COMPANIONS = new Map([
     "GlobalCoastlineWaterClassificationProvider",
     ["GlobalCoastlinePolygonRaster", "GlobalCoastlineEdtShelter"],
   ],
-  ["CesiumDebug", ["CesiumDebugSubsystems"]],
+  ["CesiumDebug", ["CesiumDebugSubsystems", "CesiumDebugVramLedger"]],
   ["OceanSurfacePrimitive", ["OceanSurfacePrimitiveHelpers"]],
   ["WebGPUGlobeSurfaceCameraUB", ["WebGPUGlobeSurfaceCameraBlocksUB"]],
   [

@@ -11,6 +11,11 @@
  *   4. Weather Particles — GPU compute rain/snow/fog/hail + render.
  *   5. Volumetric Fog — froxel-grid populate + composite.
  *
+ * Pre-tonemap HDR frames composite before the tone map instead, in a
+ * different order: contact shadows and SSR, which shade the opaque surface,
+ * run first; the caller's aerial-perspective stage follows; then the clouds
+ * and the stages in the air or on the screen.
+ *
  * Each stage is independently feature-gated:
  *   - Procedural Clouds: a VOLUMETRIC `CloudCollection` (the managed
  *     `globe.defaultCloudCollection` or a user collection).
@@ -399,6 +404,16 @@ export interface EnvironmentalEffectsExecutionOptions {
   readonly preTonemapSourceView?: GPUTextureView;
   readonly width?: number;
   readonly height?: number;
+  /**
+   * Draws aerial perspective from `sourceView` into `targetView` and returns
+   * true when it recorded the pass. Pre-tonemap HDR frames run it after
+   * contact shadows and SSR and before the clouds.
+   */
+  readonly applyAerialPerspective?: (
+    sourceView: GPUTextureView,
+    targetView: GPUTextureView,
+    targetFormat: GPUTextureFormat,
+  ) => boolean;
 }
 
 export type PreTonemapHdrEnvironmentalResult = PreTonemapHdrCompositionResult;
@@ -434,6 +449,71 @@ export function hasActiveEnvironmentalEffects(
     return true;
   }
   return false;
+}
+
+/**
+ * Runs the stages that shade the opaque surface: contact shadows, then
+ * screen-space reflections. Each reads the composition's current source.
+ */
+function runSurfaceShadingStages(
+  config: WebGPURenderFrameConfig,
+  fullscreen: EnvironmentalFullscreenStages | null | undefined,
+  composition: EnvironmentalCompositionState | null,
+  depthView: GPUTextureView,
+  targetFormat: GPUTextureFormat,
+): void {
+  if (!fullscreen || !composition) {
+    return;
+  }
+  const { scene, context } = config;
+  const frameState = scene._frameState;
+  const normalView = fullscreen.normals;
+  if (fullscreen.contact && normalView) {
+    const contactFR = fullscreen.contact;
+    if (contactFR?.execute) {
+      try {
+        const recorded =
+          (contactFR.execute as unknown as (...args: unknown[]) => unknown)(
+            context,
+            frameState,
+            composition.sourceView,
+            depthView,
+            normalView,
+            composition.targetView,
+            scene,
+            targetFormat,
+          ) === true;
+        commitEnvironmentalFullscreenStage(composition, recorded);
+      } catch (e: unknown) {
+        context.log?.(
+          "warn",
+          `Contact shadows failed: ${(e as Error).message}`,
+        );
+      }
+    }
+  }
+
+  if (fullscreen.reflections) {
+    const ssrFR = fullscreen.reflections;
+    if (ssrFR?.execute) {
+      try {
+        const recorded =
+          (ssrFR.execute as unknown as (...args: unknown[]) => unknown)(
+            context,
+            frameState,
+            composition.sourceView,
+            depthView,
+            normalView ?? undefined,
+            composition.targetView,
+            scene,
+            targetFormat,
+          ) === true;
+        commitEnvironmentalFullscreenStage(composition, recorded);
+      } catch (e: unknown) {
+        context.log?.("warn", `SSR failed: ${(e as Error).message}`);
+      }
+    }
+  }
 }
 
 /**
@@ -506,6 +586,41 @@ export function executeEnvironmentalEffects(
   let compositionPresented = false;
   let cloudContributed = false;
 
+  // Pre-tonemap HDR frames shade the opaque surface first, then apply aerial
+  // perspective over it, so the clouds and the stages in the air or on the
+  // screen composite over the hazed surface and are not hazed themselves.
+  if (preTonemapHdr) {
+    runSurfaceShadingStages(
+      config,
+      fullscreen,
+      composition,
+      depthView,
+      targetFormat,
+    );
+    const applyAerialPerspective = options?.applyAerialPerspective;
+    if (
+      applyAerialPerspective &&
+      composition?.sourceView &&
+      composition.targetView
+    ) {
+      try {
+        commitEnvironmentalFullscreenStage(
+          composition,
+          applyAerialPerspective(
+            composition.sourceView,
+            composition.targetView,
+            targetFormat,
+          ),
+        );
+      } catch (e: unknown) {
+        context.log?.(
+          "warn",
+          `Aerial perspective failed: ${(e as Error).message}`,
+        );
+      }
+    }
+  }
+
   // 1. Procedural clouds. Every full-screen stage consumes the previous graph
   // result and writes the opposite texture. A culled/not-ready stage returns
   // false and therefore does not advance the graph. Where the context was
@@ -561,8 +676,9 @@ export function executeEnvironmentalEffects(
     }
   }
 
-  // 2. NPR outlines, then contact shadows, then SSR. This preserves the
-  // established visual order while making each stage see the prior result.
+  // 2. NPR outlines. In frames composited after the tone map, contact shadows
+  // and then SSR follow them below; pre-tonemap HDR frames ran those two
+  // before aerial perspective and the clouds. Each stage sees the prior result.
   if (fullscreen?.outlines && normalView && composition) {
     const nprFR = fullscreen.outlines;
     if (nprFR?.execute) {
@@ -585,54 +701,20 @@ export function executeEnvironmentalEffects(
     }
   }
 
-  if (fullscreen?.contact && normalView && composition) {
-    const contactFR = fullscreen.contact;
-    if (contactFR?.execute) {
-      try {
-        const recorded =
-          (contactFR.execute as unknown as (...args: unknown[]) => unknown)(
-            context,
-            frameState,
-            composition.sourceView,
-            depthView,
-            normalView,
-            composition.targetView,
-            scene,
-            targetFormat,
-          ) === true;
-        commitEnvironmentalFullscreenStage(composition, recorded);
-      } catch (e: unknown) {
-        context.log?.(
-          "warn",
-          `Contact shadows failed: ${(e as Error).message}`,
-        );
-      }
-    }
+  // Pre-tonemap HDR frames ran contact shadows and SSR before the clouds.
+  if (!preTonemapHdr) {
+    runSurfaceShadingStages(
+      config,
+      fullscreen,
+      composition,
+      depthView,
+      targetFormat,
+    );
   }
 
-  if (fullscreen?.reflections && composition) {
-    const ssrFR = fullscreen.reflections;
-    if (ssrFR?.execute) {
-      try {
-        const recorded =
-          (ssrFR.execute as unknown as (...args: unknown[]) => unknown)(
-            context,
-            frameState,
-            composition.sourceView,
-            depthView,
-            normalView ?? undefined,
-            composition.targetView,
-            scene,
-            targetFormat,
-          ) === true;
-        commitEnvironmentalFullscreenStage(composition, recorded);
-      } catch (e: unknown) {
-        context.log?.("warn", `SSR failed: ${(e as Error).message}`);
-      }
-    }
-  }
-
-  // 3. Weather geometry has an explicit composition point between SSR and fog.
+  // 3. Weather geometry has an explicit composition point before fog: after
+  // SSR in frames composited after the tone map, after the NPR outlines in
+  // pre-tonemap HDR frames.
   // It does not sample scene color, so when fog follows it draws in-place into
   // the graph's current side. With no following fog the fast path applies:
   // weather alone draws directly to the canvas with no ping texture or final
