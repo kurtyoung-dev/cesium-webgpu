@@ -1,7 +1,7 @@
 {
   "$schema": "../baseline-manifest.schema.json",
   "schemaVersion": 1,
-  "updatedAt": "2026-12-18T12:34:31.196Z",
+  "updatedAt": "2026-12-18T12:39:48.258Z",
   "entries": {
     "globe-default:webgl": {
       "scene": "globe-default",
@@ -309,6 +309,226 @@
         "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
         "rationale": "First baseline: a point cloud built in the page with float normals, zero on its western half (Batch 1746). WebGPU shades a zero normal at the 0.4 floor as WebGL does; cross-backend 0.41 %, PASS on Edge 159, and with the engine fix unreachable the same scene read 6.52 %, FAIL (control banked). Reviewed GO.",
         "reviewedAt": "2026-12-18T12:30:19.584Z"
+      }
+    },
+    "globe-zoomed-mountain:webgl": {
+      "scene": "globe-zoomed-mountain",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "globe-zoomed-mountain.webgl.png",
+      "imageSha256": "75e3c880b0a2097aa7fd6eb96ec38306714117665760ba0db54ae318f84a0446",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "3b74ab0816afb8b6fb2e35fab3d27dd25119717946e80a86a264aaae50d7b87d",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:37:31.542Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-07-18T20:10:00Z with the ICRF data loaded for it (Batch 1746), so two captures of one build render one instant. Cross-backend 0.36 %, PASS on Edge 159; two runs 37 minutes apart: 0 px apart on both renderers.",
+        "reviewedAt": "2026-12-18T12:37:31.542Z"
+      }
+    },
+    "globe-zoomed-mountain:webgpu": {
+      "scene": "globe-zoomed-mountain",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "globe-zoomed-mountain.webgpu.png",
+      "imageSha256": "4657b8ef78d1fa87ee59dcdd78249516200a259ba133b9465be5860a7f1eba86",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "3b74ab0816afb8b6fb2e35fab3d27dd25119717946e80a86a264aaae50d7b87d",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:37:31.542Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-07-18T20:10:00Z with the ICRF data loaded for it (Batch 1746), so two captures of one build render one instant. Cross-backend 0.36 %, PASS on Edge 159; two runs 37 minutes apart: 0 px apart on both renderers.",
+        "reviewedAt": "2026-12-18T12:37:31.542Z"
+      }
+    },
+    "globe-horizon:webgl": {
+      "scene": "globe-horizon",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "globe-horizon.webgl.png",
+      "imageSha256": "b8a5ce21e518e9f362445f3147a6c9425cbe8e6e664c12fcad9fc586fbc9cbba",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "0629fc43cf8c5ec549eb597b47fdc839cf434d83e66b7b97dc47914aedf299fd",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:38:07.660Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-07-18T20:10:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.58 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 630 px (0.105 %, max 1), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:38:07.660Z"
+      }
+    },
+    "globe-horizon:webgpu": {
+      "scene": "globe-horizon",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "globe-horizon.webgpu.png",
+      "imageSha256": "89a60fd7da702a0bc4589335501e58f3374ad5aa9ea6a73913cc9d140892e51c",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "0629fc43cf8c5ec549eb597b47fdc839cf434d83e66b7b97dc47914aedf299fd",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:38:07.660Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-07-18T20:10:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.58 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 630 px (0.105 %, max 1), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:38:07.660Z"
+      }
+    },
+    "wgs84-orbit:webgl": {
+      "scene": "wgs84-orbit",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "wgs84-orbit.webgl.png",
+      "imageSha256": "efea1c6c9c97a4e4a177d0384575b8313e49c284dad6ba862cebc5763bb261f6",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "7a1714f0cb07cc9e4051892b1c45c3f5c3de0db2fb9501ecef12827503297eba",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:38:41.065Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.58 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 208 px (0.035 %, max 22), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:38:41.065Z"
+      }
+    },
+    "wgs84-orbit:webgpu": {
+      "scene": "wgs84-orbit",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "wgs84-orbit.webgpu.png",
+      "imageSha256": "a08b6e070855f479f27f4fb000b17b584aea50cbcb7235bdd8ed898db243977d",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "7a1714f0cb07cc9e4051892b1c45c3f5c3de0db2fb9501ecef12827503297eba",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:38:41.065Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.58 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 208 px (0.035 %, max 22), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:38:41.065Z"
+      }
+    },
+    "wgs84-close:webgl": {
+      "scene": "wgs84-close",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "wgs84-close.webgl.png",
+      "imageSha256": "2905d4718448d3143a2c7ebd000bfd89ce56e3b665b99792a373be53400e2252",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "7c903a0cd257b628bcbdb58de0cf45f2215ec1ac74cb999e1c29db7210105f4b",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:39:16.208Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.36 %, PASS on Edge 159; two runs 37 minutes apart: 0 px apart on both renderers.",
+        "reviewedAt": "2026-12-18T12:39:16.208Z"
+      }
+    },
+    "wgs84-close:webgpu": {
+      "scene": "wgs84-close",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "wgs84-close.webgpu.png",
+      "imageSha256": "bf0606c1c43635cce578e03caef1b2bc4556564b664dadf86f58bae7915cad9f",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "7c903a0cd257b628bcbdb58de0cf45f2215ec1ac74cb999e1c29db7210105f4b",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:39:16.208Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.36 %, PASS on Edge 159; two runs 37 minutes apart: 0 px apart on both renderers.",
+        "reviewedAt": "2026-12-18T12:39:16.208Z"
+      }
+    },
+    "mid-distance-12mm:webgl": {
+      "scene": "mid-distance-12mm",
+      "renderer": "webgl",
+      "provenanceClass": "accepted-current",
+      "image": "mid-distance-12mm.webgl.png",
+      "imageSha256": "3bb094dfb6925081068806f8386be0945271bc9928fe012ca046c50e057b9ee9",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "90a82aa346a577d139f33d94aec9f3f6a3b47eec5c58413ac686288e989a1675",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:39:48.258Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.67 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 741 px (0.123 %, max 6), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:39:48.258Z"
+      }
+    },
+    "mid-distance-12mm:webgpu": {
+      "scene": "mid-distance-12mm",
+      "renderer": "webgpu",
+      "provenanceClass": "accepted-current",
+      "image": "mid-distance-12mm.webgpu.png",
+      "imageSha256": "f5b3834bf79facf05cdf36e78121320c619f36ac4468a850c622a9ec34ccf6c2",
+      "width": 799,
+      "height": 752,
+      "sourceCommit": "0d290b827d5cab67fc6070ddce8b1f5858f62b88",
+      "sourceDirty": false,
+      "sceneIdentity": "90a82aa346a577d139f33d94aec9f3f6a3b47eec5c58413ac686288e989a1675",
+      "browserClass": "msedge",
+      "browserVersion": "159.0.4402.55",
+      "adapterClass": "nvidia:pascal",
+      "capturedAt": "2026-12-18T12:39:48.258Z",
+      "review": {
+        "status": "approved",
+        "reviewedBy": "seat (Gandalf, Claude Opus 5.5; the maintainer is on leave, standing direction to land and validate)",
+        "rationale": "First baseline: both viewers' clocks pinned to 2026-06-21T18:00:00Z with the ICRF data loaded for it (Batch 1746). Cross-backend 0.67 %, PASS on Edge 159; two runs 37 minutes apart: WebGPU 0 px apart, WebGL 741 px (0.123 %, max 6), the WebGL run-to-run floor.",
+        "reviewedAt": "2026-12-18T12:39:48.258Z"
       }
     }
   }

@@ -228,14 +228,12 @@ test("the two C13-N07a cloud scenes exist, held out or landed, under the row's e
  * the assertion below can be a non-regression guard — adding a NEW unbaselined
  * scene fails, while the inherited five are visible, counted and attributable
  * instead of hiding inside a blanket red nobody can land against.
+ *
+ * Batch 1748 gave the five their reviewed baselines (globe-zoomed-mountain,
+ * globe-horizon, wgs84-orbit, wgs84-close, mid-distance-12mm), so the list is
+ * empty: every scene in `scenes.json` must now have both baselines.
  */
-const SCENES_WITHOUT_BASELINES_AT_BATCH_1476 = Object.freeze([
-  "globe-zoomed-mountain",
-  "globe-horizon",
-  "wgs84-orbit",
-  "wgs84-close",
-  "mid-distance-12mm",
-]);
+const SCENES_WITHOUT_BASELINES_AT_BATCH_1476 = Object.freeze([]);
 
 test("no NEW scene enters scenes.json without its reviewed baselines", () => {
   // The hold's premise, asserted rather than described: the runner certifies
