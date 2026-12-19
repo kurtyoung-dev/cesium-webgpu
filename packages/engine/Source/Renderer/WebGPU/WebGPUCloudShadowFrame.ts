@@ -361,6 +361,12 @@ export function computePlanetaryCloudShadowFrame(
   sunY: number,
   sunZ: number,
   equatorialRadius: number,
+  camX?: number,
+  camY?: number,
+  camZ?: number,
+  camDirX?: number,
+  camDirY?: number,
+  camDirZ?: number,
 ): boolean {
   frame.valid = false;
   const sunLength = Math.hypot(sunX, sunY, sunZ);
@@ -371,7 +377,60 @@ export function computePlanetaryCloudShadowFrame(
   const sy = sunY / sunLength;
   const sz = sunZ / sunLength;
 
-  const halfExtent = equatorialRadius + 75000.0;
+  const fullHalfExtent = equatorialRadius + 75000.0;
+  let halfExtent = fullHalfExtent;
+  let centerX = 0.0;
+  let centerY = 0.0;
+  let centerZ = 0.0;
+  if (
+    typeof camX === "number" &&
+    typeof camY === "number" &&
+    typeof camZ === "number"
+  ) {
+    const camR = Math.hypot(camX, camY, camZ);
+    const camAlt = Math.max(0.0, camR - equatorialRadius);
+    if (camR > equatorialRadius && camAlt < 6000000.0) {
+      const cosHoriz = Math.min(1.0, equatorialRadius / camR);
+      const horizHalf = equatorialRadius * Math.sin(Math.acos(cosHoriz)) * 1.08;
+      halfExtent = Math.min(
+        fullHalfExtent,
+        Math.max(1500000.0, Math.min(camAlt * 1.25, horizHalf)),
+      );
+      // Center on view-ray Earth hit (falling back to sub-satellite point),
+      // then project onto the plane through Earth centre perpendicular to sunDir
+      // so the ortho eye always stays outside the sunlit cloud shell.
+      let hitX = (camX / camR) * equatorialRadius;
+      let hitY = (camY / camR) * equatorialRadius;
+      let hitZ = (camZ / camR) * equatorialRadius;
+      if (
+        typeof camDirX === "number" &&
+        typeof camDirY === "number" &&
+        typeof camDirZ === "number"
+      ) {
+        const dLen = Math.hypot(camDirX, camDirY, camDirZ);
+        if (dLen > 1e-6) {
+          const dx = camDirX / dLen;
+          const dy = camDirY / dLen;
+          const dz = camDirZ / dLen;
+          const b = camX * dx + camY * dy + camZ * dz;
+          const c = camR * camR - equatorialRadius * equatorialRadius;
+          const disc = b * b - c;
+          if (disc >= 0.0) {
+            const tHit = -b - Math.sqrt(disc);
+            if (tHit > 0.0) {
+              hitX = camX + dx * tHit;
+              hitY = camY + dy * tHit;
+              hitZ = camZ + dz * tHit;
+            }
+          }
+        }
+      }
+      const alongSun = hitX * sx + hitY * sy + hitZ * sz;
+      centerX = hitX - sx * alongSun;
+      centerY = hitY - sy * alongSun;
+      centerZ = hitZ - sz * alongSun;
+    }
+  }
   const distance = equatorialRadius + 650000.0;
   const fx = -sx;
   const fy = -sy;
@@ -398,9 +457,9 @@ export function computePlanetaryCloudShadowFrame(
   const upY = rightZ * fx - rightX * fz;
   const upZ = rightX * fy - rightY * fx;
 
-  frame.centerX = 0.0;
-  frame.centerY = 0.0;
-  frame.centerZ = 0.0;
+  frame.centerX = centerX;
+  frame.centerY = centerY;
+  frame.centerZ = centerZ;
   frame.sunX = sx;
   frame.sunY = sy;
   frame.sunZ = sz;
@@ -413,9 +472,9 @@ export function computePlanetaryCloudShadowFrame(
   frame.backX = sx;
   frame.backY = sy;
   frame.backZ = sz;
-  frame.eyeX = sx * distance;
-  frame.eyeY = sy * distance;
-  frame.eyeZ = sz * distance;
+  frame.eyeX = centerX + sx * distance;
+  frame.eyeY = centerY + sy * distance;
+  frame.eyeZ = centerZ + sz * distance;
   frame.halfExtent = halfExtent;
   frame.distance = distance;
   frame.near = 10000.0;

@@ -318,7 +318,11 @@ test("inert packed multi-deck/forecast/caller/cache guards expose the intended w
   );
   const wrongForecast = makeEngine({
     mutations: {
-      [p]: (s) => s.replace("config.cloudMultiDeck !== true", "true"),
+      [p]: (s) =>
+        s.replace(
+          "config.cloudProgressiveStartup === true &&\n    config.cloudMultiDeck !== true",
+          "config.cloudProgressiveStartup === true &&\n    true",
+        ),
     },
   });
   assert.equal(
@@ -377,4 +381,108 @@ test.after(() => {
       path.resolve(file),
       JSON.stringify(census(), null, 2) + "\n",
     );
+});
+
+test("a resident toroidal preview keeps the cirrus and vortex contributions", async () => {
+  const api = caller(engine);
+  const clip = D.ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP;
+  const previewBits = S | E.CLOUD_REALIZED_PREVIEW;
+  for (const sourceOff of [false, true]) {
+    for (const reverseZDepth of [false, true]) {
+      for (const specialize of [false, true]) {
+        for (const checker of [false, true]) {
+          const f = fixture(engine);
+          const { cache } = f;
+          cache.checkerboardActive = checker;
+          const ready = new Map();
+          cache.uniformData[74] |=
+            P.CLOUD_QF_HIGH_PRECISION | P.CLOUD_QF_PLANET_DENSITY;
+          cache.realizedPreviewSourceOff = sourceOff;
+          cache.singleDeckSpecialization = specialize;
+          cache.toroidalClipmap = { isReady: true, bindGroupLayout: {} };
+          const config = {
+            cloudVolumetricQuality: "interactive",
+            cloudProgressiveStartup: true,
+            cloudCheckerboardMarch: checker,
+            cloudWeatherMap: !sourceOff,
+            cloudSingleDeckSpecialization: specialize,
+          };
+          for (const on of [false, true, false]) {
+            cache.toroidalClipmapRequested = on;
+            const forecast = R.initialCloudMarchRecipe(
+              { ...config, cloudToroidalClipmap: on },
+              2400,
+              "bgra8unorm",
+              { targets: cache, reverseZDepth, checkerboardEligible: checker },
+            );
+            assert.ok(forecast);
+            const request = () =>
+              api.requestCloudMarchPipeline(
+                f.context,
+                cache,
+                forecast.format,
+                false,
+                { preview: true, reverseZDepth },
+              );
+            const index = on ? 1 : 0;
+            if (!ready.has(on)) {
+              const previous = cache.maskShaderModule;
+              assert.equal(request(), null);
+              assert.equal(cache.maskShaderModule, previous);
+              assert.equal(f.pending.length, index + 1);
+              ready.set(on, f.settle(index));
+              await tick();
+            }
+            assert.equal(request(), ready.get(on));
+            const draw = f.pending[index].d;
+            assert.equal(cache.maskShaderModule, draw.fragment.module);
+            assert.equal(cache.selectedMarchDefinesExt2, draw.definesExt2);
+            assert.equal(cache.selectedMarchDefinesExt, draw.definesExt);
+            assert.equal(cache.selectedMarchDefinesHi, draw.definesHi);
+            assert.equal(Boolean(draw.definesExt2 & clip), on);
+            assert.equal(
+              Boolean(
+                draw.definesExt2 & D.ShaderDefineExt2.CLOUD_SINGLE_PLANET,
+              ),
+              checker && on,
+            );
+            assert.equal(
+              Boolean(
+                draw.definesExt2 & D.ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH,
+              ),
+              checker,
+            );
+            assert.deepEqual(
+              draw.fragment.targets.map((t) => t.format),
+              checker ? [forecast.format, "rgba16float"] : [forecast.format],
+            );
+            assert.equal(
+              draw.fragment.module.code.includes("return CloudMarchOutput("),
+              checker,
+            );
+            assert.equal(forecast.definesExt2 ?? 0, draw.definesExt2);
+            assert.equal(forecast.definesExt ?? 0, draw.definesExt);
+            assert.equal(forecast.definesHi, draw.definesHi);
+            assert.ok(draw.definesHi & H.CLOUD_LIGHTING_PREVIEW);
+            assert.equal(
+              Boolean(draw.definesExt & E.CLOUD_REVERSE_Z_DEPTH),
+              reverseZDepth,
+            );
+            assert.equal(draw.definesExt & E.CLOUD_SINGLE_DECK_FULL, 0);
+            assert.equal(
+              draw.definesExt & previewBits,
+              on ? 0 : S | (sourceOff ? E.CLOUD_REALIZED_PREVIEW : 0),
+            );
+            const source = draw.fragment.module.code;
+            const view = source.slice(source.indexOf("fn integrateCloudView("));
+            assert.equal(view.includes("marchCirrusDeck("), on);
+            assert.equal(view.includes("marchTornadoVortices("), on);
+            assert.ok(view.includes("marchDeck("));
+          }
+          assert.equal(f.descriptors.length, 2);
+          assert.notEqual(ready.get(false), ready.get(true));
+        }
+      }
+    }
+  }
 });

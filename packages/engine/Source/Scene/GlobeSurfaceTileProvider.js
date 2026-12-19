@@ -1045,6 +1045,44 @@ class GlobeSurfaceTileProvider {
       return Visibility.PARTIAL;
     }
 
+    if (
+      frameState.mode === SceneMode.SCENE3D &&
+      this.enableEnhancedOcean === true &&
+      !frameState.globeTranslucencyState?.translucent &&
+      frameState.passes?.pick !== true &&
+      frameState.passes?.render !== false
+    ) {
+      const oceanPrim =
+        frameState._oceanSceneWaterFrame === frameState.frameNumber
+          ? (frameState._oceanSceneWaterPrimitive ?? this._oceanPrimitive)
+          : undefined;
+      if (
+        defined(oceanPrim) &&
+        oceanPrim.show !== false &&
+        !(
+          typeof oceanPrim.isDestroyed === "function" && oceanPrim.isDestroyed()
+        ) &&
+        oceanPrim.underwaterGodRays === true &&
+        oceanPrim._fftComputeActive !== false
+      ) {
+        const submergedDepthM = oceanPrim._cameraSubmergedDepthM;
+        if (
+          typeof submergedDepthM === "number" &&
+          Number.isFinite(submergedDepthM) &&
+          submergedDepthM > 0.05 &&
+          submergedDepthM <= 80.0
+        ) {
+          const underwaterDist =
+            surfaceTile.boundingVolumeSourceTile === tile
+              ? distance
+              : tileBoundingRegion.distanceToCamera(frameState);
+          if (underwaterDist > Math.max(580.0, submergedDepthM * 20.0)) {
+            return Visibility.NONE;
+          }
+        }
+      }
+    }
+
     const cullingVolume = frameState.cullingVolume;
     let boundingVolume = tileBoundingRegion.boundingVolume;
 

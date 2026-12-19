@@ -10,6 +10,7 @@
  */
 
 import { registerOceanSurfaceWgslChunks } from "./WebGPUWgslOceanChunks.js";
+import { registerBeachSurfWgslChunks } from "./WebGPUWgslBeachSurfChunks.js";
 
 interface WgslIncludeRegistry {
   chunks: Map<string, string>;
@@ -253,6 +254,7 @@ struct OceanToroidalClipmapSample {
   activeLayer: i32,
   activeRingUv: vec2<f32>,
   shoreDistMeters: f32,
+  fetchExposure: f32,
 };
 fn oceanToroidalWrapLonDelta(delta: f32) -> f32 {
   return delta - round(delta * 0.15915494309) * 6.28318530718;
@@ -276,11 +278,19 @@ fn oceanToroidalEvalRingBlend(
   let ringUv = fract(vec2<f32>(lx, ly) + vec2<f32>(0.5) + offsetAndTexelRad.xy);
   return vec4<f32>(ringUv.x, ringUv.y, smoothstep(0.36, 0.48, maxAbs), maxAbs);
 }
-fn decodeOceanNearestWaterType(ringUv: vec2<f32>, hydroLayer: i32) -> u32 {
+fn decodeOceanNearestWaterTypePacked(ringUv: vec2<f32>, hydroLayer: i32) -> u32 {
   let dims = vec2<i32>(max(textureDimensions(ToroidalHydroClipmap, 0), vec2<u32>(1u)));
   let tc = clamp(vec2<i32>(floor(fract(ringUv) * vec2<f32>(dims))), vec2<i32>(0), dims - vec2<i32>(1));
   let rawG = textureLoad(ToroidalHydroClipmap, tc, hydroLayer, 0).g;
-  return u32(floor(rawG * 255.0 + 0.5)) & 15u;
+  return u32(floor(rawG * 255.0 + 0.5));
+}
+fn decodeOceanFetchExposure(packedG: u32) -> f32 {
+  let code = packedG & 15u;
+  if (code != 1u) {
+    return 0.0;
+  }
+  let nib = (packedG >> 4u) & 15u;
+  return select(1.0, f32(nib) / 15.0, nib > 0u);
 }
 fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSample {
   var result: OceanToroidalClipmapSample;
@@ -292,6 +302,7 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
   result.activeLayer = 0;
   result.activeRingUv = vec2<f32>(0.5);
   result.shoreDistMeters = 100000.0;
+  result.fetchExposure = 1.0;
   if (oceanToroidalClipmap.clipmapControl.x < 0.25) {
     return result;
   }
@@ -303,6 +314,7 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
   var fineHydro = vec4<f32>(0.0);
   var fineDepth: f32 = 0.0;
   var fineCode: u32 = 0u;
+  var fineFetch: f32 = 1.0;
   var fineTexelRad: f32 = 0.0;
   var fineLayer: i32 = 0;
   var fineUv = vec2<f32>(0.5);
@@ -318,11 +330,14 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
     let hydroS = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, ringUv, hydroLayer, 0.0);
     let bathyS = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, ringUv, hydroLayer + 1, 0.0);
     let depthS = bathyS.r * 13056.0 + bathyS.g * 51.0;
-    let codeS = decodeOceanNearestWaterType(ringUv, hydroLayer);
+    let packedG = decodeOceanNearestWaterTypePacked(ringUv, hydroLayer);
+    let codeS = packedG & 15u;
+    let fetchS = decodeOceanFetchExposure(packedG);
     if (!hasFine) {
       fineHydro = hydroS;
       fineDepth = depthS;
       fineCode = codeS;
+      fineFetch = fetchS;
       fineTexelRad = ring.offsetAndTexelRad.z;
       fineLayer = hydroLayer;
       fineUv = ringUv;
@@ -335,6 +350,7 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
         result.depthMeters = fineDepth;
         result.covered = true;
         result.waterTypeCode = fineCode;
+        result.fetchExposure = fineFetch;
         result.activeRingTexelRad = fineTexelRad;
         result.activeLayer = fineLayer;
         result.activeRingUv = fineUv;
@@ -345,6 +361,7 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
       result.depthMeters = mix(fineDepth, depthS, fineBlend);
       result.covered = true;
       result.waterTypeCode = select(fineCode, codeS, fineBlend > 0.5);
+      result.fetchExposure = mix(fineFetch, fetchS, fineBlend);
       result.activeRingTexelRad = mix(fineTexelRad, ring.offsetAndTexelRad.z, fineBlend);
       result.activeLayer = fineLayer;
       result.activeRingUv = fineUv;
@@ -356,9 +373,47 @@ fn sampleOceanToroidalClipmap(posRelEye: vec3<f32>) -> OceanToroidalClipmapSampl
     result.depthMeters = fineDepth;
     result.covered = true;
     result.waterTypeCode = fineCode;
+    result.fetchExposure = fineFetch;
     result.activeRingTexelRad = fineTexelRad;
     result.activeLayer = fineLayer;
     result.activeRingUv = fineUv;
+  }
+  if (
+    result.covered &&
+    result.activeLayer == 0 &&
+    fineMaxAbs < 0.44 &&
+    result.waterTypeCode <= 1u &&
+    result.hydro.r > 0.01 &&
+    result.hydro.r < 0.88
+  ) {
+    // Wave 12A: 4-tap hardware-bilinear cubic B-spline (Sigg & Hadwiger 2005)
+    // strictly on Ring-0 hydro.r (>=15 texels clear of toroidal wrap seam,
+    // never filtering bit-packed .g or 16-bit bathy) for silky C2 beach curves.
+    let dims = vec2<f32>(max(textureDimensions(ToroidalHydroClipmap, 0), vec2<u32>(1u)));
+    let invDims = 1.0 / dims;
+    let tc = result.activeRingUv * dims - 0.5;
+    let baseTc = floor(tc);
+    let f = tc - baseTc;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let omf = 1.0 - f;
+    let w0 = (omf * omf * omf) * 0.16666667;
+    let w1 = (3.0 * f3 - 6.0 * f2 + 4.0) * 0.16666667;
+    let w3 = f3 * 0.16666667;
+    let g0 = w0 + w1;
+    let g1 = 1.0 - g0;
+    let h0 = fract((baseTc - 0.5 + w1 / max(g0, vec2<f32>(1.0e-5))) * invDims);
+    let h1 = fract((baseTc + 1.5 + w3 / max(g1, vec2<f32>(1.0e-5))) * invDims);
+    let r00 = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, vec2<f32>(h0.x, h0.y), 0, 0.0).r;
+    let r10 = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, vec2<f32>(h1.x, h0.y), 0, 0.0).r;
+    let r01 = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, vec2<f32>(h0.x, h1.y), 0, 0.0).r;
+    let r11 = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, vec2<f32>(h1.x, h1.y), 0, 0.0).r;
+    let bsplineR = mix(mix(r11, r01, g0.x), mix(r10, r00, g0.x), g0.y);
+    let bsplineW =
+      (1.0 - smoothstep(0.38, 0.44, fineMaxAbs)) *
+      smoothstep(0.01, 0.06, result.hydro.r) *
+      (1.0 - smoothstep(0.80, 0.88, result.hydro.r));
+    result.hydro.r = mix(result.hydro.r, bsplineR, bsplineW);
   }
   if (result.covered) {
     if (result.hydro.r <= 0.50) {
@@ -393,12 +448,14 @@ fn sampleOceanShelfDistanceMeters(
     return 100000.0;
   }
   let cHydroR = textureSampleLevel(ToroidalHydroClipmap, DisplacementSampler, cEval.xy, 4, 0.0).r;
-  if (cHydroR >= 0.975) {
+  if (cHydroR >= 0.996) {
     return 100000.0;
   }
   let ring0BandM = max(clip.activeRingTexelRad * 6378137.0 * 12.0, 48.0);
   let ring2BandM = max(cRing.offsetAndTexelRad.z * 6378137.0 * 10.0, 320.0);
-  return max(ring0BandM, max(cHydroR - 0.50, 0.0) * 2.0 * ring2BandM);
+  let rawNorm = clamp((cHydroR - 0.50) * 2.0, 0.0, 1.0);
+  let smoothRamp = rawNorm + 1.45 * smoothstep(0.62, 0.992, rawNorm);
+  return max(ring0BandM, smoothRamp * ring2BandM);
 }
 fn sampleOceanShoreNormalEN(clip: OceanToroidalClipmapSample, fallbackEN: vec2<f32>) -> vec2<f32> {
   if (!clip.covered || clip.hydro.r <= 0.12 || clip.hydro.r >= 0.96) {
@@ -562,26 +619,59 @@ fn evaluateNocturnalHorizonHazeSeparation(baseColor: vec3<f32>, eyeDist: f32, sk
   let horizonBand = (1.0 - smoothstep(0.0, 0.28, skyUp)) * farAerial * noctWeight * clamp(fresnel, 0.02, 1.0);
   return baseColor * nearDarkKeep + vec3<f32>(0.016, 0.024, 0.044) * horizonBand;
 }
-const CAP_OMEGA_A: f32 = 22.81506;
-const CAP_OMEGA_B: f32 = 31.73720;
-const CAP_OMEGA_C: f32 = 52.39761;
-const CAP_OMEGA_D: f32 = 113.54107;
-fn evaluateCapillaryDispersionSlope(uv: vec2<f32>, simTime: f32, detailFade: f32, capGate: f32) -> vec2<f32> {
-  let w = detailFade * capGate; if (w <= 1.0e-3) { return vec2<f32>(0.0, 0.0); }
-  let planeM = (uv - ocean.uvOffset) * max(ocean.patchL, 1.0);
+const CAP_OMEGA_M0: f32 = 4.023;
+const CAP_OMEGA_M1: f32 = 6.146;
+const CAP_OMEGA_A: f32 = 12.18;
+const CAP_OMEGA_B: f32 = 18.85;
+const CAP_OMEGA_C: f32 = 31.42;
+const CAP_OMEGA_D: f32 = 52.40;
+fn evaluateCapillaryDispersionSlope(planeM: vec2<f32>, simTime: f32, detailFade: f32, capGate: f32, pxFootprintM: f32) -> vec3<f32> {
+  let w = detailFade * capGate; if (w <= 1.0e-3) { return vec3<f32>(0.0, 0.0, 0.0); }
+  let fp = max(pxFootprintM, 0.002);
+  let midFade = smoothstep(0.25, 0.92, detailFade);
+  let glitterFade = smoothstep(0.35, 0.96, detailFade);
+  if (fp >= 0.534) {
+    return vec3<f32>(0.0, 0.0, (0.0040 + 0.00045 * midFade + 0.00025 * glitterFade) * (w * w));
+  }
   let pA = vec2<f32>(planeM.x * 0.90631 - planeM.y * 0.42262, planeM.x * 0.42262 + planeM.y * 0.90631);
   let pB = vec2<f32>(planeM.x * 0.76604 + planeM.y * 0.64279, -planeM.x * 0.64279 + planeM.y * 0.76604);
-  var slope = vec2<f32>(cos(pA.x * 52.0 - simTime * CAP_OMEGA_A), sin(pA.y * 58.0 - simTime * CAP_OMEGA_A * 1.05)) * 0.032;
-  let midFade = smoothstep(0.30, 0.95, detailFade);
-  if (midFade > 1.0e-3) {
-    slope += vec2<f32>(sin(pB.x * 96.0 - simTime * CAP_OMEGA_B), cos(pB.y * 108.0 + simTime * CAP_OMEGA_B * 0.94)) * (0.021 * midFade);
+  let pC = vec2<f32>(planeM.x * 0.54464 - planeM.y * 0.83867, planeM.x * 0.83867 + planeM.y * 0.54464);
+  var slope = vec2<f32>(0.0, 0.0);
+  var subVar: f32 = 0.0;
+  let nyqM0 = 1.0 - smoothstep(0.22, 0.88, 1.65 * fp);
+  let nyqM1 = 1.0 - smoothstep(0.22, 0.88, 3.85 * fp);
+  let nyqA = 1.0 - smoothstep(0.28, 1.15, 14.0 * fp);
+  let nyqB = 1.0 - smoothstep(0.28, 1.15, 32.0 * fp);
+  let nyqC = 1.0 - smoothstep(0.28, 1.15, 68.0 * fp);
+  let nyqD = 1.0 - smoothstep(0.28, 1.15, 140.0 * fp);
+  let dirA = vec2<f32>(1.0, 0.0);
+  let dirB = vec2<f32>(0.6018, 0.7986);
+  let dirC = vec2<f32>(0.3907, -0.9205);
+  if (nyqM0 > 1.0e-3) {
+    let wM0 = dirA * sin(dot(pC, dirA) * 1.65 - simTime * CAP_OMEGA_M0) + dirB * sin(dot(pC, dirB) * 1.92 - simTime * CAP_OMEGA_M0 * 1.08) + dirC * sin(dot(pC, dirC) * 2.27 - simTime * CAP_OMEGA_M0 * 1.17);
+    slope = slope + wM0 * (0.044 * 0.8165 * nyqM0);
   }
-  let glitterFade = smoothstep(0.40, 0.98, detailFade);
-  if (glitterFade > 1.0e-3) {
-    slope += vec2<f32>(cos(pA.y * 210.0 - simTime * CAP_OMEGA_C), sin(pA.x * 232.0 + simTime * CAP_OMEGA_C * 0.97)) * (0.016 * glitterFade);
-    slope += vec2<f32>(sin(pB.x * 480.0 - simTime * CAP_OMEGA_D * 0.85), cos(pB.y * 512.0 - simTime * CAP_OMEGA_D)) * (0.010 * glitterFade);
+  if (nyqM1 > 1.0e-3) {
+    let sM1a = sin(dot(pA, dirB) * 3.85 - simTime * CAP_OMEGA_M1);
+    let sM1b = sin(dot(pA, dirC) * 4.55 + simTime * CAP_OMEGA_M1 * 0.93 + sM1a * 0.42);
+    slope = slope + (dirB * sM1a + dirC * sM1b) * (0.036 * nyqM1);
   }
-  return slope * w;
+  if (nyqA > 1.0e-3) {
+    let sAa = sin(dot(pB, dirB) * 14.0 - simTime * CAP_OMEGA_A);
+    let sAb = sin(dot(pB, dirC) * 16.4 + simTime * CAP_OMEGA_A * 0.91 + sAa * 0.42);
+    slope = slope + (dirB * sAa + dirC * sAb) * (0.028 * nyqA);
+  }
+  if (midFade * nyqB > 1.0e-3) {
+    slope += vec2<f32>(sin(pC.x * 32.0 - simTime * CAP_OMEGA_B), cos(pC.y * 36.0 + simTime * CAP_OMEGA_B * 0.94)) * (0.021 * midFade * nyqB);
+  }
+  if (glitterFade * nyqC > 1.0e-3) {
+    slope += vec2<f32>(cos(pA.y * 68.0 - simTime * CAP_OMEGA_C), sin(pA.x * 74.0 + simTime * CAP_OMEGA_C * 0.97)) * (0.015 * glitterFade * nyqC);
+  }
+  if (glitterFade * nyqD > 1.0e-3) {
+    slope += vec2<f32>(sin(pB.x * 140.0 - simTime * CAP_OMEGA_D * 0.85), cos(pB.y * 152.0 - simTime * CAP_OMEGA_D)) * (0.010 * glitterFade * nyqD);
+  }
+  subVar = ((1.0 - nyqM0) * 0.0019 + (1.0 - nyqM1) * 0.0013 + (1.0 - nyqA) * 0.0008 + (1.0 - nyqB) * 0.00045 * midFade + (1.0 - nyqC) * 0.00025 * glitterFade) * (w * w);
+  return vec3<f32>(slope * w, subVar);
 }
 fn evaluateBathymetricSurfAndSwash(bathyDepth: f32, localEastM: f32, localNorthM: f32, windUnitEN: vec2<f32>, chopFactor: f32, simTime: f32, detailFade: f32) -> vec4<f32> {
   if (bathyDepth <= 0.02 || bathyDepth >= 80.0 || chopFactor <= 1.0e-4) { return vec4<f32>(0.0, 0.0, 0.0, 0.0); }
@@ -637,18 +727,21 @@ fn evaluateOceanCoastalSsr(
   roughness: f32,
   upDir: vec3<f32>,
 ) -> vec4<f32> {
+  let reflPitch = dot(reflectDir, upDir);
   if (
-    eyeDist > 2200.0 ||
-    roughness > 0.36 ||
+    eyeDist > 1600.0 ||
+    roughness > 0.32 ||
     ocean.viewRow2.w <= 0.5 ||
     ocean.refractionParams.x <= 0.5 ||
-    dot(reflectDir, upDir) < -0.04
+    reflPitch < -0.04 ||
+    reflPitch > 0.34
   ) {
     return vec4<f32>(0.0);
   }
-  let roughGate = 1.0 - smoothstep(0.09, 0.36, roughness);
-  let distGate = 1.0 - smoothstep(950.0, 2200.0, eyeDist);
-  if (roughGate * distGate <= 0.01) {
+  let roughGate = 1.0 - smoothstep(0.08, 0.32, roughness);
+  let distGate = 1.0 - smoothstep(750.0, 1600.0, eyeDist);
+  let pitchGate = (1.0 - smoothstep(0.20, 0.34, reflPitch)) * smoothstep(-0.04, 0.02, reflPitch);
+  if (roughGate * distGate * pitchGate <= 0.01) {
     return vec4<f32>(0.0);
   }
   //>>ifdef LOG_DEPTH
@@ -657,10 +750,10 @@ fn evaluateOceanCoastalSsr(
   let waterEyeZ = 1.0 / max(fragPosition.w, 1.0e-7);
   //>>endif
   let sliceNearFar = vec2<f32>(ocean.viewRow0.w, ocean.viewRow1.w);
-  let baseStep = clamp(eyeDist * 0.042, 3.5, 32.0);
+  let baseStep = clamp(eyeDist * 0.055, 4.5, 38.0);
   var prevT = 0.0;
   var t = baseStep;
-  for (var i: i32 = 0; i < 6; i = i + 1) {
+  for (var i: i32 = 0; i < 4; i = i + 1) {
     let marchPos = posRelEye + reflectDir * t;
     let clip = camera.mvpRelativeToEye * vec4<f32>(marchPos, 1.0);
     if (clip.w <= 0.15) {
@@ -675,7 +768,7 @@ fn evaluateOceanCoastalSsr(
     let sceneEyeZ = loadSceneEyeZAtUV(uv, camera.logDepthNearFar, sliceNearFar);
     if (sceneEyeZ > 0.0 && sceneEyeZ > waterEyeZ * 0.985) {
       let depthDiff = rayEyeZ - sceneEyeZ;
-      let thickness = max(4.5, t * 0.24);
+      let thickness = max(5.5, t * 0.28);
       if (depthDiff > 0.0 && depthDiff < thickness) {
         // 1 midpoint refinement step for crisp cliff/island/peak silhouettes.
         let midT = 0.5 * (prevT + t);
@@ -695,11 +788,11 @@ fn evaluateOceanCoastalSsr(
           * smoothstep(0.01, 0.12, hitUv.y) * (1.0 - smoothstep(0.88, 0.99, hitUv.y));
         let thickFade = 1.0 - smoothstep(thickness * 0.35, thickness, depthDiff);
         let hitRgb = sampleRefractionBackdropColor(hitUv);
-        return vec4<f32>(hitRgb, clamp(edgeFade * thickFade * roughGate * distGate * 0.88, 0.0, 0.88));
+        return vec4<f32>(hitRgb, clamp(edgeFade * thickFade * roughGate * distGate * pitchGate * 0.88, 0.0, 0.88));
       }
     }
     prevT = t;
-    t = t * 1.92 + baseStep * 0.5;
+    t = t * 2.25 + baseStep * 0.6;
   }
   return vec4<f32>(0.0);
 }
@@ -715,15 +808,22 @@ fn evaluateOceanShallowShelfRefraction(
   bathyJerlov: f32,
   columnSlant: f32,
   toroidalCovered: bool,
+  geoNdotV: f32,
+  marineBeachGate: f32,
+  dayWeight: f32,
 ) -> vec4<f32> {
   if (
-    baseRefraction.w > 0.5 ||
     !toroidalCovered ||
-    bathyDepth <= 0.05 ||
+    bathyDepth <= 0.005 ||
     bathyDepth >= 16.0 ||
     ocean.viewRow2.w <= 0.5 ||
     ocean.refractionParams.x <= 0.5
   ) {
+    return baseRefraction;
+  }
+  // Only override an already-valid baseRefraction inside the shallow marine beach
+  // shelf (< 3.5 m) where grazing slant paths over-absorb real golden beach sand.
+  if (baseRefraction.w > 0.5 && (marineBeachGate <= 0.01 || bathyDepth >= 3.5)) {
     return baseRefraction;
   }
   let screenUV = clamp(fragPosition.xy / max(camera.viewportSize, vec2<f32>(1.0, 1.0)), vec2<f32>(0.001, 0.001), vec2<f32>(0.999, 0.999));
@@ -738,7 +838,6 @@ fn evaluateOceanShallowShelfRefraction(
     return baseRefraction;
   }
   let raySlantPerEyeZ = clamp(eyeDist / max(waterEyeZ, 1.0e-3), 1.0, 4.0);
-  let opticalPathM = max(max(sceneEyeZCenter - waterEyeZ, 0.0) * raySlantPerEyeZ, bathyDepth * columnSlant);
   var useUv = screenUV;
   if (sceneEyeZCenter > waterEyeZ) {
     let candUv = computeRefractedScreenUV(screenUV, vec2<f32>(-dot(ocean.viewRow0.xyz, worldNormal), -dot(ocean.viewRow1.xyz, worldNormal)), waterEyeZ, sceneEyeZCenter, eyeDist, raySlantPerEyeZ);
@@ -746,8 +845,38 @@ fn evaluateOceanShallowShelfRefraction(
       useUv = candUv;
     }
   }
-  let trans = evaluateBeerLambertTransmittance(bathyJerlov, opticalPathM);
-  return vec4<f32>(deepWaterBody + (sampleRefractionBackdropColor(useUv) - deepWaterBody) * trans, 1.0);
+  let rawBedRgb = sampleRefractionBackdropColor(useUv);
+  let shelfSmooth = smoothstep(-0.35, 0.35, sceneEyeZCenter - waterEyeZ);
+  let rawColM = max(sceneEyeZCenter - waterEyeZ, 0.0) * raySlantPerEyeZ;
+  if (marineBeachGate > 0.01 && bathyDepth < 2.0) {
+    // Wave 13A: Restrict high-clarity beach translucency strictly to true 0..2 m
+    // sandy waterline with realistic coastal Beer-Lambert extinction so murky olive
+    // seabed tiles never bleed across 1-3 m nearshore bays.
+    let vDepth = rawColM * max(geoNdotV, 0.14);
+    let bedSum = max(rawBedRgb.r + rawBedRgb.g + rawBedRgb.b, 0.01);
+    let bedLuma = dot(rawBedRgb, vec3<f32>(0.299, 0.587, 0.114));
+    let nonGreenSand = select(0.0, 1.0, rawBedRgb.g <= rawBedRgb.r * 1.02);
+    let warmSandChroma =
+      smoothstep(0.10, 0.22, (rawBedRgb.r - rawBedRgb.b) / bedSum) *
+      smoothstep(0.10, 0.22, bedLuma) *
+      nonGreenSand *
+      smoothstep(0.35, 0.65, dayWeight) *
+      (1.0 - smoothstep(0.45, 1.05, vDepth));
+    let effBeachM = min(bathyDepth, max(vDepth, 0.02)) * (1.0 - warmSandChroma * 0.35);
+    let beachSlant = 1.0 + 0.52 * (1.0 - clamp(geoNdotV, 0.0, 1.0));
+    let beachTrans = exp(-effBeachM * beachSlant * vec3<f32>(0.68, 0.24, 0.19)) * shelfSmooth;
+    let sandyTurqBody = mix(
+      deepWaterBody,
+      deepWaterBody * 0.58 + vec3<f32>(0.016, 0.22, 0.26) * (0.28 + 0.72 * dayWeight),
+      smoothstep(0.18, 1.35, effBeachM) * (1.0 - smoothstep(1.5, 2.0, effBeachM)),
+    );
+    let beachCol = sandyTurqBody + (rawBedRgb - sandyTurqBody) * beachTrans;
+    let mixW = clamp(marineBeachGate * (1.0 - smoothstep(1.0, 2.0, bathyDepth)), 0.0, 1.0);
+    return vec4<f32>(mix(baseRefraction.xyz, beachCol, mixW), 1.0);
+  }
+  let opticalPathM = max(rawColM, bathyDepth * columnSlant);
+  let trans = evaluateBeerLambertTransmittance(bathyJerlov, opticalPathM) * shelfSmooth;
+  return vec4<f32>(deepWaterBody + (rawBedRgb - deepWaterBody) * trans, 1.0);
 }
 `.trim();
 
@@ -755,194 +884,8 @@ _wgslIncludeChunks.set(
   "chunks/ocean/oceanShadingHelpers",
   CSM_OCEAN_SHADING_HELPERS,
 );
-const CSM_OCEAN_SHORELINE = /* wgsl */ `
-fn evaluateOceanCoastalDepthMeters(clip: OceanToroidalClipmapSample, fallbackDepthM: f32) -> f32 {
-  let baseDepth = select(
-    fallbackDepthM,
-    select(clip.depthMeters, min(fallbackDepthM, clip.depthMeters), fallbackDepthM > 0.01),
-    clip.covered && clip.depthMeters > 0.01,
-  );
-  if (!clip.covered) {
-    return baseDepth;
-  }
-  if (clip.hydro.r <= 0.50) {
-    return 0.0;
-  }
-  // Signed offshore distance from the 0.50 coastline contour (metres), extended
-  // across the Ring 0 -> Ring 1/2 cascade so coral reef shelves & outer-reef surf
-  // stay strictly within 0..1.4 km of real shorelines with 0 open-ocean turquoise bleed.
-  let sdfBandM = max(clip.activeRingTexelRad * 6378137.0 * 12.0, 48.0);
-  let localShoreDistM = max(clip.hydro.r - 0.50, 0.0) * 2.0 * sdfBandM;
-  let shoreDistM = select(localShoreDistM, clip.shoreDistMeters, clip.shoreDistMeters < 90000.0);
-  // Gently sloping sandy lagoon & carbonate reef terrace (0..320 m shallow bay
-  // 0..2.8 m, 320..840 m coral terrace 2.8..7.0 m, crisp drop-off >= 26 m past 1.1 km).
-  let innerBeachDepth = min(shoreDistM, 320.0) * 0.0088;
-  let reefFlatDepth = clamp((shoreDistM - 320.0) / 520.0, 0.0, 1.0) * 4.2;
-  let dropoffDepth = smoothstep(760.0, 1120.0, shoreDistM) * 24.0;
-  let coastalShelfDepth = innerBeachDepth + reefFlatDepth + dropoffDepth;
-  let shelfWeight = 1.0 - smoothstep(880.0, 1140.0, shoreDistM);
-  let offshoreFloor = smoothstep(940.0, 1160.0, shoreDistM) * max(coastalShelfDepth, 26.0);
-  let validBase = max(select(max(coastalShelfDepth, 26.0), baseDepth, baseDepth > 0.01), offshoreFloor);
-  return mix(validBase, min(validBase, coastalShelfDepth), shelfWeight);
-}
-
-fn evaluateOceanBasinFetchScale(clip: OceanToroidalClipmapSample) -> f32 {
-  if (!clip.covered) {
-    return 1.0;
-  }
-  // Hard dry-land zero-wave clamp: dry shoreline vertices (hydro.r <= 0.46) receive 0.0 FFT displacement.
-  let dryLandClamp = smoothstep(0.46, 0.58, clip.hydro.r);
-  if (dryLandClamp <= 1.0e-4) {
-    return 0.0;
-  }
-  let code = clip.waterTypeCode;
-  if (code == 9u) {
-    // Rivers & canals: calm fetch-limited surface ripples aligned to flow.
-    return 0.10 * dryLandClamp;
-  }
-  if (code >= 2u && code <= 8u) {
-    // Inland lakes, glacial/rift/hypersaline basins, reservoirs, wetlands.
-    let basinWidthM = max(clip.hydro.r - 0.5, 0.0) * 2.0 * max(clip.activeRingTexelRad * 6378137.0 * 6.0, 30.0);
-    return clamp(0.08 + smoothstep(20.0, 2200.0, basinWidthM) * 0.16, 0.08, 0.24) * dryLandClamp;
-  }
-  // Open ocean / coastal bays (code == 1u or unclassified water):
-  // McCowan/Miche depth-limited shoaling (H_max = 0.78 * d) and swash decay to 0.0 at shoreline.
-  let d = evaluateOceanCoastalDepthMeters(clip, 35.0);
-  let shoalBoost = select(1.0, min(pow(22.0 / max(d, 1.5), 0.14), 1.24), d > 0.5 && d < 22.0);
-  let breakLimit = (0.78 * d) / 1.8;
-  let swashDecay = smoothstep(0.0, 2.5, d);
-  return clamp(dryLandClamp * min(shoalBoost * swashDecay, breakLimit), 0.0, 1.18);
-}
-
-// Nyquist-safe 3D shoaling & gentle shoreward lean (wavelength >= 44 m) oriented
-// along the smoothed EDT coastline normal. Returns vec4(dE, dN, dUp, waveAmpScale).
-fn evaluateDecimaShorelineVertexOffset(
-  clip: OceanToroidalClipmapSample,
-  eastM: f32,
-  northM: f32,
-  windUnitEN: vec2<f32>,
-  simTime: f32,
-) -> vec4<f32> {
-  let fetchScale = evaluateOceanBasinFetchScale(clip);
-  if (!clip.covered || clip.waterTypeCode != 1u || clip.hydro.r <= 0.50 || clip.hydro.r >= 0.94) {
-    return vec4<f32>(0.0, 0.0, 0.0, fetchScale);
-  }
-  let d = evaluateOceanCoastalDepthMeters(clip, 35.0);
-  let wetGate = smoothstep(0.50, 0.62, clip.hydro.r) * smoothstep(0.35, 3.0, d) * clamp((0.78 * d) / 1.8, 0.0, 1.0);
-  if (wetGate <= 1.0e-3) {
-    return vec4<f32>(0.0, 0.0, 0.0, fetchScale);
-  }
-  let shoreNormalEN = sampleOceanShoreNormalEN(clip, -windUnitEN);
-  let shoreTangentEN = vec2<f32>(-shoreNormalEN.y, shoreNormalEN.x);
-  let distShoreNorm = clamp((clip.hydro.r - 0.50) / 0.42, 0.0, 1.0);
-  let surfZone = smoothstep(0.06, 0.28, distShoreNorm) * (1.0 - smoothstep(0.62, 1.0, distShoreNorm)) * (1.0 - smoothstep(4.5, 9.5, d)) * wetGate;
-  if (surfZone <= 1.0e-3) {
-    return vec4<f32>(0.0, 0.0, 0.0, fetchScale);
-  }
-  let alongM = dot(vec2<f32>(eastM, northM), shoreTangentEN);
-  let arcBreakup = sin(alongM * 0.019 + simTime * 0.18) * 1.45 + cos(alongM * 0.041 - simTime * 0.11) * 0.75;
-  let phA = distShoreNorm * 11.5 + simTime * 1.35 + arcBreakup;
-  let phB = distShoreNorm * 16.2 + simTime * 1.62 - arcBreakup * 0.75 + 2.1;
-  let shoalA = max(0.0, sin(phA + 0.42 * sin(phA)));
-  let shoalB = max(0.0, sin(phB + 0.36 * sin(phB)));
-  let uplift = (shoalA * shoalA * 0.68 + shoalB * shoalB * 0.34) * surfZone;
-  let shoreLean = (sin(phA) * 0.65 + sin(phB) * 0.32) * surfZone * (1.0 - distShoreNorm * 0.45);
-  return vec4<f32>(
-    -shoreNormalEN.x * shoreLean * 1.15,
-    -shoreNormalEN.y * shoreLean * 1.15,
-    uplift * 0.95,
-    fetchScale,
-  );
-}
-
-// Fragment-resolution Decima curling wave slope, emerald backlit tube glow,
-// McCowan depth-limited breaking roller foam, contour-parallel shoreward surf
-// bands (visible cleanly from sea level through 1.2 km flight altitude), and
-// wet-shore swash run-up sheet. Returns vec4(foam, curlSlopeMag, emeraldCurlGlow, swashSheet).
-fn evaluateDecimaShorelineSurfFragment(
-  clip: OceanToroidalClipmapSample,
-  shoreNormalEN: vec2<f32>,
-  shoreEastM: f32,
-  shoreNorthM: f32,
-  chopFactor: f32,
-  simTime: f32,
-  eyeDist: f32,
-  detailFade: f32,
-  foamSpume: f32,
-) -> vec4<f32> {
-  if (!clip.covered || clip.waterTypeCode != 1u || eyeDist > 9500.0 || clip.hydro.r <= 0.47 || clip.shoreDistMeters > 1150.0) {
-    return vec4<f32>(0.0);
-  }
-  let distFade = 1.0 - smoothstep(4200.0, 9500.0, eyeDist);
-  let flightVisibility = 1.0 + 0.40 * smoothstep(320.0, 2400.0, eyeDist);
-  let energy = clamp((0.62 + chopFactor * 0.60) * flightVisibility, 0.44, 1.60) * distFade;
-  let d = evaluateOceanCoastalDepthMeters(clip, 35.0);
-  let hRaw = max(0.35 + chopFactor * 1.45, 0.25);
-  let breakExcess = clamp(1.0 - min((0.78 * d) / hRaw, 1.0), 0.0, 1.0) * smoothstep(0.49, 0.60, clip.hydro.r);
-  let shoreTangentEN = vec2<f32>(-shoreNormalEN.y, shoreNormalEN.x);
-  let alongM = dot(vec2<f32>(shoreEastM, shoreNorthM), shoreTangentEN);
-  let distShoreNorm = clamp((clip.hydro.r - 0.50) / 0.48, 0.0, 1.0);
-  let sdM = clip.shoreDistMeters;
-  let arcBreak = sin(alongM * 0.0095 + simTime * 0.12) * 1.65 + cos(alongM * 0.023 - simTime * 0.08) * 0.92 + sin(alongM * 0.055 + 0.8) * 0.42;
-  // Natural channel breaks: go cleanly to 0.0 across sandy lagoon boat passes so
-  // surf breaks into discontinuous curved crescent arcs instead of continuous rings.
-  let channelNoise = sin(alongM * 0.0052 + sdM * 0.0045) * 0.55 + cos(alongM * 0.0138 - sdM * 0.0068 - 0.7) * 0.45;
-  let innerGap = smoothstep(-0.08, 0.48, channelNoise);
-  let outerGap = smoothstep(0.06, 0.56, sin(alongM * 0.0044 - 1.1) * 0.58 + cos(alongM * 0.0115 + sdM * 0.0032) * 0.42);
-  let crestPow = mix(5.8, 4.2, smoothstep(450.0, 2600.0, eyeDist));
-  // 1) Widely spaced inner-shore plunging break (~95 m spacing) only in shallow surf zone.
-  let phA = sdM * 0.065 + simTime * 1.15 + arcBreak;
-  let crestA = pow(max(0.0, sin(phA + 0.52 * sin(phA))), crestPow);
-  let surfBand = smoothstep(32.0, 75.0, sdM) * (1.0 - smoothstep(145.0, 260.0, sdM)) * (1.0 - smoothstep(3.5, 6.2, d));
-  // 2) Bold, widely spaced outer-reef crescent swell breaks (~220 m spacing) strictly on coral terrace.
-  let reefShelfEnv = smoothstep(260.0, 420.0, sdM) * (1.0 - smoothstep(760.0, 960.0, sdM)) * smoothstep(2.0, 3.2, d) * (1.0 - smoothstep(6.2, 8.8, d));
-  let reefPh = sdM * 0.028 + simTime * 0.95 + arcBreak * 1.35;
-  let reefRaw = max(0.0, sin(reefPh + 0.55 * sin(reefPh)));
-  let reefBreaker = (pow(reefRaw, crestPow) * 1.05 + pow(reefRaw, 2.2) * 0.24) * reefShelfEnv;
-  let curlFace = max(0.0, cos(phA + 0.35 * sin(phA))) * max(surfBand, reefShelfEnv * 0.75) * (0.40 + 0.60 * detailFade);
-  let closeCurlFade = 1.0 - smoothstep(220.0, 1100.0, eyeDist);
-  let emeraldGlow = clamp(max(crestA * innerGap, reefBreaker * outerGap) * (0.48 + 0.52 * curlFace) * energy * closeCurlFade * 1.10, 0.0, 1.0);
-  let fineSpume = 0.52 + 0.48 * sin(alongM * 0.095 + sdM * 0.22) * cos(alongM * 0.058 - simTime * 0.35);
-  let breakingRoller = max(
-    max(crestA * surfBand * innerGap * 1.05, reefBreaker * outerGap * 1.18),
-    breakExcess * 0.42 * crestA * innerGap,
-  ) * fineSpume;
-  let rollerFoam = clamp(breakingRoller * energy * foamSpume, 0.0, 0.95);
-  // Thin delicate white swash wash hugging the sand edge (0..38 m).
-  let swashEnv = smoothstep(0.492, 0.528, clip.hydro.r) * (1.0 - smoothstep(0.542, 0.595, clip.hydro.r)) * (1.0 - smoothstep(0.9, 2.4, d));
-  let swashPhase = fract(simTime * 0.215 + alongM * 0.0045 + sin(alongM * 0.015) * 0.22);
-  let swashSurge = sin(swashPhase * 3.14159265) * exp(-max(swashPhase - 0.35, 0.0) * 2.4);
-  let swashSheet = clamp(swashEnv * (0.48 + 0.52 * swashSurge) * (0.55 + 0.45 * fineSpume) * energy * foamSpume * 0.92, 0.0, 0.88);
-  let curlSlopeMag = cos(phA) * 0.38 * surfBand * innerGap * energy * (0.35 + 0.65 * detailFade);
-  return vec4<f32>(max(rollerFoam, swashSheet), curlSlopeMag, emeraldGlow, swashSheet);
-}
-
-// Physical Beer-Lambert shallow-reef opacity for coastal alpha compositing
-// (works seamlessly from sea level through 2.2+ km flight altitude so shallow
-// satellite reefs & coral shoals shine through while deep water, specular
-// reflections, and breaking surf stay opaque).
-fn evaluateCoastalBeerLambertAlpha(
-  bathyDepth: f32,
-  columnSlant: f32,
-  fresnel: f32,
-  foamActive: f32,
-  covered: bool,
-  fallbackCloseAlpha: f32,
-) -> f32 {
-  if (!covered || bathyDepth <= 0.0 || bathyDepth >= 24.0) {
-    return fallbackCloseAlpha;
-  }
-  let opticalDepth = bathyDepth * clamp(columnSlant, 1.0, 2.8);
-  let beerT = exp(-opticalDepth * vec3<f32>(0.26, 0.088, 0.044));
-  let reefOpacity = clamp(1.0 - dot(beerT, vec3<f32>(0.20, 0.52, 0.28)), 0.18, 0.98);
-  let reflOpaque = mix(reefOpacity, 0.99, clamp(fresnel * 0.65 + foamActive * 0.96, 0.0, 1.0));
-  let shelfFade = smoothstep(11.0, 20.0, bathyDepth);
-  return mix(reflOpaque, fallbackCloseAlpha, shelfFade);
-}
-`.trim();
-
 _wgslIncludeChunks.set("chunks/ocean/oceanReflections", CSM_OCEAN_REFLECTIONS);
-_wgslIncludeChunks.set("chunks/ocean/oceanShoreline", CSM_OCEAN_SHORELINE);
+registerBeachSurfWgslChunks(_wgslIncludeChunks);
 registerOceanSurfaceWgslChunks(_wgslIncludeChunks);
 
 /**

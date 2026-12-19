@@ -446,7 +446,8 @@ test("A3 the celestial contribution reaches each arm's returned colour", () => {
   assert.ok(arms, "the two styling arms must exist");
 
   // Enhanced: added into `oceanContribution`, which the arm returns through
-  // `baseColor + oceanContribution`.
+  // `baseColor * waterBodyScale + oceanContribution`. The body scale is 1.0
+  // unless the cloud-shadow gate darkens the water column.
   const enhancedArm = arms.enhanced;
   assert.match(
     enhancedArm,
@@ -455,8 +456,18 @@ test("A3 the celestial contribution reaches each arm's returned colour", () => {
   );
   assert.match(
     enhancedArm,
-    /var color = baseColor \+ oceanContribution;/,
+    /var color = baseColor \* waterBodyScale \+ oceanContribution;/,
     "the enhanced arm must still return baseColor plus its accumulator",
+  );
+  assert.match(
+    enhancedArm,
+    /var waterBodyScale = 1\.0;\s*if \(camera\.cloudShadowControl\.x > 0\.5\) \{/,
+    "the body scale is identity unless the cloud-shadow gate is on",
+  );
+  assert.equal(
+    (stripComments(enhancedArm).match(/\bwaterBodyScale =/g) ?? []).length,
+    2,
+    "the body scale is declared once and reassigned only inside the gate",
   );
 
   // Classic: the historical three-term sum is built first and returned
@@ -486,11 +497,35 @@ test("A4 both arms keep the historical Phong lobe as the off path", () => {
     2,
     "the enhanced and classic branches must each still hold their Phong glint",
   );
+  // The classic arm raises the cosine with `pow(…, 10.0)`; the enhanced arm
+  // multiplies it out (r^2, r^4, then r^4 * r^4 * r^2). Read the chain and
+  // add up the exponent rather than trusting its names.
   assert.equal(
     (globeStripped.match(/, 0\.0\), 10\.0\)/g) ?? []).length,
-    2,
-    "both must still use the shininess-10 exponent",
+    1,
+    "the classic arm must still use pow with the shininess-10 exponent",
   );
+  const arms = splitOceanArms(globeWgsl);
+  assert.ok(arms, "the two styling arms must exist");
+  assert.match(
+    stripComments(arms.classic),
+    /pow\(max\(dot\(classicToReflectedLight, viewDir\), 0\.0\), 10\.0\)/,
+    "the classic arm holds the pow form",
+  );
+  const enhanced = stripComments(arms.enhanced);
+  const chain =
+    /let toReflectedLight = reflect\(-sunDirEC, waterNormal\);\s*let reflViewDot = max\(dot\(toReflectedLight, viewDir\), 0\.0\);\s*let (\w+) = reflViewDot \* reflViewDot;\s*let (\w+) = (\w+) \* (\w+);\s*let specularIntensity = (\w+) \* (\w+) \* (\w+);/.exec(
+      enhanced,
+    );
+  assert.ok(chain, "the enhanced arm's glint must be the multiplied-out lobe");
+  const exponent = { reflViewDot: 1 };
+  exponent[chain[1]] = 2;
+  exponent[chain[2]] = exponent[chain[3]] + exponent[chain[4]];
+  const total = [chain[5], chain[6], chain[7]].reduce(
+    (sum, name) => sum + exponent[name],
+    0,
+  );
+  assert.equal(total, 10, "both must still use the shininess-10 exponent");
 });
 
 test("A5 the enable is a runtime uniform, read once per arm and nowhere else", () => {

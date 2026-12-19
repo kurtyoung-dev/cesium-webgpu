@@ -404,6 +404,9 @@ function buildOceanWorldLockEvaluator(wgslEnhanced) {
       "oceanOctaveLodWeight",
       "sampleOceanWaveNormals",
       "evaluateStochasticWaveField",
+      // The surface call site goes through this wrapper (seabed-lattice cross
+      // phase from camera.waterWaveGroupControl.zw).
+      "evaluateOceanWaveGroup",
     ]) {
       globals.__functions[fnName] = compileWgslFn(stripped, fnName, globals);
     }
@@ -738,8 +741,8 @@ test("ADV-3 (W5-PIN): GlobeTerrain ENHANCED_OCEAN wave phases and evaluateStocha
   ]);
   await killGlobe("ADV-3b (0.73 harmonic in evaluateStochasticWaveField)", [
     [
-      "  let p0 = vec2<f32>(\n    waveCoord.x + waveCoord.y,",
-      "  let p0 = vec2<f32>(\n    waveCoord.x * 0.73 + waveCoord.y,",
+      "  let p0 = vec2<f32>(\n    dir0.x + dir0.y,",
+      "  let p0 = vec2<f32>(\n    dir0.x * 0.73 + dir0.y,",
     ],
   ]);
   await killGlobe("MX1 / MB2 (worldRep2 camera-relative fragEnuFromEye)", [
@@ -752,8 +755,17 @@ test("ADV-3 (W5-PIN): GlobeTerrain ENHANCED_OCEAN wave phases and evaluateStocha
     "MX2 (evaluateStochasticWaveField call site fragEnuFromEye)",
     [
       [
-        "      let stochasticWave = evaluateStochasticWaveField(worldGroupRep, t);",
-        "      let stochasticWave = evaluateStochasticWaveField(fragEnuFromEye / 1200.0, t);",
+        "      let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal, t);",
+        "      let stochasticWave = evaluateOceanWaveGroup(fragEnuFromEye / 1200.0, euvLocal, t);",
+      ],
+    ],
+  );
+  await killGlobe(
+    "MX2b (evaluateOceanWaveGroup cross-phase argument fragEnuFromEye)",
+    [
+      [
+        "      let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal, t);",
+        "      let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal + fragEnuFromEye * 1.3e-6, t);",
       ],
     ],
   );

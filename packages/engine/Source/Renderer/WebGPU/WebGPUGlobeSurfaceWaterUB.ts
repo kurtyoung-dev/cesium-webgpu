@@ -99,6 +99,7 @@ interface WaterCameraFrameCache {
   cartoLive: boolean;
   eyeLon: number;
   eyeLat: number;
+  eyeHeight: number;
   oceanFftActive: boolean;
   oceanFftCoreRadiusM: number;
   sweSwashRunupM: number;
@@ -233,27 +234,13 @@ function computeWaterCameraLanes(
   cartoLive: boolean,
   eyeLon: number,
   eyeLat: number,
+  eyeHeight: number | undefined,
   coastalSweSwashRunupM: number,
   coastalSweRollerFoam: number,
 ): WaterCameraLanes {
   const controls = resolveWaterCameraControls(
     tileProvider as unknown as WaterCameraControlSource,
   );
-
-  let fftOceanCoreRadiusMeters = 0.0;
-  if (
-    enhancedOceanActive &&
-    sceneMode === 3 &&
-    frameState?.oceanFftActive === true
-  ) {
-    const rawCoreRadius = frameState.oceanFftCoreRadiusM;
-    fftOceanCoreRadiusMeters =
-      typeof rawCoreRadius === "number" &&
-      Number.isFinite(rawCoreRadius) &&
-      rawCoreRadius > 0.0
-        ? rawCoreRadius
-        : DEFAULT_FFT_CORE_RADIUS_METERS;
-  }
 
   let geoidUndulationMeters = 0.0;
   if (enhancedOceanActive && cartoLive) {
@@ -269,6 +256,30 @@ function computeWaterCameraLanes(
           geoidUndulationMeters = sampled;
         }
       }
+    }
+  }
+
+  let fftOceanCoreRadiusMeters = 0.0;
+  if (
+    enhancedOceanActive &&
+    sceneMode === 3 &&
+    frameState?.oceanFftActive === true
+  ) {
+    const rawCoreRadius = frameState.oceanFftCoreRadiusM;
+    fftOceanCoreRadiusMeters =
+      typeof rawCoreRadius === "number" &&
+      Number.isFinite(rawCoreRadius) &&
+      rawCoreRadius > 0.0
+        ? rawCoreRadius
+        : DEFAULT_FFT_CORE_RADIUS_METERS;
+    if (fftOceanCoreRadiusMeters > 0.0 && eyeHeight !== undefined) {
+      const altAboveSea = Math.max(0.0, eyeHeight - geoidUndulationMeters);
+      const lidT = Math.max(
+        0.0,
+        Math.min(1.0, (altAboveSea - 3500.0) / 1000.0),
+      );
+      const lidAltKeep = 1.0 - lidT * lidT * (3.0 - 2.0 * lidT);
+      fftOceanCoreRadiusMeters *= lidAltKeep;
     }
   }
 
@@ -298,6 +309,14 @@ export function resolveWaterCameraLanes(
   const carto = uniformState?.eyeCartographic;
   const eyeLon = cartoLive && carto !== undefined ? carto.x : 0.0;
   const eyeLat = cartoLive && carto !== undefined ? carto.y : 0.0;
+  const rawEyeHeight =
+    cartoLive && carto !== undefined
+      ? carto.z
+      : typeof uniformState?.eyeHeight === "number" &&
+          Number.isFinite(uniformState.eyeHeight)
+        ? uniformState.eyeHeight
+        : undefined;
+  const cacheEyeHeight = rawEyeHeight ?? Number.NaN;
   const sweState = resolveCoastalSweSwashAndFoam(tileProvider, frameState);
   const sweSwashRunupM = sweState.runup;
   const sweRollerFoam = sweState.foam;
@@ -329,6 +348,7 @@ export function resolveWaterCameraLanes(
       cached.cartoLive === cartoLive &&
       cached.eyeLon === eyeLon &&
       cached.eyeLat === eyeLat &&
+      Object.is(cached.eyeHeight, cacheEyeHeight) &&
       cached.oceanFftActive === oceanFftActive &&
       cached.oceanFftCoreRadiusM === oceanFftCoreRadiusM &&
       cached.sweSwashRunupM === sweSwashRunupM &&
@@ -347,6 +367,7 @@ export function resolveWaterCameraLanes(
     cartoLive,
     eyeLon,
     eyeLat,
+    rawEyeHeight,
     sweSwashRunupM,
     sweRollerFoam,
   );
@@ -361,6 +382,7 @@ export function resolveWaterCameraLanes(
       cartoLive,
       eyeLon,
       eyeLat,
+      eyeHeight: cacheEyeHeight,
       oceanFftActive,
       oceanFftCoreRadiusM,
       sweSwashRunupM,
@@ -430,14 +452,46 @@ export function writeWaterCameraTail(
  */
 export interface OceanSkirtSurfaceTileLike {
   waterMaskTexture?: unknown;
+  _waterMaskEvaluated?: boolean;
   renderedMesh?:
-    | {
-        maximumHeight?: number;
-        encoding?: {
-          maximumHeight?: number;
-        };
-      }
+    | { maximumHeight?: number; encoding?: { maximumHeight?: number } }
     | undefined;
+  mesh?:
+    | { maximumHeight?: number; encoding?: { maximumHeight?: number } }
+    | undefined;
+}
+
+function isSubmergedWaterSkirtTile(
+  tileProvider: CesiumGlobeTileProvider,
+  surfaceTile: OceanSkirtSurfaceTileLike | null | undefined,
+  geoidUndulationMeters: number,
+): boolean {
+  if (!surfaceTile) {
+    return true;
+  }
+  const mesh = surfaceTile.renderedMesh ?? surfaceTile.mesh;
+  const tileMaxHeight = mesh?.maximumHeight ?? mesh?.encoding?.maximumHeight;
+  if (
+    typeof tileMaxHeight === "number" &&
+    Number.isFinite(tileMaxHeight) &&
+    tileMaxHeight > geoidUndulationMeters + 2.5
+  ) {
+    return false;
+  }
+  const tpFlags = tileProvider as {
+    hasWaterMask?: boolean;
+    showWaterMask?: boolean;
+    terrainProvider?: { hasWaterMask?: boolean };
+  };
+  const waterMaskKnown =
+    tpFlags.hasWaterMask === true ||
+    tpFlags.showWaterMask === true ||
+    tpFlags.terrainProvider?.hasWaterMask === true ||
+    surfaceTile._waterMaskEvaluated === true;
+  if (waterMaskKnown && !surfaceTile.waterMaskTexture) {
+    return false;
+  }
+  return true;
 }
 
 export function shouldRetainSubmergedOceanSkirts(
@@ -457,7 +511,11 @@ export function shouldRetainSubmergedOceanSkirts(
     frameState,
   );
   if (lanes.controls.diveDepthMeters > 0.0) {
-    return true;
+    return isSubmergedWaterSkirtTile(
+      tileProvider,
+      surfaceTile,
+      lanes.geoidUndulationMeters,
+    );
   }
   const cartoLive = isEyeCartographicLive(uniformState);
   const rawEyeHeight = cartoLive
@@ -471,7 +529,11 @@ export function shouldRetainSubmergedOceanSkirts(
   }
   const eyeWaterAltitude = rawEyeHeight - lanes.geoidUndulationMeters;
   if (eyeWaterAltitude < 0.5) {
-    return true;
+    return isSubmergedWaterSkirtTile(
+      tileProvider,
+      surfaceTile,
+      lanes.geoidUndulationMeters,
+    );
   }
   const tileMaxHeight =
     surfaceTile?.renderedMesh?.maximumHeight ??

@@ -89,6 +89,8 @@ const REAL = [
   "FeatureRendererKey",
   "PrimitiveCollection",
   "ViewportExecutor",
+  // updateShadowMaps, moved out of ViewportExecutor; real with it.
+  "ViewportShadows",
   "SceneMode",
   "Pass",
   "createGuid",
@@ -113,6 +115,8 @@ const STUBBED = new Map(
       "a water data provider the globe constructs; no weather or cloud tick reads it",
     BathymetryTensorMap:
       "a bathymetry data map the globe constructs; no weather or cloud tick reads it",
+    OceanBasinTensorMap:
+      "the ocean basin tensor's parser and registry; the globe fetches and parses it once, only after globalWaterMask's coastline load or while an ocean-only hydro clipmap exists (both off by default), and no weather or cloud tick reads it",
     GlobeSurfaceTileProvider:
       "the terrain tile provider; beginFrame's tile work runs against its stub and the cloud tick does not read it",
     GlobeSurfaceTileProviderRendering:
@@ -287,6 +291,9 @@ const FRAME_STUB_REASONS = {
     "No coastline data is requested by these cloud frames.",
   "Scene/BathymetryTensorMap.js":
     "No bathymetry load or water classification is driven.",
+  // TypeScript module, keyed by the `.js` specifier Globe names.
+  "Scene/OceanBasinTensorMap.js":
+    "No ocean basin tensor load is driven: Globe fetches it only after globalWaterMask's coastline load or for an ocean-only hydro clipmap, both off here.",
   "Scene/GlobeSurfaceTileProvider.js":
     "Terrain tile work is excluded; managed-cloud beginFrame remains real.",
   "Scene/GlobeSurfaceTileProviderRendering.js":

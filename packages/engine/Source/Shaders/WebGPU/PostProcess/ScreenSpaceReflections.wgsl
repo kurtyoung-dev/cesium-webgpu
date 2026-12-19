@@ -245,8 +245,13 @@ fn sampleSsrGrazingSafeBilateral(
     1.55,
   );
   let refDepth = max(centerEyeDist, 1.0e-3);
-  var sumColor = centerColor;
-  var sumWeight: f32 = 1.0;
+  // Karis/Reinhard tone-weighted luma suppresses rgba16float HDR fireflies
+  // while remaining transparent for SDR inputs (cLumaRaw << 1 -> karisW ~= 1).
+  let cLumaRaw = max(dot(centerColor, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+  let cLumaTm = cLumaRaw / (1.0 + cLumaRaw);
+  let centerKarisW = 1.0 / (1.0 + cLumaRaw);
+  var sumColor = centerColor * centerKarisW;
+  var sumWeight: f32 = centerKarisW;
   let offsets = array<vec2<f32>, 4>(
     vec2<f32>(1.0, 0.0),
     vec2<f32>(-1.0, 0.0),
@@ -267,11 +272,14 @@ fn sampleSsrGrazingSafeBilateral(
       if (!isSsrSkyDepth(sd)) {
         let sEyeDist = abs(reconstructViewZ(sd, log2Range, useDirectLog));
         let sColor = textureSampleLevel(colorTex, texSampler, suv, 0.0).rgb;
-        let dLuma = abs(dot(sColor - centerColor, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        let sLumaRaw = max(dot(sColor, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0);
+        let sLumaTm = sLumaRaw / (1.0 + sLumaRaw);
+        let dLuma = abs(sLumaTm - cLumaTm);
+        let karisW = 1.0 / (1.0 + sLumaRaw);
         let wDepth = exp(-9.0 * abs(centerEyeDist - sEyeDist) / refDepth);
-        let wColor = exp(-2.5 * dLuma);
+        let wColor = exp(-3.5 * dLuma);
         let waterlineGuard = select(1.0, 0.25, offsets[k].y > 0.0 && sEyeDist < centerEyeDist * 0.985);
-        let w = kernelWeight * wDepth * wColor * waterlineGuard;
+        let w = kernelWeight * wDepth * wColor * waterlineGuard * karisW;
         sumColor += sColor * w;
         sumWeight += w;
       }
@@ -502,20 +510,18 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     // high-gradient pixels. Those are skipped — no useful normal to reflect.
     let normalRoughness = textureSampleLevel(normalTex, texSampler, uv, 0.0);
     let normalSample = normalRoughness.xyz;
-    if (length(normalSample) < 0.1) {
+    let normalLen = length(normalSample);
+    if (normalLen < 0.1) {
       return missOutput;
     }
-    normal = normalize(normalSample);
-    // Read roughness from the G-buffer's `.w` channel. The producer writes a
-    // depth-gradient-derived roughness proxy: smooth surfaces such as water
-    // and building facades land near 0.1, a sharp mirror, while rough ones
-    // such as terrain and vegetation land near 0.95, effectively diffuse and
-    // with no reflection. Ray marching is skipped entirely for high-roughness
-    // surfaces, whose reflection would be blurred to invisibility anyway.
-    if (normalRoughness.w > 0.6) {
+    normal = normalSample / normalLen;
+    // Read roughness from the G-buffer's `.w` channel plus Toksvig shortening
+    // variance from half-res bilinear normal filtering on choppy water.
+    let toksvigRough = clamp((1.0 - min(normalLen, 1.0)) * 2.0, 0.0, 0.45);
+    roughness = clamp(normalRoughness.w + toksvigRough, 0.0, 1.0);
+    if (roughness > 0.6) {
       return missOutput;
     }
-    roughness = normalRoughness.w;
   }
   let viewDir = normalize(viewPos);
   let NdotV = abs(dot(normal, -viewDir));
@@ -548,8 +554,9 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   // We already early-returned for roughness > 0.6 above, so the
   // roughness here is in [0, 0.6]. Map linearly to a [1, 0] attenuator
   // so mid-roughness surfaces still contribute reduced SSR.
-  let roughnessAttenuation = 1.0 - clamp(roughness / 0.6, 0.0, 1.0);
-  let blendFactor = clamp(result.a * fresnel * reflectionStrength * roughnessAttenuation, 0.0, 1.0);
+  let roughnessAttenuation = 1.0 - smoothstep(0.12, 0.60, roughness);
+  let viewZFade = 1.0 - smoothstep(0.25, 0.60, reflectDir.z);
+  let blendFactor = clamp(result.a * fresnel * reflectionStrength * roughnessAttenuation * viewZFade, 0.0, 1.0);
 
 //>>ifdef SHADER_F16
   let f16Max = vec3<f32>(65000.0);

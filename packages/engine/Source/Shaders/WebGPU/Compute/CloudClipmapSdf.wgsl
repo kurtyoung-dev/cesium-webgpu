@@ -21,6 +21,9 @@ struct CloudClipmapSdfParams {
   // x = Ring 0 brick meters (2500), y = Ring 1 brick meters (12500),
   // z = maxHeightM (16000), w = warpExp (1.65)
   ringBrickAndWarp: vec4<f32>,
+  // xyz = active wind-slot mask (1.0 when grid.windWeights[i] > 0, else 0.0);
+  // all-zero falls back to (1,1,1) for neutral-default safety.
+  activeWindMask: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sdfParams: CloudClipmapSdfParams;
@@ -48,7 +51,9 @@ fn brickMaxHeightM(oz: i32) -> f32 {
   return maxH * pow(f32(oz + 1) / f32(OCC_Z), warp);
 }
 
-// Pass 0: Reduce 4x4x4 bricks from 128x128x64 clipmapAtlas -> 32x32x16 occScratch.
+// Pass 0: Reduce active wind-channel slices only (all-zero mask falls back to
+// all 3 channels for neutral-default safety) so an unrefreshed spare wind slot
+// cannot poison empty-space skipping.
 @compute @workgroup_size(4, 4, 4)
 fn initBrickSdf(@builtin(global_invocation_id) gid: vec3<u32>) {
   let ox = i32(gid.x);
@@ -58,16 +63,19 @@ fn initBrickSdf(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let base = vec3<i32>(ox * 4, oy * 4, ozAll * 4);
+  let rawMask = max(sdfParams.activeWindMask.xyz, vec3<f32>(0.0));
+  let chMask = select(vec3<f32>(1.0), rawMask, (rawMask.x + rawMask.y + rawMask.z) > 0.0);
   var maxD: f32 = 0.0;
   for (var dz: i32 = 0; dz < 4; dz = dz + 1) {
     for (var dy: i32 = 0; dy < 4; dy = dy + 1) {
       for (var dx: i32 = 0; dx < 4; dx = dx + 1) {
-        let v = textureLoad(sdfSrcTex, base + vec3<i32>(dx, dy, dz), 0).r;
-        maxD = max(maxD, v);
+        let v = textureLoad(sdfSrcTex, base + vec3<i32>(dx, dy, dz), 0).rgb * chMask;
+        maxD = max(maxD, max(v.r, max(v.g, v.b)));
       }
     }
   }
-  let occupied = maxD > 0.004;
+  // The first nonzero unorm code (1/255) must block empty-space rejection.
+  let occupied = maxD > 0.0;
   let initDist = select(1.0, 0.0, occupied);
   textureStore(
     sdfDstTex,
@@ -96,13 +104,13 @@ fn sweepSdfX(@builtin(global_invocation_id) gid: vec3<u32>) {
   let selfVal = textureLoad(sdfSrcTex, vec3<i32>(tx, ty, ozAll), 0);
 
   var bestXBricks: i32 = 64;
-  if (selfVal.a > 0.004) {
+  if (selfVal.a > 0.0) {
     bestXBricks = 0;
   } else {
     for (var kx: i32 = 0; kx < OCC_XY; kx = kx + 1) {
       let qx = wrapBrick(minBx + kx);
       let occA = textureLoad(sdfSrcTex, vec3<i32>(qx, ty, ozAll), 0).a;
-      if (occA > 0.004) {
+      if (occA > 0.0) {
         bestXBricks = min(bestXBricks, abs(lx - kx));
       }
     }
@@ -138,7 +146,7 @@ fn sweepSdfY(@builtin(global_invocation_id) gid: vec3<u32>) {
   let selfVal = textureLoad(sdfSrcTex, vec3<i32>(tx, ty, ozAll), 0);
 
   var bestGapM: f32 = MAX_HORIZ_M;
-  if (selfVal.a > 0.004) {
+  if (selfVal.a > 0.0) {
     bestGapM = 0.0;
   } else {
     for (var ky: i32 = 0; ky < OCC_XY; ky = ky + 1) {
@@ -178,13 +186,13 @@ fn sweepSdfZ(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var downGapM: f32 = MAX_VERT_M;
   var upGapM: f32 = MAX_VERT_M;
-  if (selfVal.a > 0.004) {
+  if (selfVal.a > 0.0) {
     downGapM = 0.0;
     upGapM = 0.0;
   } else {
     for (var kz: i32 = 0; kz < OCC_Z; kz = kz + 1) {
       let occA = textureLoad(sdfSrcTex, vec3<i32>(tx, ty, ringBaseZ + kz), 0).a;
-      if (occA > 0.004) {
+      if (occA > 0.0) {
         if (kz < oz) {
           downGapM = min(downGapM, max(hMinSelf - brickMaxHeightM(kz), 0.0));
         } else if (kz > oz) {

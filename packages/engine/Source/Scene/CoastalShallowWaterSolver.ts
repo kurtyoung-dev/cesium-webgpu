@@ -330,12 +330,45 @@ export class CoastalShallowWaterSolver {
       defined(clipmap) &&
       clipmap !== null &&
       typeof clipmap.sample === "function";
+    const augmentProvider = clipmap as
+      | (HydroBathymetrySampler & {
+          augmentWaterMask?: (
+            providerMask: Uint8Array,
+            rect: { west: number; south: number; east: number; north: number },
+            size: number,
+          ) => (Uint8Array & { _rgbaHydroData?: Uint8Array }) | undefined;
+        })
+      | null
+      | undefined;
+    const hasAugmentFn =
+      !hasDepthFn &&
+      !hasSampleFn &&
+      defined(augmentProvider) &&
+      typeof augmentProvider?.augmentWaterMask === "function";
+    let augmentedRgba: Uint8Array | undefined;
+    if (hasAugmentFn) {
+      const halfSpanLat = this.halfExtentMeters * invR;
+      const halfSpanLon = (this.halfExtentMeters * invR) / cosLat;
+      const mask = augmentProvider!.augmentWaterMask!(
+        new Uint8Array([0]),
+        {
+          west: centerLonRad - halfSpanLon,
+          south: centerLatRad - halfSpanLat,
+          east: centerLonRad + halfSpanLon,
+          north: centerLatRad + halfSpanLat,
+        },
+        N,
+      );
+      augmentedRgba = mask?._rgbaHydroData;
+    }
     const defaultBed = -Math.max(0.25, fallbackDepthMeters);
 
     for (let iy = 0; iy < N; iy++) {
       const y = this.cellCenterY(iy);
       const lat = centerLatRad + y * invR;
       const rowOff = iy * N;
+      // augmentWaterMask uses row 0 = north, row N-1 = south.
+      const augRowOff = (N - 1 - iy) * N;
       for (let ix = 0; ix < N; ix++) {
         const x = this.cellCenterX(ix);
         const lon = centerLonRad + (x * invR) / cosLat;
@@ -349,6 +382,16 @@ export class CoastalShallowWaterSolver {
           const d = clipmap!.sample!(lon, lat)?.depthMeters;
           if (typeof d === "number" && Number.isFinite(d)) {
             bed = -d;
+          }
+        } else if (augmentedRgba && augmentedRgba.length >= N * N * 4) {
+          const o = (augRowOff + ix) * 4;
+          const wet = augmentedRgba[o];
+          if (wet < 128) {
+            bed = 1.5; // dry beach/land above sea level
+          } else {
+            const normSqrt = augmentedRgba[o + 2] / 255.0;
+            const depthM = Math.max(0.25, normSqrt * normSqrt * 11000.0);
+            bed = -Math.min(depthM, 40.0);
           }
         }
         if (defined(this._bathymetryCallback)) {

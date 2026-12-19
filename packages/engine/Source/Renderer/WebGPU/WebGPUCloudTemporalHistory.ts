@@ -27,6 +27,10 @@ export const CLOUD_TEMPORAL_RESET_MULTI_DECK = 1 << 9;
 // Resource allocation/reallocation is owned by the renderer rather than this
 // pure classifier, but shares the same probe-visible reset mask.
 export const CLOUD_TEMPORAL_RESET_RESOURCE = 1 << 10;
+// Beyond the local wind reprojection limit the previous cloud position is unknown.
+export const CLOUD_TEMPORAL_RESET_WIND_JUMP = 1 << 11;
+// The single-column shortcut and the volume have different opacity fields.
+export const CLOUD_TEMPORAL_RESET_ORBITAL_SHORTCUT = 1 << 12;
 
 /**
  * Return true when a reset episode introduces at least one reason that was not
@@ -63,6 +67,11 @@ export interface CloudTemporalHistoryState {
   projectionType: number;
   deckBottom: number;
   deckTop: number;
+  clipmapActive: boolean;
+  convectiveExpansion: boolean;
+  stormBottom: number;
+  stormTop: number;
+  orbitalShortcut: boolean;
   multiDeck: boolean;
 }
 
@@ -85,6 +94,11 @@ export interface CloudTemporalHistorySample {
   projectionType: number;
   deckBottom: number;
   deckTop: number;
+  clipmapActive: boolean;
+  convectiveExpansion: boolean;
+  stormBottom: number;
+  stormTop: number;
+  orbitalShortcut: boolean;
   multiDeck: boolean;
 }
 
@@ -102,6 +116,11 @@ export function createCloudTemporalHistoryState(): CloudTemporalHistoryState {
     projectionType: -1,
     deckBottom: Number.NaN,
     deckTop: Number.NaN,
+    clipmapActive: false,
+    convectiveExpansion: false,
+    stormBottom: Infinity,
+    stormTop: 0,
+    orbitalShortcut: false,
     multiDeck: false,
   };
 }
@@ -119,8 +138,37 @@ export function createCloudTemporalHistorySample(): CloudTemporalHistorySample {
     projectionType: -1,
     deckBottom: Number.NaN,
     deckTop: Number.NaN,
+    clipmapActive: false,
+    convectiveExpansion: false,
+    stormBottom: Infinity,
+    stormTop: 0,
+    orbitalShortcut: false,
     multiDeck: false,
   };
+}
+
+/**
+ * Keep the authored deck and active storm bounds independent. A taller storm
+ * can hide an edit to the layer beneath it. The convective ceiling moves with
+ * the camera footprint even during a smooth zoom, so only enabling or disabling it
+ * invalidates the previous frame.
+ */
+export function setCloudTemporalDeckBounds(
+  sample: CloudTemporalHistorySample,
+  bottom: number,
+  top: number,
+  clipmap?: {
+    readonly hasConvectiveExpansion: boolean;
+    readonly expandedBaseMeters: number;
+    readonly stormTopMeters: number;
+  },
+): void {
+  sample.deckBottom = bottom;
+  sample.deckTop = top;
+  sample.clipmapActive = clipmap !== undefined;
+  sample.convectiveExpansion = clipmap?.hasConvectiveExpansion ?? false;
+  sample.stormBottom = clipmap?.expandedBaseMeters ?? Infinity;
+  sample.stormTop = clipmap?.stormTopMeters ?? 0;
 }
 
 function sampleHasFiniteTransform(sample: CloudTemporalHistorySample): boolean {
@@ -195,9 +243,16 @@ export function classifyCloudTemporalHistoryReset(
   }
   if (
     sample.deckBottom !== state.deckBottom ||
-    sample.deckTop !== state.deckTop
+    sample.deckTop !== state.deckTop ||
+    sample.clipmapActive !== state.clipmapActive ||
+    sample.convectiveExpansion !== state.convectiveExpansion ||
+    sample.stormBottom !== state.stormBottom ||
+    sample.stormTop !== state.stormTop
   ) {
     reasons |= CLOUD_TEMPORAL_RESET_DECK_BOUNDS;
+  }
+  if (sample.orbitalShortcut !== state.orbitalShortcut) {
+    reasons |= CLOUD_TEMPORAL_RESET_ORBITAL_SHORTCUT;
   }
   if (sample.multiDeck !== state.multiDeck) {
     reasons |= CLOUD_TEMPORAL_RESET_MULTI_DECK;
@@ -235,5 +290,10 @@ export function commitCloudTemporalHistoryState(
   state.projectionType = sample.projectionType;
   state.deckBottom = sample.deckBottom;
   state.deckTop = sample.deckTop;
+  state.clipmapActive = sample.clipmapActive;
+  state.convectiveExpansion = sample.convectiveExpansion;
+  state.stormBottom = sample.stormBottom;
+  state.stormTop = sample.stormTop;
+  state.orbitalShortcut = sample.orbitalShortcut;
   state.multiDeck = sample.multiDeck;
 }

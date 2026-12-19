@@ -21,12 +21,50 @@ import type { WebGPURenderFrameConfig } from "./WebGPUSceneRenderer.js";
 import { ensureTranslucentTileClassification } from "./WebGPUSceneRendererEnsureResources.js";
 import type { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTileClassification.js";
 
+/** True when the active ocean primitive reports camera submersion on this frame. */
+export function isSceneCameraSubmerged(
+  scene: CesiumScene | null | undefined,
+  minDepthM = 0.05,
+): boolean {
+  type SubFrame = {
+    frameNumber?: number;
+    _oceanSceneWaterFrame?: number;
+    _oceanSceneWaterPrimitive?: {
+      show?: boolean;
+      isDestroyed?: () => boolean;
+      _cameraSubmergedDepthM?: number;
+    };
+  };
+  const s = scene as unknown as
+    { _frameState?: SubFrame; frameState?: SubFrame } | null | undefined;
+  const fs = s?._frameState ?? s?.frameState;
+  const prim = fs?._oceanSceneWaterPrimitive;
+  if (!prim || prim.show === false || prim.isDestroyed?.() === true) {
+    return false;
+  }
+  if (
+    typeof fs?._oceanSceneWaterFrame === "number" &&
+    typeof fs?.frameNumber === "number" &&
+    fs._oceanSceneWaterFrame !== fs.frameNumber
+  ) {
+    return false;
+  }
+  const d = prim._cameraSubmergedDepthM;
+  return typeof d === "number" && Number.isFinite(d) && d > minDepthM;
+}
+
 /**
  * True while the camera is within 450 m of the water surface, or when its
  * height is unknown: the range in which the scene behind the deferred ocean
  * surface is captured for refraction.
  */
-export function isOceanRefractionAltitudeActive(scene: CesiumScene): boolean {
+export function isOceanRefractionAltitudeActive(
+  scene: CesiumScene,
+  maxHeightAboveWaterM = 450.0,
+): boolean {
+  if (isSceneCameraSubmerged(scene)) {
+    return false;
+  }
   const camAltM = (
     scene.camera as unknown as {
       positionCartographic?: { height?: number };
@@ -55,7 +93,7 @@ export function isOceanRefractionAltitudeActive(scene: CesiumScene): boolean {
   const heightAboveWaterM =
     camAltM -
     (Number.isFinite(waterSurfaceHeightM) ? waterSurfaceHeightM : 0.0);
-  return !(heightAboveWaterM > 450.0);
+  return !(heightAboveWaterM > maxHeightAboveWaterM);
 }
 
 /**

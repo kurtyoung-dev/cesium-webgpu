@@ -238,6 +238,16 @@ const REAL_MASK_PATHS = [
   "CloudPrimaryDensity.js",
   "CloudLightingBudget.js",
   "WebGPUCloudLightingBudget.ts",
+  // Modules the real ones above import that hold code they once carried or
+  // read now (the moon term, the globe frame, the temporal resources, the
+  // storm registry whose count the uniform packer reads).
+  "WebGPULunarLighting.ts",
+  "CloudStormRegistry.ts",
+  "WebGPUCloudGlobeFrame.ts",
+  "WebGPUCloudTemporalResources.ts",
+  "WebGPUSceneRendererGlobePreparation.ts",
+  "WeatherRegionalCoverageEncoding.ts",
+  "DynamicAtmosphereLightingType.js",
   "CloudDensitySnapshot.js",
   "CloudWeatherVolumeBounds.js",
   "CloudWeatherOctree.js",
@@ -430,6 +440,9 @@ function makeRecordingDevice() {
       receipts.passes.push(receipt);
       record({ op: "begin-pass", encoder, pass: receipt });
       return {
+        setViewport(...bounds) {
+          receipt.calls.push({ op: "viewport", bounds });
+        },
         setPipeline(pipeline) {
           receipt.calls.push({ op: "pipeline", pipeline });
           record({ op: "set-pipeline", encoder, pass: receipt, pipeline });
@@ -2485,11 +2498,21 @@ test("actual cloud capture records a mask draw with the main group, current enco
   assertCapturedMaskReceipt(fixture, current);
 });
 
+// The Moon a frame describes: a unit direction and a half-lit phase. Whether
+// it lights the clouds is the page's moonlight switch.
+const MOON_DIRECTION = { x: 0.6, y: 0, z: 0.8 };
+const MOON_PHASE = 0.5;
+const MOON_INTENSITY = 0.05;
+// The bundle that packs the moon term: the lunar-eclipse factor of the
+// incident moonlight is read from the eclipse state.
+const MOON_REAL = ["EclipseState.js"];
+
 /**
- * Floats 88-90 and 92-94 of the one cloud uniform upload a frame makes with
- * the sun at the camera's horizon and at its zenith.
+ * Floats 88-90, 92-94 and 95 of the one cloud uniform upload a frame makes
+ * with the sun at the camera's horizon and at its zenith. Every frame carries
+ * the Moon; `moonlight` is the page's switch.
  */
-async function uploadedSunSlots(engine) {
+async function uploadedSunSlots(engine, { moonlight = false } = {}) {
   const slots = [];
   for (const sun of [
     { x: 0, y: 0.6, z: -0.8 },
@@ -2497,6 +2520,13 @@ async function uploadedSunSlots(engine) {
   ]) {
     const fixture = makeCloudFixture();
     fixture.context.uniformState.sunDirectionWC = sun;
+    Object.assign(fixture.frameState, {
+      moonDirectionWC: { ...MOON_DIRECTION },
+      moonPhaseFraction: MOON_PHASE,
+      atmosphericConditions: {
+        lighting: { enableMoonLight: moonlight, moonIntensity: MOON_INTENSITY },
+      },
+    });
     const { ran } = await runCapturedCloud(engine, fixture);
     assert.equal(ran, true);
     const cache = fixture.context._cloudCache;
@@ -2506,53 +2536,91 @@ async function uploadedSunSlots(engine) {
     assert.equal(writes.length, 1, "one cloud uniform upload per frame");
     const data = writes[0].data;
     slots.push({
-      pad: Array.from(data.slice(88, 91)),
+      moon: Array.from(data.slice(88, 91)),
       haze: Array.from(data.slice(92, 95)),
+      strength: data[95],
     });
   }
   return slots;
 }
 
-test("cloud uniform floats 88-90 are an unread pad written zero at every sun elevation", async () => {
-  const [horizon, zenith] = await uploadedSunSlots(await loadHarness());
-  assert.deepEqual(horizon.pad, [0, 0, 0]);
-  assert.deepEqual(zenith.pad, [0, 0, 0]);
+// A frame without moonlight uploads main's bytes: floats 88-90 and 95 zero.
+function assertNoMoonlight([horizon, zenith]) {
+  for (const frame of [horizon, zenith]) {
+    assert.deepEqual(frame.moon, [0, 0, 0]);
+    assert.equal(frame.strength, 0);
+  }
   // The two frames do see different times of day: the horizon haze tint,
   // keyed on the same sun elevation, differs between them.
   assert.notDeepEqual(horizon.haze, zenith.haze);
-  // No composed march variant reads the slot: the struct member is a pad.
+}
+
+// With moonlight, floats 88-90 are the moon direction and 95 its strength.
+function assertMoonlit(frames) {
+  for (const frame of frames) {
+    assert.deepEqual(
+      frame.moon,
+      [MOON_DIRECTION.x, MOON_DIRECTION.y, MOON_DIRECTION.z].map(Math.fround),
+    );
+    assert.equal(frame.strength, Math.fround(MOON_INTENSITY * MOON_PHASE));
+  }
+}
+
+test("cloud uniform floats 88-90 and 95 are zero without moonlight and carry the moon direction and strength with it", async () => {
+  const engine = await loadHarness({ extraReal: MOON_REAL });
+  assertNoMoonlight(await uploadedSunSlots(engine));
+  assertMoonlit(await uploadedSunSlots(engine, { moonlight: true }));
+  // The packer's slots are the march's: the cloud uniform struct declares the
+  // moon direction at floats 88-90 and its strength at float 95.
   const composed = composeRendererTemplate(
     "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
     "PROCEDURAL_CLOUDS_SOURCE",
   );
-  const member = composed.match(/^\s*(\w+): vec3<f32>,\s*\/\/ 88-90\b/m);
-  assert.ok(member, "the cloud uniform struct declares floats 88-90");
-  assert.equal(
-    [...composed.matchAll(new RegExp(`\\b${member[1]}\\b`, "g"))].length,
-    1,
-    `${member[1]} is declared and never read`,
-  );
+  assert.match(composed, /^\s*moonDirection: vec3<f32>,\s*\/\/ 88-90\b/m);
+  assert.match(composed, /^\s*moonStrength: f32,\s*\/\/ 95\b/m);
 });
 
-test("the 88-90 pad check fails when the renderer writes a time-of-day colour there again", async () => {
-  const engine = await loadHarness({
-    overrides: [
-      {
-        basename: "WebGPUCloudFrameUniformPacker.ts",
-        mutate: (source) =>
-          replaceExactlyOnce(
-            source,
-            "    data[offset++] = 0; // 88 pad\n    data[offset++] = 0; // 89 pad\n    data[offset++] = 0; // 90 pad",
-            "    data[offset++] = 1.0; // 88 pad\n    data[offset++] = 0.55 + (1.0 - 0.55) * todT; // 89 pad\n    data[offset++] = 0.25 + (0.98 - 0.25) * todT; // 90 pad",
-            "restore the time-of-day sun colour in floats 88-90",
-          ),
-        label: "time-of-day colour in 88-90",
-      },
-    ],
-  });
-  const [horizon, zenith] = await uploadedSunSlots(engine);
-  assert.notDeepEqual(horizon.pad, [0, 0, 0]);
-  assert.notDeepEqual(zenith.pad, horizon.pad);
+test("the moon-slot check fails when float 90 is written 1 without moonlight, or the moon term is dropped", async () => {
+  const mutantOf = (before, after, label) =>
+    loadHarness({
+      extraReal: MOON_REAL,
+      overrides: [
+        {
+          basename: "WebGPUCloudFrameUniformPacker.ts",
+          mutate: (source) => replaceExactlyOnce(source, before, after, label),
+          label,
+        },
+      ],
+    });
+  const unitZ = await mutantOf(
+    "moonStrength > 0 ? moon.z : 0; // 90",
+    "moonStrength > 0 ? moon.z : 1; // 90",
+    "float 90 written 1 without moonlight",
+  );
+  await assert.rejects(
+    async () => assertNoMoonlight(await uploadedSunSlots(unitZ)),
+    assert.AssertionError,
+  );
+  const noDirection = await mutantOf(
+    "moonStrength > 0 ? moon.x : 0; // 88",
+    "0; // 88",
+    "the moon direction dropped from float 88",
+  );
+  await assert.rejects(
+    async () =>
+      assertMoonlit(await uploadedSunSlots(noDirection, { moonlight: true })),
+    assert.AssertionError,
+  );
+  const noStrength = await mutantOf(
+    "data[offset++] = moonStrength; // 95",
+    "data[offset++] = 0; // 95",
+    "the moon strength dropped from float 95",
+  );
+  await assert.rejects(
+    async () =>
+      assertMoonlit(await uploadedSunSlots(noStrength, { moonlight: true })),
+    assert.AssertionError,
+  );
 });
 
 test("capture-off and culled frames clear the published current cloud mask", async () => {
@@ -3089,7 +3157,7 @@ test("the primary-reuse request compiles the selected march's defines with the r
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "{\n            primaryReuseDefinesHi: cache.selectedMarchDefinesHi,\n            primaryReuseDefinesExt: cache.selectedMarchDefinesExt,\n          }",
+            "{\n              primaryReuseDefinesHi: cache.selectedMarchDefinesHi,\n              primaryReuseDefinesExt: cache.selectedMarchDefinesExt,\n            }",
             "{ primaryReuseDefinesHi: 0 }",
             "drop the selected defines from the primary-reuse request",
           ),
@@ -3250,7 +3318,9 @@ async function assertFamilyDial(family) {
     extraReal: family.extraReal ?? [],
     overrides: [
       {
-        basename: "WebGPUCloudShadowDispatch.ts",
+        // The per-frame preparation of the auxiliary volumes, where each
+        // family's eligibility branch is written.
+        basename: "WebGPUCloudAuxiliaryVolumes.ts",
         mutate: (source) =>
           replaceExactlyOnce(source, anchor, replacement, family.name),
         label: `${family.name} eligibility made unreachable`,

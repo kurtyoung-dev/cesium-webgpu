@@ -78,6 +78,12 @@ const DRAW_UNIFORMS_PATH = path.join(
   ROOT,
   "packages/engine/Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts",
 );
+// The ocean's atmosphere block (cloud-shadow projection, shadow mode, sky
+// probe) is packed by this module, which WebGPUOceanDrawUniforms.ts re-exports.
+const ATMO_UNIFORMS_PATH = path.join(
+  ROOT,
+  "packages/engine/Source/Renderer/WebGPU/WebGPUOceanAtmosphereUniforms.ts",
+);
 const NAGA_WASM = path.join(
   ROOT,
   "Tools/shader-pipeline/naga-wasm-tools/naga_wasm_tools_bg.wasm",
@@ -562,11 +568,12 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
   surfaceSrc = WGSL_SURFACE,
   globeSrc = WGSL_GLOBE,
 } = {}) {
-  const drawTxt = fs
-    .readFileSync(DRAW_UNIFORMS_PATH, "utf8")
-    .replace(/\r\n/g, "\n");
+  const readLfText = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+  const drawTxt = readLfText(DRAW_UNIFORMS_PATH);
+  const atmoTxt = readLfText(ATMO_UNIFORMS_PATH);
   assert.ok(
-    drawTxt.includes("writeCloudShadowViewProjectionRelativeToEye") &&
+    atmoTxt.includes("writeCloudShadowViewProjectionRelativeToEye(") &&
+      !atmoTxt.includes("writeCloudShadowViewProjection(") &&
       !drawTxt.includes("writeCloudShadowViewProjection("),
   );
 
@@ -638,8 +645,10 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
   const resolvedBG = fsObj.commandList[0].bindGroupResolvers[0]();
   const entry9 = resolvedBG.descriptor.entries.find((e) => e.binding === 9);
   const entry10 = resolvedBG.descriptor.entries.find((e) => e.binding === 10);
+  // 52 floats: main's 48 (cloud-shadow matrix and params, star/rain, the
+  // oct sky probe) with `hdrControl: vec4<f32>` appended at byte 192.
   assert.ok(
-    entry9 && entry9.resource.offset === 512 && entry9.resource.size === 192,
+    entry9 && entry9.resource.offset === 512 && entry9.resource.size === 208,
   );
   assert.equal(entry10.resource, customShadowView);
   assert.equal(
@@ -651,7 +660,12 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
   const atmoFloats = new Float32Array(
     entry9.resource.buffer.bytes.buffer,
     entry9.resource.buffer.bytes.byteOffset + 512,
-    48,
+    52,
+  );
+  assert.deepEqual(
+    Array.from(atmoFloats.slice(48, 52)),
+    [0, 0, 0, 0],
+    "hdrControl is zero with no linear-HDR ocean and no enhanced handover",
   );
   assert.equal(atmoFloats[16], 1.0);
   assert.ok(atmoFloats[43] > 0.3);
@@ -834,7 +848,7 @@ test("Suite 5: 8 adversarial inertness mutants across SynopticOceanCoupler, WebG
     ["ad[16] = shadowMode;", "ad[16] = 0.0;"],
     ["probe.blendWeight > 0.0 &&", "false && probe.blendWeight > 0.0 &&"],
   ]) {
-    const m = mutation("WebGPUOceanDrawUniforms.ts", from, to);
+    const m = mutation("WebGPUOceanAtmosphereUniforms.ts", from, to);
     await assert.rejects(
       () => assertCloudShadowS5aAndSubsurfaceMonotonicity({ drawTransform: m }),
       ERR,

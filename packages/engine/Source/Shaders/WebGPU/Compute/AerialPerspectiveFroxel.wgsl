@@ -227,7 +227,23 @@ fn computeAerialFroxel(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (camR > outerRadius) {
     shellStart = max(camToTop.x, 0.0);
   }
-  let shellEnd = max(camToTop.y, 0.0);
+  let scaleHeight = min(rayleighScaleH, thickness * 0.1);
+  // Begin above four Rayleigh scale heights (under 2% local density).
+  // Finish in thin air, before the observer sky table becomes unavailable.
+  let orbitWeight = smoothstep(4.0 * scaleHeight, 10.0 * scaleHeight, camR - innerRadius);
+  var shellEnd = max(camToTop.y, 0.0);
+  if (orbitWeight > 0.0) {
+    // A ray from space ends at the first surface, or at the tangent plane on
+    // outside-limb froxels so trilinear filtering stays C0-continuous across
+    // the horizon without smearing double-chord limb spikes onto the globe.
+    let ground = raySphereIntersect(cameraWC, rayDir, innerRadius);
+    if (ground.x > 0.0) {
+      shellEnd = min(shellEnd, ground.x);
+    } else {
+      let limbTangent = max(-dot(cameraWC, rayDir), shellStart);
+      shellEnd = min(shellEnd, limbTangent);
+    }
+  }
 
   let cosAngle = dot(rayDir, sunDir);
   let rPhase = rayleighPhaseWithDepolarization(cosAngle, rayleighDepol);
@@ -241,9 +257,29 @@ fn computeAerialFroxel(@builtin(global_invocation_id) gid: vec3<u32>) {
   for (var z = 0u; z < DIM; z = z + 1u) {
     let wCoord = (f32(z) + 0.5) / f32(DIM);
     let sliceDist = maxDistance * wCoord * wCoord;
+    var distanceAlongRay = sliceDist;
+    if (orbitWeight > 0.0) {
+      // Skip vacuum. Place the first and last texel centres at entry and
+      // the visible endpoint, with shorter steps in the dense lower air.
+      let remaining = 1.0 - f32(z) / (f32(DIM) - 1.0);
+      let orbitalDistance = shellEnd - (shellEnd - shellStart) * remaining * remaining;
+      distanceAlongRay = orbitalDistance;
+      if (orbitWeight < 1.0) {
+        // The weighted sum is still quadratic. The display pass inverts it
+        // before filtering the volume, including at the observer endpoint.
+        let transitionDistance = (1.0 - orbitWeight) * sliceDist + orbitWeight * orbitalDistance;
+        distanceAlongRay = transitionDistance;
+      }
+    }
     let segStart = max(prevSliceDist, shellStart);
-    let segEnd = min(sliceDist, shellEnd);
-    prevSliceDist = sliceDist;
+    var segEnd = min(distanceAlongRay, shellEnd);
+    prevSliceDist = distanceAlongRay;
+    if (orbitWeight > 0.0 && orbitWeight < 1.0) {
+      // Fade out the old column's extension past ground. Clipping the first
+      // crossing slice abruptly would just move the discontinuity lower.
+      segEnd = mix(min(distanceAlongRay, camToTop.y), segEnd, orbitWeight);
+      prevSliceDist = segEnd;
+    }
 
     if (segEnd > segStart && hazeIntensity > 0.0) {
       let dt = (segEnd - segStart) / f32(SUB_STEPS_PER_SLICE);

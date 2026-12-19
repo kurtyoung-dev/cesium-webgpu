@@ -885,9 +885,9 @@ test("6. BEHAVIORAL MUTANTS: M-SPD, M-FOAM-DT, M-CLIPMAP-EDT, and M-CDLOD-CULL t
 
   const kernelMod =
     await import("../../packages/engine/Source/Core/rasterizeWaterMaskTileKernel.ts");
-  const computeRel =
-    "packages/engine/Source/Renderer/WebGPU/WebGPUWaterClipmapCompute.ts";
-  const mutatedComputeMod = await bundleEngineModule(computeRel, {
+  const inputsRel =
+    "packages/engine/Source/Renderer/WebGPU/WebGPUWaterClipmapInputs.ts";
+  const mutatedComputeMod = await bundleEngineModule(inputsRel, {
     mutate: (s) => s.replace("u32[3] = applySdf;", "u32[3] = 0;"),
     label: "M-CLIPMAP-APPLY-SDF",
   });
@@ -924,7 +924,7 @@ test("6. BEHAVIORAL MUTANTS: M-SPD, M-FOAM-DT, M-CLIPMAP-EDT, and M-CDLOD-CULL t
     "let dySq = INF_DIST_SQ;",
   );
   assert.notEqual(clipmapWgslMutant, clipmapWgsl);
-  const realComputeMod = await bundleEngineModule(computeRel);
+  const realComputeMod = await bundleEngineModule(inputsRel);
   assert.throws(
     () =>
       assertClipmapSdfAndBathyParity(

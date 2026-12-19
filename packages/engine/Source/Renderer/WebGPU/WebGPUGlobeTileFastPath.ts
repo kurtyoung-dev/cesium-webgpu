@@ -32,7 +32,7 @@ import { getTileKey } from "./WebGPUGlobeSurfaceTileBuffers.js";
 import type { PreparedGlobeTileInputs } from "./WebGPUGlobeTilePassBatcher.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 
-const CAM_SIG_LEN = 32;
+const CAM_SIG_LEN = 39;
 const TILE_STATIC_SIG_LEN = 27;
 
 export interface GlobeTileFastFrameState {
@@ -228,8 +228,49 @@ export function updateGlobeTileFastFrameState(
   const ctxAny = frameState.context as unknown as
     Record<string, unknown> | undefined;
   const cloudCache = ctxAny?._cloudCache as Record<string, unknown> | undefined;
-  const oceanState = ctxAny?._oceanFftState as
-    Record<string, unknown> | undefined;
+  const fsAny = frameState as unknown as {
+    oceanFftActive?: boolean;
+    oceanFftCoreRadiusM?: number;
+    _oceanSceneWaterPrimitive?: {
+      _coastalSweEnabled?: boolean;
+      coastalSweEnabled?: boolean;
+      _coastalSweSwashRunupM?: number;
+      _coastalSweRollerFoam?: number;
+      coastalSweSolver?: {
+        maxSwashRunupMeters?: number;
+        activeRollerFoamMean?: number;
+      };
+    };
+    oceanSurfacePrimitive?: {
+      _coastalSweEnabled?: boolean;
+      coastalSweEnabled?: boolean;
+      _coastalSweSwashRunupM?: number;
+      _coastalSweRollerFoam?: number;
+      coastalSweSolver?: {
+        maxSwashRunupMeters?: number;
+        activeRollerFoamMean?: number;
+      };
+    };
+  };
+  const swePrim =
+    fsAny?._oceanSceneWaterPrimitive ??
+    fsAny?.oceanSurfacePrimitive ??
+    (
+      tp as unknown as {
+        _oceanPrimitive?: {
+          _coastalSweEnabled?: boolean;
+          coastalSweEnabled?: boolean;
+          _coastalSweSwashRunupM?: number;
+          _coastalSweRollerFoam?: number;
+          coastalSweSolver?: {
+            maxSwashRunupMeters?: number;
+            activeRollerFoamMean?: number;
+          };
+        };
+      }
+    )._oceanPrimitive;
+  const sweActive =
+    swePrim?._coastalSweEnabled === true || swePrim?.coastalSweEnabled === true;
   let ci = 0;
   cam[ci++] = mvp[0];
   cam[ci++] = mvp[5];
@@ -247,6 +288,11 @@ export function updateGlobeTileFastFrameState(
   cam[ci++] = lightDir?.x ?? 0;
   cam[ci++] = lightDir?.y ?? 0;
   cam[ci++] = lightDir?.z ?? 0;
+  // A stationary light can change transmittance or intensity without rotating.
+  const lightColor = uniformState.lightColor;
+  cam[ci++] = lightColor?.x ?? 1;
+  cam[ci++] = lightColor?.y ?? 1;
+  cam[ci++] = lightColor?.z ?? 1;
   cam[ci++] = prevVp ? prevVp[0] : 1;
   cam[ci++] = prevVp ? prevVp[5] : 1;
   cam[ci++] = prevVp ? prevVp[12] : 0;
@@ -254,15 +300,31 @@ export function updateGlobeTileFastFrameState(
   cam[ci++] = tp.enableLighting ? 1 : 0;
   cam[ci++] = cloudShadowView ? 1 : 0;
   cam[ci++] = readNum(cloudCache?.shadowStrength, 0);
-  cam[ci++] = readNum(cloudCache?.shadowVersion, 0);
+  cam[ci++] = readNum(cloudCache?.shadowBottomMeters, 0);
+  cam[ci++] = readNum(cloudCache?.shadowTopMeters, 0);
+  cam[ci++] = readNum(cloudCache?.shadowRenderedFrame, 0);
   cam[ci++] = readNum(tp.surfaceWetness, 0);
-  cam[ci++] = oceanState?.active === true ? 1 : 0;
-  cam[ci++] = readNum(oceanState?.coreRadiusMeters, 0);
+  cam[ci++] = fsAny?.oceanFftActive === true ? 1 : 0;
+  cam[ci++] = readNum(fsAny?.oceanFftCoreRadiusM, 0);
   cam[ci++] = readNum(tp.waterNearSurfaceTransparency, 0);
   cam[ci++] = readNum(tp.waterDiveDepthMeters, 0);
   cam[ci++] = readNum(uniformState.pixelRatio, 1);
   cam[ci++] = oceanCelestialReflection ? 1 : 0;
-  cam[ci] = readNum(tp.atmosphereLightIntensity, 10);
+  cam[ci++] = readNum(tp.atmosphereLightIntensity, 10);
+  cam[ci++] = sweActive
+    ? readNum(
+        swePrim?._coastalSweSwashRunupM ??
+          swePrim?.coastalSweSolver?.maxSwashRunupMeters,
+        0,
+      )
+    : 0;
+  cam[ci] = sweActive
+    ? readNum(
+        swePrim?._coastalSweRollerFoam ??
+          swePrim?.coastalSweSolver?.activeRollerFoamMean,
+        0,
+      )
+    : 0;
 
   // Pack compact tile-static scalar signature (everything in TileUniforms except TIME_OFFSET).
   const ts = state.tileSig;

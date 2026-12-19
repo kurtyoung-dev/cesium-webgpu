@@ -255,11 +255,13 @@ const USERS = {
     default: null,
   },
   OceanSurfacePrimitiveHelpers: {
+    applyEnhancedOceanHandover: "imported by OceanSurfacePrimitive.js",
     cloneSimulationEpoch: "imported by OceanSurfacePrimitive.js",
     computeSeaLevelOffset: "imported by OceanSurfacePrimitive.js",
     default: null,
     normalizeIfftKernel: "imported by OceanSurfacePrimitive.js",
     resolveCelestialReflection: "imported by OceanSurfacePrimitive.js",
+    resolveEnhancedOceanHandoverState: null,
     resolveOceanSimulationSeconds: "imported by OceanSurfacePrimitive.js",
   },
 };
@@ -337,6 +339,8 @@ const REASONS = {
   OceanSurfacePrimitiveHelpers: {
     default:
       "a new .js module under Source carries a default export for the generated engine index (scripts/build.js); nothing in the split imports it",
+    resolveEnhancedOceanHandoverState:
+      "called inside this module by applyEnhancedOceanHandover and exported for Cycle 3 handover boundary/zero-allocation unit tests in WebGPUCycle1CorrectnessSpec.mjs",
   },
 };
 

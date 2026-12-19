@@ -105,6 +105,8 @@ const BIND_GROUPS_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogBindGroups.ts";
 const UNIFORMS_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts";
+const RESOURCES_TS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogResources.ts";
 const BAND_TS = "packages/engine/Source/Renderer/WebGPU/WebGPUGroundFogBand.ts";
 const PROBE_MJS = "Tools/visual-regression/probe-ground-fog.mjs";
 const CONDITIONS_JS = "packages/engine/Source/Scene/AtmosphericConditions.js";
@@ -576,9 +578,23 @@ test("the shader measures the band from the datum the renderer packs", () => {
     /r\.paramsData\[68\] = cMag > 0 \? 1\.0 \/ \(2\.0 \* cMag\) : 0\.0;/,
   );
 
-  // The uniform block did NOT grow: the datum claimed an existing pad, so every
-  // bind group, buffer size and WGSL struct offset is unchanged.
-  assert.match(rendererSource, /VOLUMETRIC_FOG_PARAMS_FLOATS = 124;/);
+  // The datum claimed an existing pad, so it moved no WGSL struct offset. The
+  // block's size is the WGSL struct's: 128 floats, the last vec4 being
+  // `cloudShellRTE` (camera ECEF residual, cloud-shell radius; slots 124-127).
+  assert.match(rendererSource, /VOLUMETRIC_FOG_PARAMS_FLOATS = 128;/);
+  const structFields = fogSource
+    .match(/struct VolumetricFogParams \{([\s\S]*?)\n\};/)[1]
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/, "").trim())
+    .filter(Boolean);
+  const FIELD_FLOATS = { "vec4<f32>": 4, "vec4<u32>": 4, "mat4x4<f32>": 16 };
+  const structFloats = structFields.reduce((sum, field) => {
+    const type = field.replace(/^\w+\s*:\s*/, "").replace(/,$/, "");
+    assert.ok(type in FIELD_FLOATS, `16-byte field type: ${field}`);
+    return sum + FIELD_FLOATS[type];
+  }, 0);
+  assert.equal(structFloats, 128, "the WGSL struct holds the packed floats");
+  assert.equal(structFields.at(-1), "cloudShellRTE: vec4<f32>,");
 
   // The band height and peak extinction the shader is fed come from the leaf
   // module this spec executes — no second copy of either number.
@@ -1170,11 +1186,29 @@ test("the edited fog shader passes naga validation", async () => {
       path.join(nagaDirectory, "naga_wasm_tools_bg.wasm"),
     ),
   });
-  // VolumetricFog is compiled with the shared density-domain chunk prepended,
-  // exactly as `WebGPUVolumetricFogResources` assembles it.
-  assert.doesNotThrow(() =>
-    naga.validate_wgsl(`${read(DOMAIN_WGSL)}\n${fogSource}`),
+  // The source is assembled from the engine's own chunk list:
+  // `VOLUMETRIC_FOG_COMPUTE_SOURCE` in `WebGPUVolumetricFogResources`, each
+  // chunk read from the shader its import names.
+  const resources = read(RESOURCES_TS);
+  const assembly = resources.match(
+    /const VOLUMETRIC_FOG_COMPUTE_SOURCE = `([^`]*)`;/,
   );
+  assert.ok(assembly, "the engine's fog compute assembly is found");
+  const chunks = [...assembly[1].matchAll(/\$\{(\w+)\}/g)].map(([, name]) => {
+    const imported = resources.match(
+      new RegExp(`^import ${name} from "([^"]+)\\.js";`, "m"),
+    );
+    assert.ok(imported, `${name} is imported from a shader`);
+    return read(
+      path.posix.join(
+        "packages/engine/Source/Renderer/WebGPU",
+        `${imported[1]}.wgsl`,
+      ),
+    );
+  });
+  assert.ok(chunks.includes(read(DOMAIN_WGSL)));
+  assert.ok(chunks.includes(fogSource));
+  assert.doesNotThrow(() => naga.validate_wgsl(chunks.join("\n")));
 });
 
 // Sanity on the harness itself: the scene luminance the counts are scored

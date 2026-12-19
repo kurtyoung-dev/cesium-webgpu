@@ -241,7 +241,7 @@ test("visible base and erosion share one bundled footprint evaluation", () => {
   );
   assert.match(
     marchBody,
-    /sampleDistance = t \+ marchSamplePhase \* curStep[\s\S]*sampleOffset = rayDir \* sampleDistance/,
+    /var samplePhase = marchSamplePhase;[\s\S]*sampleDistance = t \+ samplePhase \* curStep[\s\S]*sampleOffset = rayDir \* sampleDistance/,
   );
   assert.match(
     marchBody,
@@ -519,6 +519,110 @@ test("light, shadow, and IBL marches supply their represented intervals", () => 
     iblSource,
     /struct CloudNoiseMipLevelsIBL\s*\{[\s\S]*shape:\s*f32[\s\S]*warp:\s*f32[\s\S]*detail:\s*f32/,
   );
+});
+
+test("orbital ice follows the wind across both longitude cuts and blends into local ice", async () => {
+  const { runtime, stripComments, vec, vec2, vec4 } =
+    await import("./cloud-spatial-proxy-consumer-wgsl-eval.mjs");
+  const file =
+    "packages/engine/Source/Shaders/WebGPU/Environment/CloudCirrusDeck.wgsl";
+  const source = stripComments(fs.readFileSync(path.join(root, file), "utf8"));
+  function check(text) {
+    const reads = [];
+    const cloud = { cameraGeodeticHeight: 0, weatherMapEnabled: 0 };
+    const globals = {
+      cloud,
+      cloudShapeTex: 1,
+      cloudNoiseSampler: 2,
+      cloudClipmap: { cirrusParams: vec2(0.58, 1) },
+      __functions: {
+        sign: Math.sign,
+        atanh: Math.atanh,
+        sin: Math.sin,
+        inverseSqrt: (x) => 1 / Math.sqrt(x),
+        textureSampleLevel: (tex, sampler, pos, lod) => {
+          assert.equal(tex, 1);
+          assert.equal(sampler, 2);
+          reads.push([pos.x, pos.y, pos.z, lod]);
+          const v =
+            reads.length === 1 ? 0 : 0.065 * Math.sin(6 * pos.z + pos.x);
+          return vec4(0.44 + v, 0.5, 0.5, 1);
+        },
+      },
+    };
+    const functions = ["sampleCirrusDensityAt"];
+    if (text.includes("fn cirrusFlow(")) functions.unshift("cirrusFlow");
+    const ice = runtime(text, globals, functions);
+    function at(altitude, lon, lat, wind = 0, adv = 0) {
+      const x = Math.cos(lon),
+        y = Math.sin(lon),
+        r = Math.cos(lat),
+        z = Math.sin(lat);
+      const p = vec(r * x, r * y, z);
+      const basis = { east: vec(-y, x, 0), north: vec(-z * x, -z * y, r) };
+      const a = Math.cos(wind),
+        b = Math.sin(wind);
+      reads.length = 0;
+      cloud.cameraGeodeticHeight = altitude;
+      const density = ice.sampleCirrusDensityAt(
+        p,
+        0.72,
+        basis,
+        vec2(a, b),
+        vec2(-b, a),
+        adv,
+        4,
+      );
+      assert.ok(Number.isFinite(density) && density >= 0 && density <= 1);
+      return { density, taps: reads.length, position: reads[1] };
+    }
+    const high = 1400000;
+    const near = at(5300, 0.3, 0.5);
+    const far = at(high, 0.3, 0.5);
+    assert.equal(near.taps, 5);
+    assert.equal(far.taps, 5);
+    assert.equal(at(high, 0, Math.PI / 2).taps, 5);
+    assert.equal(at(55000, 0.3, 0.5).taps, 9);
+    assert.deepEqual(at(55000, 0.3, 0.5).position, near.position);
+    assert.deepEqual(at(80000, 0.3, 0.5).position, far.position);
+    assert.notDeepEqual(near.position, far.position);
+    assert.notDeepEqual(far.position, at(high, 0.3, 0.5, 0, 10000).position);
+    for (const cut of [0, Math.PI]) {
+      for (const degrees of [5, 65, 69, 72, 75, 78, -69, -72, -75, -78]) {
+        const lat = (degrees * Math.PI) / 180;
+        const left = at(high, cut - 1e-8, lat, 0.73);
+        const right = at(high, cut + 1e-8, lat, 0.73);
+        assert.ok(
+          Math.abs(left.density - right.density) < 1e-4,
+          `Ice density jumped at longitude ${cut}, latitude ${degrees}`,
+        );
+      }
+    }
+    for (const angle of [0, Math.PI / 2, 0.7]) {
+      const p = at(high, 0, 0, angle).position;
+      const displacement = (dir) => {
+        const q = at(
+          high,
+          Math.cos(dir) * 1e-4,
+          Math.sin(dir) * 1e-4,
+          angle,
+        ).position;
+        return Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+      };
+      assert.ok(displacement(angle + Math.PI / 2) > 1.25 * displacement(angle));
+    }
+  }
+  check(source);
+  assert.throws(
+    () => check(source.replace("if (distant > 0.0)", "if (false)")),
+    assert.AssertionError,
+  );
+  for (const broken of ["1.0", "smoothstep(-0.38, 0.38, p.x)"]) {
+    assert.throws(
+      () => check(source.replace("smoothstep(-overlap, overlap, p.x)", broken)),
+      assert.AssertionError,
+    );
+  }
 });
 
 test("visible and IBL density shaders remain valid WGSL with shared domain", async () => {

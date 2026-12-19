@@ -194,6 +194,8 @@ export class ToroidalHydroClipmap {
   private _taskProc: TaskProcessor | null = null;
   private _regionsVer = -1;
   private _lastProviderReady = false;
+  private _lastProviderEpoch = 0;
+  private _ringGeneration = 0;
   private _lastProviderRef: WaterClassificationProvider | null = null;
   private readonly _rings: ToroidalClipmapRingState[] = [];
   private readonly _pending: Array<PhysicalSubRect & { ringIndex: number }> =
@@ -478,15 +480,18 @@ export class ToroidalHydroClipmap {
     }
     const activeProv = this._pmtiles ?? this._classifier;
     const provReady = Boolean(activeProv?.ready);
+    // PMTiles already invalidates individual rectangles on arrival. Other
+    // providers can revise a pending mask while the camera is stationary.
+    const epoch = this._pmtiles ? 0 : (activeProv?.epoch ?? 0);
     if (
-      (provReady && !this._lastProviderReady) ||
-      (provReady && activeProv !== this._lastProviderRef)
+      provReady !== this._lastProviderReady ||
+      activeProv !== this._lastProviderRef ||
+      (provReady && epoch !== this._lastProviderEpoch)
     ) {
-      this._lastProviderReady = true;
+      this._lastProviderReady = provReady;
       this._lastProviderRef = activeProv;
+      this._lastProviderEpoch = epoch;
       this.resetAllRings();
-    } else if (!provReady) {
-      this._lastProviderReady = false;
     }
     this.syncWaterRegions();
     const halfN = this.ringSizeTexels >>> 1;
@@ -708,7 +713,11 @@ export class ToroidalHydroClipmap {
     const prov = this._pmtiles ?? this._classifier;
     if (prov && prov.ready) {
       const sq = Math.max(16, Math.min(256, Math.max(sub.width, sub.height)));
-      const aug = prov.augmentWaterMask(new Uint8Array([0]), nr, sq);
+      // Without a terrain mask the generator owns both wet and dry results.
+      // An undefined result means its tile is still pending.
+      const aug = prov.generateWaterMask
+        ? prov.generateWaterMask(nr, sq)
+        : prov.augmentWaterMask(new Uint8Array([0]), nr, sq);
       if (aug && aug.length > 0) {
         const dim = Math.max(1, Math.round(Math.sqrt(aug.length)));
         if (dim * dim === aug.length) {
@@ -800,13 +809,18 @@ export class ToroidalHydroClipmap {
           typeof glueUrl === "string" && glueUrl.length > 0
             ? { ...params, wasmGlueUrl: glueUrl }
             : params;
+        const generation = this._ringGeneration;
         const task = this._taskProc.scheduleTask(workerParams);
         if (task) {
           this._inflight++;
           Promise.resolve(task)
             .then((res) => {
               this._inflight = Math.max(0, this._inflight - 1);
-              if (res && !this._destroyed) {
+              if (
+                res &&
+                !this._destroyed &&
+                generation === this._ringGeneration
+              ) {
                 this._commit(
                   sink,
                   sub,
@@ -817,7 +831,7 @@ export class ToroidalHydroClipmap {
             })
             .catch(() => {
               this._inflight = Math.max(0, this._inflight - 1);
-              if (!this._destroyed) {
+              if (!this._destroyed && generation === this._ringGeneration) {
                 this._commit(sink, sub, bounds, this._rasterizeSync(params));
               }
             });
@@ -832,6 +846,7 @@ export class ToroidalHydroClipmap {
   }
 
   resetAllRings(): void {
+    this._ringGeneration++;
     this._pending.length = 0;
     this._readyUploads.length = 0;
     for (const r of this._rings) {

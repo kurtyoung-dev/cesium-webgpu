@@ -524,6 +524,45 @@ test("fails closed: an OIT input whose imports reach no WGSL file is a gap, even
     ]);
   }));
 
+test("a type-only import loads nothing, so it is no reach edge; a value import of the same module is", async () => {
+  const globeShader = "packages/engine/Source/Shaders/WebGPU/Globe/Z.wgsl";
+  for (const [statement, reached] of [
+    ['import type { Z } from "./ZHost.js";', false],
+    ['import type {\n  Z,\n} from "./ZHost.js";', false],
+    ['export type { Z } from "./ZHost.js";', false],
+    ['import { Z } from "./ZHost.js";', true],
+    ['import { type Z, zValue } from "./ZHost.js";', true],
+    ['import type from "./ZHost.js";', true],
+  ]) {
+    await withLaneTmp("oit-reach-", async (directory) => {
+      await writerTree(directory, { built: true, pointImports: true });
+      await writeTree(directory, {
+        "Renderer/WebGPU/ZHost.ts": [
+          'import Z from "../../Shaders/WebGPU/Globe/Z.js";',
+          "export { Z };",
+          "export const zValue = 1;",
+          "export default Z;",
+          "",
+        ].join("\n"),
+        "Renderer/WebGPU/Middle.ts": `${statement}\nexport const m = 1;\n`,
+        "Shaders/WebGPU/Globe/Z.wgsl": "@fragment\nfn fragmentMain() {}\n",
+      });
+      // The polyline writer reaches Middle.ts by a value import.
+      const writer = path.join(
+        directory,
+        "Renderer/WebGPU/WebGPUPolylineRenderer.js",
+      );
+      await fs.writeFile(
+        writer,
+        `import { m } from "./Middle.js";\n${await fs.readFile(writer, "utf8")}`,
+      );
+      const census = oitReachCensus(directory);
+      assert.deepEqual(census.gaps, [], statement);
+      assert.equal(census.targets.includes(globeShader), reached, statement);
+    });
+  }
+});
+
 test("the scoping is live: with it removed the globe's comment is refused again, and with it widened the billboard's is excused", async () => {
   const { base, reworded } = await globeEdits();
   const raw = await readLf(BILLBOARD);

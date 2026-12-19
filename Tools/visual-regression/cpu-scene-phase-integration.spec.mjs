@@ -14,6 +14,11 @@ const viewportSource = readFileSync(
   "packages/engine/Source/Scene/ViewportExecutor.js",
   "utf8",
 );
+// The shadow-map fit is its own module, imported by the viewport executor.
+const viewportShadowsSource = readFileSync(
+  "packages/engine/Source/Scene/ViewportShadows.js",
+  "utf8",
+);
 const rendererSource = readFileSync(
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
   "utf8",
@@ -78,7 +83,19 @@ function loadUpdateAndRenderPrimitives() {
     topLevelFunction(viewportSource, "setCpuScenePhase"),
     topLevelFunction(viewportSource, "setCpuScenePhaseForFrameState"),
   ].join("\n");
-  const shadowHelper = topLevelFunction(viewportSource, "updateShadowMaps");
+  // The executor calls the shadow fit through its default import, so the
+  // executed region holds that module's own function under the same name.
+  assert.match(
+    viewportSource,
+    /^import updateShadowMaps from "\.\/ViewportShadows\.js";\r?$/m,
+  );
+  const shadowHelper = topLevelFunction(
+    viewportShadowsSource.replace(
+      /^export default function updateShadowMaps\(/m,
+      "function updateShadowMaps(",
+    ),
+    "updateShadowMaps",
+  );
   const primitiveHelper = topLevelFunction(
     viewportSource,
     "updateAndRenderPrimitives",
@@ -203,6 +220,13 @@ test("primitive, shadow, and visibility boundaries execute in order", () => {
         events.push("globe");
       },
     },
+    _alternateSceneRenderer: {
+      prepareGlobe(target, context) {
+        events.push(
+          `prepare-globe:${target === scene && context === frameState.context}`,
+        );
+      },
+    },
   };
 
   updateAndRenderPrimitives(scene);
@@ -217,6 +241,7 @@ test("primitive, shadow, and visibility boundaries execute in order", () => {
     "phase:17:computeShadows",
     "flush",
     "phase:17:primitiveTraversal",
+    "prepare-globe:true",
     "globe",
   ]);
 });

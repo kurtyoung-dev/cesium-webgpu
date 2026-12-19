@@ -16,17 +16,26 @@ const globe = scene.globe;
 const clouds = globe.defaultCloudCollection;
 const vol = clouds.volumetric;
 
+scene.highDynamicRange = true;
+scene.unifiedLinearHdr = true;
+scene.tonemapper = Cesium.Tonemapper.AGX;
+scene.exposure = 1.0;
+scene.sunBloom = true;
 scene.skyAtmosphere.show = true;
 if (scene.skyAtmosphere) {
+  globe.enableLighting = true;
   globe.dynamicAtmosphereLighting = true;
   globe.dynamicAtmosphereLightingFromSun = true;
   scene.skyAtmosphere.useScatteringLut = true;
   scene.skyAtmosphere.multipleScattering = true;
   scene.skyAtmosphere.hillaireLut = true;
+  scene.skyAtmosphere.lutFollowsAtmosphereCoefficients = true;
+  scene.skyAtmosphere.lutExtendedScattering = true;
+  scene.skyAtmosphere.lutRebakePacing = true;
   scene.skyAtmosphere.ozone = true;
   scene.skyAtmosphere.improvedMiePhase = true;
   scene.skyAtmosphere.altitudeAwareSkyView = true;
-  scene.skyAtmosphere.atmosphereLightIntensity = 22.0;
+  scene.skyAtmosphere.atmosphereLightIntensity = 36.0;
   scene.skyAtmosphere.atmosphereRayleighCoefficient = new Cesium.Cartesian3(
     5.802e-6,
     13.558e-6,
@@ -102,20 +111,47 @@ function setOceanWater(enabled) {
   const on = Boolean(enabled);
   globe.globalWaterMask = on;
   globe.showWaterEffect = on;
-  globe.enableEnhancedOcean = on;
+  // OceanSurfacePrimitive renders the live 3D FFT sea; skip duplicate per-tile
+  // ENHANCED_OCEAN Gerstner evaluation on GlobeTerrain tiles underneath it.
+  globe.enableEnhancedOcean = false;
   globe.oceanCelestialReflection = on;
-  globe.oceanCelestialSunIntensity = on ? 4.6 : 1.0;
-  globe.oceanCelestialRoughness = on ? 0.085 : 0.06;
-  globe.oceanDarkening = on ? 0.66 : 0.6;
-  globe.oceanReflectivity = on ? 0.068 : 0.04;
-  // Flat ocean ellipsoid + volumetric clouds have no polygonal silhouette edges;
-  // msaaSamples=1 and SSE=4.0 cut 4x MSAA ocean resolve overhead while keeping
-  // ocean glint, waves, and cloud shadows pixel-identical at 60 FPS.
-  scene.msaaSamples = on ? 1 : 4;
+  globe.oceanCelestialSunIntensity = on ? 4.8 : 1.0;
+  globe.oceanCelestialRoughness = on ? 0.082 : 0.06;
+  globe.oceanDarkening = on ? 0.74 : 0.6;
+  globe.oceanReflectivity = on ? 0.024 : 0.04;
+  // Keep msaaSamples=1 steady across all cloud/ocean presets (avoiding 4<->1
+  // MSAA framebuffer rebuilds and 4x resolve overhead across volumetric scenes).
+  scene.msaaSamples = 1;
   globe.maximumScreenSpaceError = on ? 4.0 : 2.0;
   globe.oceanDeepColor = on
-    ? { x: 0.004, y: 0.028, z: 0.095 }
+    ? { x: 0.004, y: 0.022, z: 0.072 }
     : { x: 0.008, y: 0.045, z: 0.12 };
+  if (scene.skyAtmosphere) {
+    const mie = on ? 2.8e-6 : 5.5e-6;
+    scene.skyAtmosphere.atmosphereMieCoefficient = new Cesium.Cartesian3(
+      mie,
+      mie,
+      mie,
+    );
+  }
+  if (globe.water?.ocean) {
+    const oc = globe.water.ocean;
+    oc.enabled = on;
+    if (on) {
+      oc.wholeEarthCdlod = true;
+      oc.autoWholeEarthCdlod = true;
+      oc.cdlodMaxNodes = 72;
+      oc.celestialReflection = true;
+      oc.skyCloudReflectionProbe = true;
+      oc.spectrumModel = "hasselmann";
+      oc.cascadeLengths = [379, 67, 11];
+      oc.windSpeed = 13.0;
+      oc.windDirection = Cesium.Math.toRadians(235);
+      oc.choppiness = 1.42;
+      oc.foamStrength = 0.85;
+      oc.deepColor = new Cesium.Color(0.004, 0.022, 0.072, 1.0);
+    }
+  }
 }
 
 function setVolumetricGodRays(enabled, overrides = {}) {
@@ -128,6 +164,7 @@ function setVolumetricGodRays(enabled, overrides = {}) {
     vol.cloudCastShadows = true;
     vf.quality = overrides.quality ?? "low";
     vf.temporal = true;
+    vf.leanTemporalResolve = overrides.leanTemporalResolve ?? true;
     vf.cloudShadowHiFi = true;
     vf.cloudGodRays = true;
     vf.iblAmbient = true;
@@ -143,6 +180,27 @@ function setVolumetricGodRays(enabled, overrides = {}) {
     vf.cloudGodRays = false;
     vf.multiScatter = false;
     vf.msOctaves = 1;
+  }
+}
+
+function setLunarLighting(enabled, moonIntensity = 0.34) {
+  const on = Boolean(enabled);
+  const lighting = globe.atmosphericConditions?.lighting;
+  if (lighting) {
+    lighting.enableMoonLight = on;
+    lighting.enableDualLightAtmosphere = on;
+    lighting.moonIntensity = on ? moonIntensity : 0.05;
+  }
+  if (scene.moon) {
+    scene.moon.show = true;
+    scene.moon.onlySunLighting = !on;
+  }
+  if (scene.skyBox?.starField) {
+    scene.skyBox.starField.show = on;
+    // Linear-HDR starfield radiance scaling lives in WebGPUStarFieldRenderer; keep
+    // public intensity near photographic 1.2x so stars remain crisp pinpoint dots.
+    scene.skyBox.starField.lunarGlareEnabled = false;
+    scene.skyBox.starField.intensity = on ? 2.8 : 1.0;
   }
 }
 
@@ -191,41 +249,54 @@ const PRESETS = [
     apply() {
       setOrographicTerrain(false);
       setOceanWater(false);
-      setVolumetricGodRays(true);
+      setVolumetricGodRays(true, {
+        quality: "balanced",
+        leanTemporalResolve: true,
+        density: 0.000034,
+        falloff: 0.00095,
+        fogAnisotropy: 0.84,
+        ambientStrength: 0.004,
+        maxDistance: 48000,
+      });
       vol.storms.clear();
-      vol.cloudCoverage = 0.28;
+      vol.cloudWeatherMap = false;
+      vol.cloudCoverage = 0.22;
       vol.cloudDensity = 0.36;
-      vol.cloudLayerBottom = 1200;
-      vol.cloudLayerTop = 3800;
-      vol.cloudCirrusCoverage = 0.38;
-      vol.cloudCirrusDensity = 0.24;
+      vol.cloudLayerBottom = 2100;
+      vol.cloudLayerTop = 4400;
+      vol.cloudCirrusCoverage = 0.48;
+      vol.cloudCirrusDensity = 0.3;
       vol.cloudWindSpeed = 18.0;
-      vol.cloudSilverLiningIntensity = 1.0;
+      vol.cloudSilverLiningIntensity = 1.55;
       vol.cloudMultiDeck = false;
       vol.storms.add({
         id: "oklahoma-supercell",
         type: Cesium.CloudStormType.SUPERCELL_CB,
         longitude: -97.5,
         latitude: 35.4,
-        radius: 26000,
-        baseAltitude: 1200,
-        topAltitude: 15500,
-        anvilAltitude: 10600,
-        anvilSpread: 46000,
-        coreRadius: 8500,
-        shearEast: 24000,
-        shearNorth: 6000,
+        radius: 24000,
+        baseAltitude: 2100,
+        topAltitude: 15000,
+        anvilAltitude: 10400,
+        anvilSpread: 34000,
+        coreRadius: 7200,
+        shearEast: 20000,
+        shearNorth: 4500,
         lightningRate: 1.0,
-        rainIntensity: 0.9,
+        rainIntensity: 1.0,
         mammatusStrength: 0.85,
         intensity: 1.0,
       });
       setTimeUtc("2026-06-21T22:45:00Z");
+      // Frame from sunlit WSW flank so late-afternoon western sun carves
+      // blazing ivory cauliflower updrafts against deep cobalt shadow flanks,
+      // while showing the sheared anvil, descending dark rain curtain, and
+      // huge cloud shadow across the plains below.
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(-97.45, 35.02, 5200),
+        destination: Cesium.Cartesian3.fromDegrees(-97.86, 35.18, 2200),
         orientation: {
-          heading: Cesium.Math.toRadians(6),
-          pitch: Cesium.Math.toRadians(4),
+          heading: Cesium.Math.toRadians(58),
+          pitch: Cesium.Math.toRadians(4.2),
           roll: 0,
         },
       });
@@ -405,27 +476,46 @@ const PRESETS = [
     id: "golden-hour",
     label: "Golden Hour",
     description:
-      "Low-elevation sunset above sunlit cumulus tops, volumetric crepuscular god rays, and glowing high Cirrus veils.",
+      "Low-elevation golden sunset across sculpted cumulus towers, warm cloud-base underlighting, crepuscular god rays, high Cirrus veils, and sparkling Pacific waves.",
     apply() {
+      setLunarLighting(false);
       setOrographicTerrain(false);
-      setOceanWater(false);
-      setVolumetricGodRays(true);
+      setOceanWater(true);
+      setVolumetricGodRays(true, {
+        quality: "balanced",
+        leanTemporalResolve: true,
+        density: 0.000042,
+        falloff: 0.00085,
+        fogAnisotropy: 0.84,
+        ambientStrength: 0.0002,
+        maxDistance: 36000,
+      });
       vol.storms.clear();
-      vol.cloudCoverage = 0.44;
-      vol.cloudDensity = 0.38;
-      vol.cloudLayerBottom = 1400;
-      vol.cloudLayerTop = 3600;
-      vol.cloudCirrusCoverage = 0.65;
-      vol.cloudCirrusDensity = 0.34;
+      vol.cloudWeatherMap = false;
+      vol.cloudCoverage = 0.34;
+      vol.cloudDensity = 0.82;
+      vol.cloudLayerBottom = 1650;
+      vol.cloudLayerTop = 7400;
+      vol.cloudCirrusCoverage = 0.52;
+      vol.cloudCirrusDensity = 0.36;
       vol.cloudWindSpeed = 14.0;
-      vol.cloudSilverLiningIntensity = 1.45;
+      vol.cloudSilverLiningIntensity = 1.65;
       vol.cloudMultiDeck = false;
-      setTimeUtc("2026-06-22T01:08:00Z");
+      if (globe.water?.ocean) {
+        globe.water.ocean.windSpeed = 14.5;
+        globe.water.ocean.choppiness = 1.56;
+        globe.water.ocean.celestialSunIntensity = 5.4;
+      }
+      viewer.clock.multiplier = 1.0;
+      setTimeUtc("2026-06-22T04:56:00Z");
+      // Low-altitude flight beneath billowing sunset cumulus congestus (870 m
+      // below cloudLayerBottom so zero in-cloud vapor occludes the Pacific sun path
+      // or diagonal amber god rays piercing between violet-indigo cloud undersides).
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(-95.0, 38.5, 5800),
+        destination: Cesium.Cartesian3.fromDegrees(-158.38, 21.25, 780),
         orientation: {
-          heading: Cesium.Math.toRadians(296),
-          pitch: Cesium.Math.toRadians(-3),
+          heading: Cesium.Math.toRadians(292),
+          pitch: Cesium.Math.toRadians(1.5),
           roll: 0,
         },
       });
@@ -479,27 +569,32 @@ const PRESETS = [
     description:
       "Live 1440x721 GPU Norwegian-model frontal cyclones, sweeping cold-front squall arcs, sloping warm-front shields, subtropical highs, and seasonal ITCZ evolving in real time.",
     apply() {
+      setLunarLighting(false);
       setOrographicTerrain(false);
       setOceanWater(false);
       setVolumetricGodRays(false);
       vol.storms.clear();
       vol.cloudWeatherMap = true;
-      vol.cloudCoverage = 0.62;
-      vol.cloudDensity = 0.42;
+      vol.cloudWeatherSeed = "cesium-synoptic-default";
+      vol.cloudCoverage = 0.56;
+      vol.cloudDensity = 0.46;
       vol.cloudLayerBottom = 1300;
-      vol.cloudLayerTop = 5200;
-      vol.cloudCirrusCoverage = 0.46;
-      vol.cloudCirrusDensity = 0.28;
+      vol.cloudLayerTop = 5800;
+      vol.cloudCirrusCoverage = 0.58;
+      vol.cloudCirrusDensity = 0.4;
       vol.cloudWindSpeed = 16.0;
       vol.cloudSilverLiningIntensity = 0.95;
       vol.cloudMultiDeck = false;
-      viewer.clock.multiplier = 600.0;
-      setTimeUtc("2026-06-21T16:30:00Z");
+      viewer.clock.multiplier = 60.0;
+      setTimeUtc("2026-06-21T13:30:00Z");
+      // Frame midday sunlit North Atlantic / British Isles Cyclone #4 (-2.7 lon,
+      // 53.5 lat) with its coiled comma eye, beaded cold front, clear dry slot,
+      // and post-frontal open-cell marine honeycomb field.
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(-42.0, 34.0, 9000000),
+        destination: Cesium.Cartesian3.fromDegrees(-12.0, 45.5, 2950000),
         orientation: {
-          heading: 0,
-          pitch: Cesium.Math.toRadians(-88),
+          heading: Cesium.Math.toRadians(16),
+          pitch: Cesium.Math.toRadians(-72),
           roll: 0,
         },
       });
@@ -509,46 +604,91 @@ const PRESETS = [
     id: "cold-front-dive",
     label: "Dive Into Cold Front",
     description:
-      "Low-altitude flight approach into a 12 km convective cold-front squall wall coupled directly from the global synoptic weather map into the 3D cloud clipmap and cirrus shield.",
+      "Low-altitude flight approach into a 12 km convective cold-front squall wall with towering sunlit cauliflower turrets, cobalt bases, wispy cirrus, bold diagonal god rays, and glittering ocean shadows.",
     apply() {
+      setLunarLighting(false);
       setOrographicTerrain(false);
       setOceanWater(true);
       setVolumetricGodRays(true, {
-        quality: "medium",
-        density: 0.000024,
-        falloff: 0.00052,
+        quality: "balanced",
+        leanTemporalResolve: true,
+        density: 0.000095,
+        falloff: 0.00065,
         fogAnisotropy: 0.84,
-        ambientStrength: 0.01,
-        maxDistance: 46000,
+        ambientStrength: 0.0002,
+        maxDistance: 36000,
         multiScatter: false,
         msOctaves: 1,
       });
       vol.storms.clear();
-      vol.cloudWeatherMap = true;
-      vol.cloudWeatherSeed = "cesium-synoptic-default";
+      vol.cloudWeatherMap = false;
       vol.cloudNoiseMorphology = "perlin-worley";
-      vol.cloudCoverage = 0.64;
-      vol.cloudDensity = 0.92;
-      vol.cloudLayerBottom = 1350;
-      vol.cloudLayerTop = 10800;
-      vol.cloudCirrusCoverage = 0.36;
-      vol.cloudCirrusDensity = 0.48;
+      vol.cloudCoverage = 0.29;
+      vol.cloudDensity = 0.8;
+      vol.cloudLayerBottom = 1850;
+      vol.cloudLayerTop = 7900;
+      vol.cloudCirrusCoverage = 0.42;
+      vol.cloudCirrusDensity = 0.3;
       vol.cloudWindSpeed = 20.0;
-      vol.cloudSilverLiningIntensity = 1.45;
+      vol.cloudSilverLiningIntensity = 1.5;
       vol.cloudMultiDeck = false;
+      if (globe.water?.ocean) {
+        globe.water.ocean.windSpeed = 14.0;
+        globe.water.ocean.choppiness = 1.5;
+        globe.water.ocean.celestialSunIntensity = 5.0;
+      }
       viewer.clock.multiplier = 1.0;
-      setTimeUtc("2026-06-21T17:35:00Z");
-      // Flight-altitude warm-sector approach in the clear Atlantic corridor right
-      // beside sys[4]'s live cold-front convective wall (2.9 km cruise altitude),
-      // cross-lit ~45 deg front-left from the WNW sun so towering 10.8-13.4 km
-      // cauliflower cumulus rise on the right flank with sunlit ivory crowns &
-      // deep cobalt-indigo undersides while diagonal crepuscular god rays slant
-      // onto the glittering ocean sun path below.
+      // Late-afternoon sun cross-lighting sculpted broken cumulus towers from
+      // camera front-right for deep Rayleigh blue sky pockets, cobalt undersides,
+      // bold diagonal crepuscular god rays, and glittering ocean shadows.
+      setTimeUtc("2026-06-21T18:10:00Z");
       viewer.camera.setView({
-        destination: Cesium.Cartesian3.fromDegrees(-11.35, 46.85, 2900),
+        destination: Cesium.Cartesian3.fromDegrees(-10.85, 46.7, 920),
         orientation: {
-          heading: Cesium.Math.toRadians(326),
-          pitch: Cesium.Math.toRadians(-4.2),
+          heading: Cesium.Math.toRadians(256),
+          pitch: Cesium.Math.toRadians(-2.0),
+          roll: 0,
+        },
+      });
+    },
+  },
+  {
+    id: "lunar-marine-night",
+    label: "Lunar Marine Night",
+    description:
+      "Full Moon (99.8%) rising 10 deg above midnight-navy Pacific swells with visible Moon disc, upper-sky StarField, cool silver-blue rim-lit marine clouds, and sparkling silver moonglade.",
+    apply() {
+      setOrographicTerrain(false);
+      setOceanWater(true);
+      setVolumetricGodRays(false);
+      setLunarLighting(true, 0.16);
+      vol.storms.clear();
+      vol.cloudWeatherMap = false;
+      vol.cloudNoiseMorphology = "perlin-worley";
+      vol.cloudCoverage = 0.27;
+      vol.cloudDensity = 0.52;
+      vol.cloudLayerBottom = 2350;
+      vol.cloudLayerTop = 4600;
+      vol.cloudCirrusCoverage = 0.16;
+      vol.cloudCirrusDensity = 0.14;
+      vol.cloudWindSpeed = 12.0;
+      vol.cloudSilverLiningIntensity = 1.95;
+      vol.cloudMultiDeck = false;
+      if (globe.water?.ocean) {
+        globe.water.ocean.windSpeed = 12.5;
+        globe.water.ocean.choppiness = 1.44;
+        globe.water.ocean.celestialMoonIntensity = 2.4;
+        globe.water.ocean.celestialRoughness = 0.072;
+      }
+      viewer.clock.multiplier = 1.0;
+      // Astronomical Full Moon (99.8% phase, el=+16.4 deg, az=129.0 deg, sunEl=-22.3 deg)
+      // in true astronomical night above silver-rimmed marine clouds & moonglade.
+      setTimeUtc("2026-06-30T07:05:00Z");
+      viewer.camera.setView({
+        destination: Cesium.Cartesian3.fromDegrees(-158.15, 21.35, 850),
+        orientation: {
+          heading: Cesium.Math.toRadians(129.0),
+          pitch: Cesium.Math.toRadians(2.5),
           roll: 0,
         },
       });
@@ -756,6 +896,30 @@ addSelect(
   () => vol.cloudVolumetricQuality,
   (v) => {
     vol.cloudVolumetricQuality = v;
+  },
+);
+const WIND_DEBUG_MODES = [
+  "Off",
+  "Composite + Clouds",
+  "850hPa Spiral Wind",
+  "Updraft / Downdraft (w)",
+  "250hPa Jet & Shear",
+];
+addSelect(
+  "Wind Tensor Debug",
+  WIND_DEBUG_MODES,
+  () =>
+    WIND_DEBUG_MODES[
+      Math.max(
+        0,
+        Math.min(4, Number(vol.experimental.cloudDebugWindTensor ?? 0)),
+      )
+    ],
+  (label) => {
+    vol.experimental.cloudDebugWindTensor = Math.max(
+      0,
+      WIND_DEBUG_MODES.indexOf(label),
+    );
   },
 );
 

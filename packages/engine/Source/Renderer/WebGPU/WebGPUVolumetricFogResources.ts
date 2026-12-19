@@ -26,7 +26,10 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import CloudDensityDomainWGSL from "../../Shaders/WebGPU/Environment/CloudDensityDomain.js";
+import CloudRayEllipsoidWGSL from "../../Shaders/WebGPU/Environment/CloudRayEllipsoid.js";
+import CloudSolarLightingWGSL from "../../Shaders/WebGPU/Environment/CloudSolarLighting.js";
 import VolumetricFogComputeSource from "../../Shaders/WebGPU/Compute/VolumetricFog.js";
+import VolumetricFogIntegrationSource from "../../Shaders/WebGPU/Compute/VolumetricFogIntegration.js";
 import VolumetricFogCompositeSource from "../../Shaders/WebGPU/PostProcess/VolumetricFogComposite.js";
 import {
   QUALITY_RESOLUTIONS,
@@ -59,7 +62,7 @@ import type { WebGPUComputePipelineCache } from "./WebGPUComputePipelineCache.js
  * `(sourceId, defines)` and never on the source text — one source ID must
  * always mean one string.
  */
-const VOLUMETRIC_FOG_COMPUTE_SOURCE = `${CloudDensityDomainWGSL}\n${VolumetricFogComputeSource}`;
+const VOLUMETRIC_FOG_COMPUTE_SOURCE = `${CloudDensityDomainWGSL}\n${CloudRayEllipsoidWGSL}\n${CloudSolarLightingWGSL}\n${VolumetricFogComputeSource}\n${VolumetricFogIntegrationSource}`;
 
 /**
  * Allocate a fresh `VolumetricFogResources` for the given quality band.
@@ -228,6 +231,8 @@ export function buildVolumetricFogResources(
         visibility: Stage.COMPUTE,
         storageTexture: writeStorageEntry,
       },
+      sampler(9, Stage.COMPUTE),
+      texture(13, Stage.COMPUTE, { sampleType: "float" }),
     ],
   );
 
@@ -451,16 +456,6 @@ export function buildVolumetricFogResources(
     ],
   });
 
-  const integrateBindGroup = device.createBindGroup({
-    label: "VolumetricFog_IntegrateBindGroup",
-    layout: integrateBindGroupLayout,
-    entries: [
-      { binding: 0, resource: { buffer: paramsBuffer } },
-      { binding: 4, resource: scatteringView },
-      { binding: 5, resource: integratedView },
-    ],
-  });
-
   // Temporal resolve pass resources. The resolve pass reprojects the previous
   // frame's integrated volume, neighbourhood-clamps it, exponentially blends
   // it with the current march, and writes the new history. It is dispatched
@@ -564,6 +559,8 @@ export function buildVolumetricFogResources(
       // reads it via `textureLoad(sceneDepth, pixelCoord, 0).r`.
       texture(3, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       texture(4, Stage.FRAGMENT, { viewDimension: "3d" }),
+      texture(5, Stage.FRAGMENT),
+      texture(6, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
     ],
   );
 
@@ -634,7 +631,8 @@ export function buildVolumetricFogResources(
     scatteringBoundShadowView: shadowPlaceholderView,
     integrateBindGroupLayout,
     integratePipeline,
-    integrateBindGroup,
+    integrateBindGroup: null,
+    integrateBoundSkyView: null,
     // Temporal resolve resources. The history pair is not allocated here,
     // only when the flag is set, in the renderer; the placeholder and the
     // resolve pipeline are built up front, cheaply, so enabling temporal at

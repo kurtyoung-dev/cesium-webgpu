@@ -28,6 +28,7 @@ import {
   updateOceanCdlodFrame,
 } from "./OceanCdlodHelper.js";
 import {
+  applyEnhancedOceanHandover,
   cloneSimulationEpoch,
   computeSeaLevelOffset,
   normalizeIfftKernel,
@@ -37,6 +38,10 @@ import {
 import { selectOceanAnchorView } from "./OceanSurfaceAnchor.js";
 import { packOceanVesselWakes } from "./OceanVesselWakePacker.js";
 import { updateOceanPrimitiveCoastalSwe } from "./CoastalShallowWaterSolver.js";
+import {
+  getGlobalBundledOceanBasinTensor,
+  sampleOceanBasinFastPacked,
+} from "./OceanBasinTensorMap.js";
 
 /**
  * An opt-in GPU FFT spectral ocean surface. A camera-anchored ENU grid patch is
@@ -224,6 +229,17 @@ function OceanSurfacePrimitive(options) {
    */
   this.throttleSpectrumRebake = options.throttleSpectrumRebake ?? false;
 
+  /**
+   * Whether instanced parametric curling beach-surf wave ribbons render along
+   * low-altitude (`< 140 m`) exposed ocean coastlines (`surfEligibility > 0.35`).
+   * Off by default (zero allocations or draws on lakes, rivers, or default pages).
+   * WebGPU only.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.enableShorebreakRibbons = options.enableShorebreakRibbons ?? false;
+
   // ── Renderer-consumed packed fields (scene-logic-extractor outputs). ──
   this._enabled = true;
   this._resolutionN = 256;
@@ -318,6 +334,7 @@ function OceanSurfacePrimitive(options) {
   this._lastTideHeightM = 0.0;
   this._lastSurgeHeightM = 0.0;
   this._anchorHeightM = 0.0;
+  this._enhancedHandoverFadeOut = 0.0;
   this._meanSeaLevelPressure = options.meanSeaLevelPressure ?? 1013.25;
 
   this._webgpuCache = undefined;
@@ -578,13 +595,58 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
   frameState._oceanSceneWaterFrame = frameState.frameNumber;
   const effectiveWholeEarth =
     resolveEffectiveWholeEarthCdlod(this, heightAboveSeaM) === true;
+  // Sleep FFT compute and draw strictly inland: when all 9 cells of the 3x3
+  // +/-0.5 deg basin-tensor neighbourhood around the camera nadir have zero
+  // ocean membership. Standalone oceans and coastal views stay live.
+  let strictlyInlandSleep = false;
+  if (
+    defined(this._globe) &&
+    heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&
+    heightAboveSeaM < 5000.0 &&
+    Math.abs(seaLevelOffset) < 200.0
+  ) {
+    const basinTensor = getGlobalBundledOceanBasinTensor();
+    const camCarto = frameState.camera?.positionCartographic;
+    if (defined(basinTensor) && defined(camCarto)) {
+      const stepRad = (0.5 * Math.PI) / 180.0;
+      let anyOcean = false;
+      for (let dy = -1; dy <= 1 && !anyOcean; dy++) {
+        const latS = Math.max(
+          -Math.PI * 0.499,
+          Math.min(Math.PI * 0.499, camCarto.latitude + dy * stepRad),
+        );
+        for (let dx = -1; dx <= 1; dx++) {
+          if (
+            sampleOceanBasinFastPacked(
+              basinTensor,
+              camCarto.longitude + dx * stepRad,
+              latS,
+            ) >>>
+              16 >
+            0
+          ) {
+            anyOcean = true;
+            break;
+          }
+        }
+      }
+      strictlyInlandSleep = !anyOcean;
+    }
+  }
   this._fftComputeActive =
+    !strictlyInlandSleep &&
     heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&
     heightAboveSeaM <= OCEAN_SLEEP_MAX_HEIGHT_M;
+  const enhancedSleep = applyEnhancedOceanHandover(this, heightAboveSeaM);
+  if (enhancedSleep) {
+    this._fftComputeActive = false;
+  }
   // Cap both planar and wholeEarthCdlod at OCEAN_SLEEP_MAX_HEIGHT_M (15 km) so
   // high-altitude and orbital views hand off seamlessly to unified GlobeTerrain.wgsl
   // with zero ellipsoid-sag continent holes, polka-dot tile grids, or polar rings.
   if (
+    enhancedSleep ||
+    strictlyInlandSleep ||
     heightAboveSeaM < OCEAN_SLEEP_MIN_HEIGHT_M ||
     heightAboveSeaM > OCEAN_SLEEP_MAX_HEIGHT_M
   ) {

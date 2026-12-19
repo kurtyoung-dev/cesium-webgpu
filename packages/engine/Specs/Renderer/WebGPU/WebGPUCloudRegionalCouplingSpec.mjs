@@ -115,6 +115,9 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
     );
     const fake = createFakeGpuDevice();
     const cache = {
+      // CloudCache.device: the shadow pipeline request installs a resolved
+      // pipeline only into a cache built on the device that compiled it.
+      device: fake.device,
       openPreparationLease: null,
       shadowTexture: null,
       shadowView: null,
@@ -287,6 +290,7 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
       projMat,
       nearP = 1.0,
       farP = 500000000.0,
+      cloudOverrides = {},
     ) => {
       const w = numericMod.numericWitness(numPrep, wgslSrc, { coverage: 0.85 });
       const { cloud, vec, vec2, vec4 } = w;
@@ -342,6 +346,7 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
         inverseProjection: { __mat4: Array.from(projMat) },
         inverseView: { __mat4: Array.from(invView) },
       });
+      Object.assign(cloud, cloudOverrides);
       const isOrtho = w.f.cloudIsOrthographicProjection();
       const rayDir = w.f.getWorldRay(vec2(uCoord, 0.5));
       const res = w.f.marchDeck(
@@ -798,21 +803,53 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
     );
 
     // RW-8: disabling orthographic 3D noise phase offset in ProceduralClouds.wgsl collapses left/right ortho pixels to one column
+    // Run in still air. cloudSampleWindNoise moves each sample's material point
+    // by the change of its local East-North-Up frame from the camera's, times
+    // windSpeed * time; the two pixels straddle the pole, where those frames
+    // differ most, so with wind they stay apart by that term alone. With no
+    // wind only the orthographic phase offsets separate the two columns.
+    const stillAir = { windSpeed: 0 };
     const orthoMutant = sharedWgslHarness.orthoWgsl
       .replace("orthoShapePhaseOffset +", "vec3<f32>(0.0) +")
       .replace("orthoWarpPhaseOffset +", "vec3<f32>(0.0) +");
     assert.notEqual(orthoMutant, sharedWgslHarness.orthoWgsl);
+    const [stillL, stillR] = [0.15, 0.85].map(
+      (u) =>
+        sharedWgslHarness.runOrthoPixel(
+          sharedWgslHarness.orthoWgsl,
+          u,
+          0.0,
+          sharedWgslHarness.invProj,
+          1.0,
+          500000000.0,
+          stillAir,
+        ).shapeReads[0].coordinates,
+    );
+    assert.ok(
+      Math.hypot(
+        stillL[0] - stillR[0],
+        stillL[1] - stillR[1],
+        stillL[2] - stillR[2],
+      ) > 0.1,
+      "in still air the orthographic phase offsets alone keep the two columns apart",
+    );
     const mutL = sharedWgslHarness.runOrthoPixel(
       orthoMutant,
       0.15,
       0.0,
       sharedWgslHarness.invProj,
+      1.0,
+      500000000.0,
+      stillAir,
     ).shapeReads[0].coordinates;
     const mutR = sharedWgslHarness.runOrthoPixel(
       orthoMutant,
       0.85,
       0.0,
       sharedWgslHarness.invProj,
+      1.0,
+      500000000.0,
+      stillAir,
     ).shapeReads[0].coordinates;
     assert.ok(
       Math.hypot(mutL[0] - mutR[0], mutL[1] - mutR[1], mutL[2] - mutR[2]) <
@@ -907,9 +944,11 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
       OrthographicFrustum,
       PerspectiveFrustum,
     } = await import("@cesium/core");
+    // resolveCloudInverseProjection lives in WebGPUCloudUniformLayout.ts; the
+    // packer imports it from there, calls it, and re-exports it.
     const MutNoFallback = await importMutatedModule(
       "Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
-      /WebGPUCloudFrameUniformPacker\.ts$/,
+      /WebGPUCloudUniformLayout\.ts$/,
       (s) => s.replace("if (rawZero) {", "if (false && rawZero) {"),
     );
     const orthoProj = new OrthographicFrustum({
@@ -930,7 +969,7 @@ describe("Wave 10 Round-2 & Round-3 Regional Hardening & Live Coupling Contracts
     );
     const MutNoPerspGuard = await importMutatedModule(
       "Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
-      /WebGPUCloudFrameUniformPacker\.ts$/,
+      /WebGPUCloudUniformLayout\.ts$/,
       (s) =>
         s
           .replace(

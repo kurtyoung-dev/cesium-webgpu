@@ -1403,6 +1403,8 @@ interface CloudVolumetricsConfig {
   cloudSynopticEvolution?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; synoptic evolution clock multiplier. */
   cloudSynopticTimeScale?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; orbital wind-tensor debug overlay mode (0..4). */
+  cloudDebugWindTensor?: number;
   /** Internal flag forwarded by `CloudCollection._resolveVolumetricConfig`. */
   ownsSynopticWeatherSource?: boolean;
   cloudWeatherSeed?: string | number;

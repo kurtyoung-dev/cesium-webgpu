@@ -1,5 +1,5 @@
 // Compute shader populating the 2 near/mid toroidal 3D cloud clipmap rings
-// (128x128x32 rgba8unorm = 4 MB each, 8 MB total) feeding the 32x32x8
+// (two 128x128x32 rgba8unorm banks per ring, 8 MiB total) feeding the 32x32x8
 // core-spec rgba8unorm metric anisotropic 3D SDF in CloudClipmapSdf.wgsl.
 //
 // Non-linear height warping:
@@ -16,15 +16,15 @@ struct CloudClipmapUpdateParams {
   northAndWarpExp: vec4<f32>,
   // xyz = local ENU up unit vector; w = global cloud coverage [0..1]
   upAndCoverage: vec4<f32>,
-  // x = windSpeed * time (m), y = windDir.x, z = windDir.y, w = weatherMapEnabled
+  // x = wind displacement slot 0 (m), y = windDir.x, z = windDir.y, w = weatherMapEnabled
   windAndWeather: vec4<f32>,
-  // x = weatherStrength, y = layerBottom (m), z = layerTop (m), w = multiDeckFlag
+  // x = weatherStrength, y = layerBottom (m), z = layerTop (m), w = wind slot 1 (m)
   layerAndStrength: vec4<f32>,
   // xy = starting integer grid coord (gx0, gy0), zw = dispatch width/height (cols, rows)
   gridOriginAndSize: vec4<i32>,
   // x = planetEquatorialRadius, y = planetPolarRadius, z = ringIndex (0 or 1), w = windSpeed (m/s)
   planetAndRing: vec4<f32>,
-  // Wave D1 orographic terrain bounds: x = ring0MinGx, y = ring0MinGy, z = hasTerrainFlag (0/1), w = unused
+  // Wave D1 orographic terrain bounds: x = ring0MinGx, y = ring0MinGy, z = hasTerrainFlag (0/1), w = wind slot 2 (m)
   orographicBounds: vec4<f32>,
 };
 
@@ -40,36 +40,6 @@ struct CloudClipmapUpdateParams {
 const CLIPMAP_XY: i32 = 128;
 const CLIPMAP_Z: i32 = 32;
 const PI: f32 = 3.141592653589793;
-
-fn clipmapWorldToWeatherUV(worldPos: vec3<f32>) -> vec2<f32> {
-  let len = max(length(worldPos), 1.0);
-  let unit = worldPos / len;
-  let lon = atan2(unit.y, unit.x);
-  let lat = asin(clamp(unit.z, -1.0, 1.0));
-  return vec2<f32>(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
-}
-
-fn verticalBandWeight(hMeters: f32, bottomM: f32, topM: f32) -> f32 {
-  let span = max(topM - bottomM, 200.0);
-  let f = (hMeters - bottomM) / span;
-  if (f <= 0.0 || f >= 1.0) {
-    return 0.0;
-  }
-  return smoothstep(0.0, 0.14, f) * smoothstep(1.0, 0.72, f);
-}
-
-// Mirrors CloudDensityDomain.wgsl::cloudEffectiveCoverage so clipmap coverage
-// matches the baked 128^3 shape-texture distribution (mean 0.431, sigma 0.090,
-// max 0.718): sparse puffs at 0.25, ~40% fair-weather cumulus at 0.45, dense
-// stratocumulus above 0.75, while keeping 50-65% of SDF bricks genuinely empty.
-fn clipmapEffectiveCoverage(coverage: f32) -> f32 {
-  if (coverage <= 0.0) {
-    return 0.0;
-  }
-  let c = min(coverage, 1.0);
-  let lifted = 0.55 * pow(c / 0.55, 0.25);
-  return max(c, lifted);
-}
 
 @compute @workgroup_size(8, 8, 1)
 fn updateClipmapVoxels(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -90,6 +60,16 @@ fn updateClipmapVoxels(@builtin(global_invocation_id) gid: vec3<u32>) {
   let tx = ((gx % CLIPMAP_XY) + CLIPMAP_XY) % CLIPMAP_XY;
   let ty = ((gy % CLIPMAP_XY) + CLIPMAP_XY) % CLIPMAP_XY;
 
+  let zOffset = select(0, CLIPMAP_Z, params.planetAndRing.z > 0.5);
+  let voxel = vec3<i32>(tx, ty, z + zOffset);
+  let detailVoxel = voxel + vec3<i32>(0, 0, CLIPMAP_Z * 2);
+  // Clear the old atlas contents before terrain lift can seed new cloud.
+  if (params.upAndCoverage.w <= 0.0) {
+    textureStore(clipmapOut, voxel, vec4<f32>(0.0));
+    textureStore(clipmapOut, detailVoxel, vec4<f32>(0.0));
+    return;
+  }
+
   let cellSize = params.anchorWorldAndCellSize.w;
   let eastM = (f32(gx) + 0.5) * cellSize;
   let northM = (f32(gy) + 0.5) * cellSize;
@@ -103,7 +83,6 @@ fn updateClipmapVoxels(@builtin(global_invocation_id) gid: vec3<u32>) {
   // Ring 1 (400 km span) stays curved with Earth rather than floating flat.
   let east = params.eastAndMaxHeight.xyz;
   let north = params.northAndWarpExp.xyz;
-  let up = params.upAndCoverage.xyz;
   let rawWorld = params.anchorWorldAndCellSize.xyz + east * eastM + north * northM;
   let rLen = max(length(rawWorld), 1.0);
   let radialUnit = rawWorld / rLen;
@@ -111,52 +90,17 @@ fn updateClipmapVoxels(@builtin(global_invocation_id) gid: vec3<u32>) {
   let polR = params.planetAndRing.y;
   let invAxes = vec3<f32>(1.0 / eqR, 1.0 / eqR, 1.0 / polR);
   let surfaceRadius = 1.0 / max(length(radialUnit * invAxes), 1e-8);
-  let worldPos = radialUnit * (surfaceRadius + hMeters);
-
-  // Sample synoptic global weather map when active.
-  var coverage = params.upAndCoverage.w;
-  var baseShiftM = 0.0;
-  var genusBias = 0.5;
-  var densityBoost = 1.0;
+  // Use geodetic latitude, as in worldToWeatherUV on the primary march.
+  var weather = vec4<f32>(params.upAndCoverage.w, 0.5, 0.0, 1.0);
   if (params.windAndWeather.w > 0.5) {
-    let wuv = clipmapWorldToWeatherUV(worldPos);
+    let normal = radialUnit * (invAxes * eqR) * (invAxes * eqR);
+    let lon = select(0.0, atan2(normal.y, normal.x), dot(normal.xy, normal.xy) > 1e-20);
+    let lat = atan2(normal.z, max(length(normal.xy), 1e-20));
+    let wuv = vec2<f32>(lon / (2.0 * PI) + 0.5, 0.5 - lat / PI);
     let ws = textureSampleLevel(weatherTex, weatherSampler, wuv, 0, 0.0);
-    coverage = clamp(ws.r * params.layerAndStrength.x, 0.0, 1.0);
-    genusBias = ws.g;
-    // Match CLOUD_BASE_NORM_METERS = 12000 m; cap sloping warm-front lift at 5.5 km.
-    baseShiftM = min(ws.b * 12000.0, 5500.0);
-    densityBoost = clamp(0.6 + ws.a * 0.8, 0.35, 1.45);
+    weather = cloudColumnWeather(ws, params.layerAndStrength.x);
   }
-
-  // Advected local ENU coordinates for multi-layer 3D structure.
-  let adv = params.windAndWeather.x;
-  let advEast = eastM + params.windAndWeather.y * adv;
-  let advNorth = northM + params.windAndWeather.z * adv;
-
-  // Single-octave domain-warped Perlin fBm (`s0.r` only, preserving full
-  // variance of the 128^3 shape bake; `s1` drives fine detailMask only).
-  // Tighter vertical frequency keeps convective columns vertically coherent.
-  let warpUv = vec3<f32>(advEast * 1.15e-5 + 0.19, advNorth * 1.15e-5 + 0.43, zNorm * 0.28);
-  let warpVec = (textureSampleLevel(shapeTex, shapeSampler, warpUv, 0.0).rgb - vec3<f32>(0.5)) * 0.44;
-  let macroUv0 = vec3<f32>(advEast * 3.2e-5, advNorth * 3.2e-5, zNorm * 0.50) + warpVec;
-  let macroUv1 = vec3<f32>(
-    (advEast * 0.72 - advNorth * 0.69) * 6.8e-5 + 0.31,
-    (advEast * 0.69 + advNorth * 0.72) * 6.8e-5 + 0.17,
-    zNorm * 1.18 + 0.11,
-  );
-  let s0 = textureSampleLevel(shapeTex, shapeSampler, macroUv0, 0.0);
-  let s1 = textureSampleLevel(shapeTex, shapeSampler, macroUv1, 0.0);
-  // Combine both already-fetched octaves (0 extra fetches) while preserving the
-  // baked 0.431 mean and expanding contrast so Ring 0 carves bold towers & clefts.
-  let baseShape = s0.r;
-  let rawMix = s0.r * 0.68 + s1.r * 0.32;
-  let billowGain = select(1.48, 1.82, params.planetAndRing.z < 0.5);
-  let sculptedShape = clamp(
-    (rawMix - 0.431) * billowGain + 0.431 + (s1.g - 0.54) * 0.24,
-    0.0,
-    1.0,
-  );
-
+  var coverage = weather.x;
   // Primary user layer + multi-layer stratus/cumulus/altostratus stratification.
   var userBottom = max(params.layerAndStrength.y, 150.0);
   var userTop = max(params.layerAndStrength.z, userBottom + 500.0);
@@ -214,75 +158,28 @@ fn updateClipmapVoxels(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Soft 180 m terrain-surface fade prevents hard geometric rock slicing.
     oroPeakWrap = smoothstep(hC + 30.0, hC + 210.0, hMeters);
   }
-
-  // Primary user layer + sloping warm-front altostratus lift (ws.b > 0).
-  let warmLift = baseShiftM * smoothstep(0.42, 0.14, genusBias);
-  let primaryWeight = verticalBandWeight(hMeters, userBottom + warmLift * 0.65, userTop + warmLift);
-
-  // Secondary synoptic mid-level altocumulus/altostratus belt (4.2 - 8.6 km)
-  // modulated by synoptic coverage & sloping warm-front shields.
-  let midWeight =
-    verticalBandWeight(hMeters, 4200.0 + baseShiftM * 0.35, 8400.0 + baseShiftM * 0.45) *
-    smoothstep(0.42, 0.82, coverage) *
-    (0.32 + 0.38 * smoothstep(0.65, 0.18, genusBias));
-
-  // Cold-front convective Cb tower extension (up to 13.4 km along active synoptic fronts)
-  // with bolder bulbous upper crown rolloff (0.88 instead of 0.72) so tops read as
-  // towering cauliflower domes instead of early-fading ramps.
-  let coldFrontConvective = smoothstep(0.46, 0.78, genusBias) * smoothstep(0.44, 0.78, coverage);
-  let towerTopM = mix(min(userTop + 6200.0, 14500.0), 13400.0, coldFrontConvective);
-  let towerSpan = max(towerTopM - userBottom, 200.0);
-  let towerF = (hMeters - userBottom) / towerSpan;
-  let towerBand = select(
-    0.0,
-    smoothstep(0.0, 0.12, towerF) * smoothstep(1.0, 0.88, towerF),
-    towerF > 0.0 && towerF < 1.0,
+  weather.x = coverage;
+  // The geographic envelope, orographic lift and wispiness are shared.
+  // Only the material coordinates of the seeded shape change with wind.
+  let cell = cloudColumnProfile(
+    radialUnit, surfaceRadius, hMeters, zNorm, weather, userBottom, userTop,
+    params.windAndWeather.xyz, max(params.planetAndRing.w, 0.0),
+    params.planetAndRing.z < 0.5, oroPeakWrap, oroCapBoost, vec3<f32>(0.0), shapeTex, shapeSampler,
   );
-  let towerWeight =
-    towerBand *
-    max(
-      smoothstep(0.54, 0.84, genusBias) * smoothstep(0.46, 0.82, coverage) * smoothstep(0.32, 0.56, sculptedShape),
-      coldFrontConvective * smoothstep(0.26, 0.50, sculptedShape) * 1.18,
+  var second = cell;
+  var third = cell;
+  if (params.planetAndRing.w != 0.0) {
+    second = cloudColumnProfile(
+      radialUnit, surfaceRadius, hMeters, zNorm, weather, userBottom, userTop,
+      vec3<f32>(params.layerAndStrength.w, params.windAndWeather.yz), max(params.planetAndRing.w, 0.0),
+      params.planetAndRing.z < 0.5, oroPeakWrap, oroCapBoost, vec3<f32>(0.0), shapeTex, shapeSampler,
     );
-
-  let envelope = clamp(max(primaryWeight, max(midWeight * 0.68, towerWeight)), 0.0, 1.0);
-  let cEff = clipmapEffectiveCoverage(coverage);
-  // Cap high-coverage threshold floor so Ring 0 retains 3D cloud canyons, broken
-  // foreground cumulus windows, and sunlit towers instead of a solid brick wall.
-  let covThreshold = mix(
-    1.0 - cEff,
-    max(1.0 - cEff, 0.18),
-    smoothstep(0.62, 0.96, coverage),
-  );
-  let gated = select(
-    0.0,
-    smoothstep(covThreshold, min(covThreshold + 0.22, 0.98), sculptedShape),
-    covThreshold < 0.999,
-  );
-  // Nubis3 Dimensional Profile: 0 at cloud skin -> 1 deep inside convective core,
-  // preserving generous clear-sky windows between distinct fair-weather puffs.
-  let rawDimProfile = clamp(max(gated * envelope * densityBoost, oroCapBoost * (0.45 + 0.55 * baseShape)) * oroPeakWrap, 0.0, 1.0);
-  let dimensionalProfile = pow(rawDimProfile, 0.85);
-
-  // Local normalized height inside the dominant band for crisp flat bases & sunlit tops.
-  let span = max(userTop - userBottom, 200.0);
-  let localHeight = clamp((hMeters - userBottom) / span, 0.0, 1.0);
-  // Wispiness [0 = dense billowy cumulus .. 1 = sheared fibrous upper-deck / anvil wisps].
-  let windSpeed = max(params.planetAndRing.w, 0.0);
-  let wispiness = clamp(
-    smoothstep(0.42, 0.95, localHeight) * 0.48 +
-      smoothstep(6500.0, 13000.0, hMeters) * 0.45 +
-      smoothstep(14.0, 36.0, windSpeed) * 0.22 +
-      (1.0 - clamp(genusBias, 0.0, 1.0)) * 0.18,
-    0.0,
-    1.0,
-  );
-  let detailMask = clamp(0.45 + 0.55 * (1.0 - s1.b), 0.0, 1.0);
-
-  let zOffset = select(0, CLIPMAP_Z, params.planetAndRing.z > 0.5);
-  textureStore(
-    clipmapOut,
-    vec3<i32>(tx, ty, z + zOffset),
-    vec4<f32>(dimensionalProfile, localHeight, wispiness, detailMask),
-  );
+    third = cloudColumnProfile(
+      radialUnit, surfaceRadius, hMeters, zNorm, weather, userBottom, userTop,
+      vec3<f32>(params.orographicBounds.w, params.windAndWeather.yz), max(params.planetAndRing.w, 0.0),
+      params.planetAndRing.z < 0.5, oroPeakWrap, oroCapBoost, vec3<f32>(0.0), shapeTex, shapeSampler,
+    );
+  }
+  textureStore(clipmapOut, voxel, vec4<f32>(cell.r, second.r, third.r, cell.b));
+  textureStore(clipmapOut, detailVoxel, vec4<f32>(cell.a, second.a, third.a, 0.0));
 }

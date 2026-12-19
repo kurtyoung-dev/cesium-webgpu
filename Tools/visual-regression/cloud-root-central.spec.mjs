@@ -9,6 +9,7 @@ import {
   late,
   pipeline,
   group,
+  settleRenderPipelines,
 } from "./cloud-root-central.support.mjs";
 Error.stackTraceLimit = 0;
 const engine = await loadCentral();
@@ -83,9 +84,10 @@ test("successor encoder is admitted only after producer submit and family receiv
   assert.equal(engine.bridgeState.calls.at(-1).encoder, successor);
   assert.equal(engine.bridgeState.frames.at(-1).encoderCurrent({}), false);
 });
-test("ordinary shadow pipeline remains separate from optional visible family", () => {
+test("ordinary shadow pipeline remains separate from optional visible family", async () => {
   const f = fixture(engine);
   f.config.cloudCastShadows = true;
+  await compileShadowPipeline(f);
   const outcome = prepare(engine, f);
   assert.equal(outcome.kind, "prepared");
   assert.equal(late(engine, f, outcome), true);
@@ -402,6 +404,21 @@ function nextFrame(f) {
   f.context._currentCommandEncoder = f.makeEncoder({
     label: "next accepted frame",
   });
+}
+// The shadow pipeline compiles asynchronously: one frame requests it, the
+// device settles the compile, and the following frames can draw shadows.
+async function compileShadowPipeline(f) {
+  const outcome = prepare(engine, f);
+  assert.equal(outcome.kind, "prepared");
+  assert.equal(late(engine, f, outcome), true);
+  engine.completePreparedCloudMask(outcome);
+  f.context.endFrame();
+  nextFrame(f);
+  const settled = await settleRenderPipelines(f);
+  assert.deepEqual(
+    settled.map((request) => request.descriptor.label),
+    ["CloudShadow pipeline"],
+  );
 }
 function parked(type) {
   const f = fixture(type),
@@ -734,9 +751,245 @@ test("medium preset actual half-resolution pass uses paired family and rejects o
   const mutant = await loadCentral((text, name) => {
     if (name !== "WebGPUCloudCompositeAndMaskPass.ts") return text;
     const from =
-      "(spatialDraw?.mainPipeline ??\n              fixedPipeline ??";
+      "(spatialDraw?.mainPipeline ??\n              columnPipeline ??";
     assert.ok(text.includes(from));
-    return text.replace(from, "(fixedPipeline ??");
+    return text.replace(from, "(columnPipeline ??");
   });
   await assert.rejects(assertHalfFamily(mutant), assert.AssertionError);
+});
+
+// Keep the camera and the simulation clock stationary while only the scheduling
+// switch changes. A local draw invalidates the previously scheduled projection.
+// The shadow pipeline is compiled before the first measured frame.
+async function fixedSun(height) {
+  const f = fixture(engine, false);
+  const position = { x: 6378137 + height, y: 0, z: 0 };
+  f.frameState.camera.positionWC = position;
+  f.frameState.camera.positionCartographic.height = height;
+  f.frameState.camera.directionWC = { x: -1, y: 0, z: 0 };
+  Object.assign(f.context.uniformState, {
+    cameraPosition: position,
+    cameraPositionWC: position,
+    sunDirectionWC: { x: 0.8, y: 0.6, z: 0 },
+  });
+  f.config.cloudCastShadows = true;
+  await compileShadowPipeline(f);
+  return f;
+}
+
+function shadowFrame(f, scheduled) {
+  f.config.cloudShadowScheduling = scheduled;
+  const before = f.receipts.passes.length;
+  const outcome = prepare(engine, f);
+  assert.equal(outcome.kind, "prepared");
+  assert.equal(late(engine, f, outcome), true);
+  const cache = f.context._cloudCache;
+  assert.equal(cache.shadowActive, true);
+  const maps = f.receipts.passes
+    .slice(before)
+    .filter((pass) => pass.descriptor?.label === "CloudShadow map pass");
+  for (const pass of maps) {
+    assert.equal(pass.descriptor.colorAttachments[0].view, cache.shadowView);
+  }
+  assert.equal(cache.shadowPublicationFrame, f.frameState.frameNumber);
+  const result = {
+    count: maps.length,
+    width: cache.shadowTexture.descriptor.size.width,
+    size: cache.shadowSize,
+    texture: cache.shadowTexture,
+    view: cache.shadowView,
+    key: cache.shadowLastRenderKey,
+    absorption: cache.shadowAbsorption,
+  };
+  engine.completePreparedCloudMask(outcome);
+  f.context.endFrame();
+  nextFrame(f);
+  return result;
+}
+
+test("scheduled shadows can republish a resident map after receiver retirement", async () => {
+  for (const height of [1000, 350000]) {
+    const f = await fixedSun(height);
+    const first = shadowFrame(f, true);
+    const cache = f.context._cloudCache;
+    cache.shadowActive = false;
+    cache.shadowCascadeActive = false;
+    const reused = shadowFrame(f, true);
+    assert.equal(reused.texture, first.texture);
+    assert.equal(reused.view, first.view);
+    assert.equal(reused.count, 0);
+    assert.equal(reused.key, first.key);
+  }
+});
+
+test("disabling scheduling restores the ordinary map and forces a refresh on re-entry", async () => {
+  for (const height of [350000, 1000]) {
+    const control = shadowFrame(await fixedSun(height), false);
+    assert.equal(control.width, 512);
+    assert.equal(control.count, 1);
+    const f = await fixedSun(height);
+    const first = shadowFrame(f, true);
+    assert.equal(first.count, 1);
+    assert.equal(first.width, height > 250000 ? 1024 : 512);
+    assert.ok(first.key);
+    assert.equal(shadowFrame(f, true).count, 0);
+    const off = shadowFrame(f, false);
+    assert.equal(off.width, control.width);
+    assert.equal(off.size, control.size);
+    assert.equal(off.absorption, control.absorption);
+    assert.equal(off.count, control.count);
+    assert.equal(off.key, undefined);
+    assert.equal(off.texture, f.context._cloudCache.localShadowTexture);
+    assert.equal(off.view, f.context._cloudCache.localShadowView);
+    const again = shadowFrame(f, true);
+    assert.equal(again.count, 1);
+    assert.equal(again.texture, first.texture);
+    assert.equal(again.view, first.view);
+    assert.equal(shadowFrame(f, true).count, 0);
+  }
+});
+
+test("shadow teardown releases both maps exactly once from either target", async () => {
+  for (const finishLocal of [false, true]) {
+    const f = await fixedSun(350000);
+    shadowFrame(f, true);
+    const c = f.context._cloudCache;
+    const calls = [];
+    for (const texture of [c.localShadowTexture, c.planetaryShadowTexture]) {
+      assert.ok(texture);
+      const destroy = texture.destroy.bind(texture);
+      texture.destroy = () => {
+        calls.push(texture);
+        destroy();
+      };
+    }
+    if (finishLocal) shadowFrame(f, false);
+    const local = c.localShadowTexture;
+    const planet = c.planetaryShadowTexture;
+    engine.destroyProceduralCloudResources(f.context);
+    assert.equal(calls.filter((x) => x === local).length, 1);
+    assert.equal(calls.filter((x) => x === planet).length, 1);
+    for (const k of ["shadow", "localShadow", "planetaryShadow"]) {
+      assert.equal(c[k + "Texture"], null);
+      assert.equal(c[k + "View"], null);
+    }
+  }
+});
+
+test("an ordinary draw forces a full cascade clear on scheduled re-entry", async () => {
+  const f = await fixedSun(1000);
+  f.config.cloudShadowCascades = true;
+  function atlas(scheduled) {
+    const start = f.receipts.passes.length;
+    shadowFrame(f, scheduled);
+    const cache = f.context._cloudCache;
+    assert.equal(cache.shadowCascadeInitialized, scheduled);
+    return f.receipts.passes
+      .slice(start)
+      .filter(
+        (pass) => pass.descriptor?.label === "CloudShadow cascade atlas pass",
+      )
+      .map((pass) => {
+        const target = pass.descriptor.colorAttachments[0];
+        assert.equal(target.view, cache.shadowCascadeView);
+        assert.deepEqual(
+          pass.calls.filter((x) => x.op === "viewport").map((x) => x.bounds),
+          [0, 1, 2].map((i) => [0, 512 * i, 512, 512, 0, 1]),
+        );
+        return target.loadOp;
+      });
+  }
+  assert.deepEqual(atlas(true), ["clear"]);
+  assert.deepEqual(atlas(true), []);
+  assert.deepEqual(atlas(false), ["clear"]);
+  assert.deepEqual(atlas(true), ["clear"]);
+  assert.deepEqual(atlas(true), []);
+});
+
+test("the selected storm interval survives a scheduling round trip", async () => {
+  const f = await fixedSun(1000);
+  f.config.cloudLayerBottom = 1500;
+  f.config.cloudLayerTop = 4000;
+  f.config.cloudToroidalClipmap = true;
+  const cache = f.context._cloudCache;
+  const data = new Float32Array(64);
+  data[56] = 12500;
+  cache.toroidalClipmap = Object.create(
+    engine.WebGPUCloudToroidalClipmap.prototype,
+    {
+      stormData: { value: new Float32Array(4) },
+      uniformData: { value: data },
+      isReady: { value: true },
+      bindGroupLayout: { value: {} },
+      bindGroup: { value: {} },
+      columnHardShadowKey: { value: "column" },
+      columnShadowKey: { value: "stationary" },
+      stormShadowKey: { value: "0:0" },
+      setActiveStormCount: { value() {} },
+      update: { value() {} },
+    },
+  );
+  const bit = engine.ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP;
+  // The clipmap march binds group 1, so its shadow pipeline compiles anew.
+  await compileShadowPipeline(f);
+  for (const scheduled of [true, false, true]) {
+    const before = f.receipts.passes.length;
+    assert.equal(shadowFrame(f, scheduled).count, 1);
+    assert.ok(cache.selectedMarchDefinesExt2 & bit);
+    const pass = f.receipts.passes
+      .slice(before)
+      .find((p) => p.descriptor?.label === "CloudShadow map pass");
+    assert.ok(
+      pass.calls.some(
+        (x) =>
+          x.op === "bind" &&
+          x.index === 1 &&
+          x.bindGroup === cache.toroidalClipmap.bindGroup,
+      ),
+    );
+    assert.equal(cache.shadowBottomMeters, 1500);
+    assert.equal(cache.shadowTopMeters, 12500);
+    assert.ok(cache.shadowBottomMeters < 5000 && 5000 < cache.shadowTopMeters);
+  }
+  f.config.cloudToroidalClipmap = false;
+  await compileShadowPipeline(f);
+  shadowFrame(f, false);
+  assert.equal(cache.selectedMarchDefinesExt2 & bit, 0);
+  assert.equal(cache.shadowTopMeters, 4000);
+});
+
+test("a view released before encoder abandonment cannot lend unsubmitted shadows to its successor", async () => {
+  const f = await fixedSun(1000);
+  f.config.cloudShadowScheduling = true;
+  f.config.cloudShadowCascades = true;
+  const outcome = prepare(engine, f);
+  assert.equal(outcome.kind, "prepared");
+  assert.equal(late(engine, f, outcome), true);
+  const cache = f.context._cloudCache;
+  const encoder = f.context._currentCommandEncoder;
+  assert.ok(cache.shadowLastRenderKey);
+  assert.equal(cache.shadowCascadeInitialized, true);
+  assert.equal(cache.shadowPendingWrite.encoder, encoder);
+  assert.equal(cache.shadowPublicationView, f.view);
+  engine.completePreparedCloudMask(outcome);
+  engine.releaseCloudViewResources(f.context, f.view);
+  assert.equal(cache.shadowPublicationView, null);
+  f.context._drainCommandEncoderSubmitCallbacks(encoder, false);
+  f.context._currentCommandEncoder = null;
+  assert.equal(cache.openPreparationLease, null);
+  nextFrame(f);
+  f.view = { effectiveContext: f.context };
+  const before = f.receipts.passes.length;
+  assert.equal(
+    shadowFrame(f, true).count,
+    1,
+    "replacement must draw a fresh map",
+  );
+  const atlas = f.receipts.passes
+    .slice(before)
+    .find((p) => p.descriptor?.label === "CloudShadow cascade atlas pass");
+  assert.ok(atlas);
+  assert.equal(atlas.descriptor.colorAttachments[0].loadOp, "clear");
+  assert.equal(atlas.calls.filter((x) => x.op === "viewport").length, 3);
+  assert.equal(shadowFrame(f, true).count, 0);
 });

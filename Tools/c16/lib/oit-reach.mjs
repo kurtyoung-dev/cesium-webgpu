@@ -23,7 +23,9 @@
 // skipped, strings are not) and each must be classified in `OIT_REACH_TABLE`.
 // The targets are the WGSL files in the forward static-import closure
 // (relative static imports, re-exports and dynamic `import()`, read with
-// comments skipped, so a JSDoc `import("...")` type is no edge) of every file
+// comments skipped, so a JSDoc `import("...")` type is no edge; nor is a
+// TypeScript `import type` or `export type ... from`, which the compiler
+// erases and which loads nothing) of every file
 // that holds a site classified as an input or as the transform, with a
 // `Shaders/**/X.js` module that has an `X.wgsl` beside it read as `X.wgsl`
 // whether or not the build has written `X.js`, so a built and an unbuilt tree
@@ -402,9 +404,14 @@ function sourceTree(sourceRoot) {
   };
 }
 
-/** An import, re-export or dynamic import of a relative module. */
+/**
+ * An import, re-export or dynamic import of a relative module. A type-only
+ * `import type` or `export type ... from` is erased by the compiler and loads
+ * nothing, so it is not matched; `import type from "./x.js"` (a default
+ * import named `type`) is a value import and is.
+ */
 const IMPORT_SPECIFIER =
-  /\b(?:import|export)\s+(?:type\s+)?[\w$*{}\s,]*?\bfrom\s*["'](\.[^"']*)["']|\bimport\s*["'](\.[^"']*)["']|\bimport\(\s*["'](\.[^"']*)["']\s*\)/g;
+  /\b(?:import|export)\s+(?!type\s+(?!from\b))[\w$*{}\s,]*?\bfrom\s*["'](\.[^"']*)["']|\bimport\s*["'](\.[^"']*)["']|\bimport\(\s*["'](\.[^"']*)["']\s*\)/g;
 
 /**
  * The file a relative import names, if it is in the tree. A shader module

@@ -13,6 +13,18 @@
 import CloudStormNvdfBakeWGSL from "../../Shaders/WebGPU/Compute/CloudStormNvdfBake.js";
 import { createComputePipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
 import { STORM_NVDF_XY, STORM_NVDF_Z } from "./WebGPUCloudStormExtinction.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+
+const stormNvdfModuleCaches = new WeakMap<GPUDevice, WebGPUShaderModuleCache>();
+function getStormNvdfModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+  let c = stormNvdfModuleCaches.get(device);
+  if (!c) {
+    c = new WebGPUShaderModuleCache(device);
+    stormNvdfModuleCaches.set(device, c);
+  }
+  return c;
+}
 
 export class WebGPUCloudStormNvdf {
   readonly device: GPUDevice;
@@ -52,10 +64,13 @@ export class WebGPUCloudStormNvdf {
       return;
     }
     this._pipelineRequested = true;
-    const module = this.device.createShaderModule({
-      label: "CloudStormNvdfBake compute shader",
-      code: CloudStormNvdfBakeWGSL,
-    });
+    const module = getStormNvdfModuleCache(this.device).getOrCreate(
+      ShaderSourceId.PROCEDURAL_CLOUDS,
+      CloudStormNvdfBakeWGSL,
+      0,
+      "CloudStormNvdfBake compute shader",
+      0x43534e56,
+    );
     createComputePipelinePreferAsync(
       this.device,
       {

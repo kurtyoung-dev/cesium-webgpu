@@ -1692,9 +1692,12 @@ function importGroup2Graph(overrides = []) {
   return bundle({
     path: path.join(webgpuDir, "__globe-group2-binding14-spec.ts"),
     source: GROUP2_ENTRY,
+    // WebGPUVectorTileResources.ts is real: the binding-14 placeholder is
+    // sized from its VECTOR_TILE_PLACEHOLDER_BYTES with Math.max.
     real: [
       "WebGPUGlobeWaterAndMaterialBindGroups.ts",
       "WebGPUHydroFlowBuffer.ts",
+      "WebGPUVectorTileResources.ts",
     ],
     overrides,
   });

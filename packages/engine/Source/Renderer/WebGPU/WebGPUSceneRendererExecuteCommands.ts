@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { releaseCloudRegionalCoverage } from "./WebGPUProceduralCloudRenderer.js";
 import { shouldExecuteWebGPUSceneFrame } from "./WebGPUSceneRendererEnvironmentDemand.js";
 import { isDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
 import { resetPerFrameState } from "./WebGPUSceneRendererFrameReset.js";
@@ -131,6 +132,7 @@ export function executeSceneCommands(
   // the scene framebuffer is cleared, post-process reaches the canvas, and
   // the environmental chain composites over that valid empty scene.
   if (!shouldExecuteWebGPUSceneFrame(numFrustums, scene, context)) {
+    releaseCloudRegionalCoverage(context, view);
     return;
   }
 

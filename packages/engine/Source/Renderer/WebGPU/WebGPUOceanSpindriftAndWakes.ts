@@ -29,7 +29,15 @@ import Pass from "../../Renderer/Pass.js";
 import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-import type { OceanCache } from "./WebGPUOceanComputeChain.js";
+import {
+  getOceanShaderModuleCache,
+  type OceanCache,
+} from "./WebGPUOceanComputeChain.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import {
+  evaluateSurfEligibility,
+  getGlobalBundledOceanBasinTensor,
+} from "../../Scene/OceanBasinTensorMap.js";
 import { sampleActiveStormSpindriftDrive } from "./WebGPUOceanWeatherCoupling.js";
 import {
   createComputePipelinePreferAsync,
@@ -106,10 +114,14 @@ function ensureState(
     uniformBuffer(2, Stage.COMPUTE),
     storageBuffer(3, Stage.COMPUTE, { readOnly: true }),
   ]);
-  const wakeMod = device.createShaderModule({
-    label: "OceanWakeScroll WGSL",
-    code: OceanWakeScrollWGSL,
-  });
+  const modCache = getOceanShaderModuleCache(device);
+  const wakeMod = modCache.getOrCreate(
+    ShaderSourceId.OCEAN_SURFACE,
+    OceanWakeScrollWGSL,
+    0,
+    "OceanWakeScroll WGSL",
+    0x57414b45,
+  );
   const wakePL = device.createPipelineLayout({ bindGroupLayouts: [wakeBGL] });
   const wakeUBO = device.createBuffer({
     label: "Ocean Wake UB",
@@ -139,10 +151,13 @@ function ensureState(
     "Ocean Spindrift Render BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
   );
-  const spindriftModule = device.createShaderModule({
-    label: "OceanSpindrift WGSL",
-    code: OceanSpindriftWGSL,
-  });
+  const spindriftModule = modCache.getOrCreate(
+    ShaderSourceId.OCEAN_SURFACE,
+    OceanSpindriftWGSL,
+    0,
+    "OceanSpindrift WGSL",
+    0x5350494e,
+  );
   const spindriftComputePL = device.createPipelineLayout({
     bindGroupLayouts: [spindriftComputeBGL],
   });
@@ -432,7 +447,14 @@ export function dispatchOceanSpindriftAndWakes(
     _uvOffsetY?: number;
   },
   frameState: {
+    unifiedLinearHdr?: boolean;
+    highDynamicRange?: boolean;
     camera?: {
+      positionCartographic?: {
+        longitude: number;
+        latitude: number;
+        height: number;
+      };
       positionWC?: { x: number; y: number; z: number };
       rightWC?: { x: number; y: number; z: number };
       upWC?: { x: number; y: number; z: number };
@@ -607,20 +629,41 @@ export function dispatchOceanSpindriftAndWakes(
       su[28] = up.x;
       su[29] = up.y;
       su[30] = up.z;
+      const cartoSpin = frameState.camera?.positionCartographic;
+      const surfEligSpin = cartoSpin
+        ? evaluateSurfEligibility(
+            getGlobalBundledOceanBasinTensor(),
+            cartoSpin.longitude,
+            cartoSpin.latitude,
+            1,
+            0.0,
+          )
+        : 1.0;
       su[31] =
         Math.max(
           primitive._spindriftIntensity ??
             Math.min(1.0, Math.max(0.0, (windSpeed - 8.0) / 14.0)),
           stormDrive.active ? stormDrive.intensity : 0.0,
-        ) * shelter;
+        ) *
+        shelter *
+        surfEligSpin;
       su[32] = anchor.x - camPos.x;
       su[33] = anchor.y - camPos.y;
       su[34] = anchor.z - camPos.z;
-      su[35] = Math.min(
-        SPINDRIFT_CAPACITY,
-        Math.max(1024, primitive._spindriftCount ?? 24000),
-      );
-      const lightScale = 0.22 + 0.78 * dayT;
+      const defaultSpinCount = windSpeed >= 12.0 ? 36000 : 24000;
+      su[35] =
+        surfEligSpin > 0.05
+          ? Math.min(
+              SPINDRIFT_CAPACITY,
+              Math.max(1024, primitive._spindriftCount ?? defaultSpinCount),
+            )
+          : 0.0;
+      const hdrSpindriftGain =
+        frameState.unifiedLinearHdr === true &&
+        frameState.highDynamicRange === true
+          ? 1.85
+          : 1.0;
+      const lightScale = (0.22 + 0.78 * dayT) * hdrSpindriftGain;
       su[36] = (0.92 + 0.08 * warmHaze) * lightScale;
       su[37] = (0.95 - 0.14 * warmHaze) * lightScale;
       su[38] = (0.99 - 0.28 * warmHaze) * lightScale;
@@ -640,7 +683,7 @@ export function dispatchOceanSpindriftAndWakes(
       su[48] = primitive._uvOffsetY ?? 0.0;
       su[49] = hasCrestField ? 1.0 : 0.0;
       su[50] = stormDrive.active ? 1.0 : 0.0;
-      su[51] = 0.0;
+      su[51] = surfEligSpin;
       device.queue.writeBuffer(
         s.spindriftUBO,
         0,

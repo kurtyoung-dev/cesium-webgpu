@@ -51,10 +51,10 @@ export const QUALITY_RESOLUTIONS = {
 
 export type QualityKey = keyof typeof QUALITY_RESOLUTIONS;
 
-export const VOLUMETRIC_FOG_PARAMS_FLOATS = 124;
+export const VOLUMETRIC_FOG_PARAMS_FLOATS = 128;
 export const VOLUMETRIC_FOG_PARAMS_BYTES = VOLUMETRIC_FOG_PARAMS_FLOATS * 4;
 
-export const COMPOSITE_UNIFORMS_FLOATS = 24;
+export const COMPOSITE_UNIFORMS_FLOATS = 28;
 export const COMPOSITE_UNIFORMS_BYTES = COMPOSITE_UNIFORMS_FLOATS * 4;
 
 export const FOG_TEMPORAL_UNIFORMS_FLOATS = 48;
@@ -70,6 +70,8 @@ export interface FogCompositeBindGroupEntry {
   depthView: GPUTextureView;
   outputFormat: GPUTextureFormat;
   fogSourceView: GPUTextureView;
+  cloudColor: GPUTextureView;
+  cloudRange: GPUTextureView;
   bindGroup: GPUBindGroup;
 }
 
@@ -105,7 +107,8 @@ export interface VolumetricFogResources {
   scatteringBoundShadowView: GPUTextureView | null;
   integrateBindGroupLayout: GPUBindGroupLayout;
   integratePipeline: GPUComputePipeline;
-  integrateBindGroup: GPUBindGroup;
+  integrateBindGroup: GPUBindGroup | null;
+  integrateBoundSkyView: GPUTextureView | null;
   temporalHistoryAllocated: boolean;
   temporalHistoryTexture: [GPUTexture | null, GPUTexture | null];
   temporalHistoryStorageView: [GPUTextureView | null, GPUTextureView | null];
@@ -236,6 +239,8 @@ export function getOrCreateFogCompositeBindGroup(
   depthView: GPUTextureView,
   outputFormat: GPUTextureFormat,
   fogSourceView: GPUTextureView,
+  cloudColor: GPUTextureView = colorView,
+  cloudRange: GPUTextureView = depthView,
 ): GPUBindGroup {
   for (let i = 0; i < resources.compositeBindGroups.length; i++) {
     const entry = resources.compositeBindGroups[i];
@@ -246,7 +251,9 @@ export function getOrCreateFogCompositeBindGroup(
       entry.colorView === colorView &&
       entry.depthView === depthView &&
       entry.outputFormat === outputFormat &&
-      entry.fogSourceView === fogSourceView
+      entry.fogSourceView === fogSourceView &&
+      entry.cloudColor === cloudColor &&
+      entry.cloudRange === cloudRange
     ) {
       return entry.bindGroup;
     }
@@ -261,6 +268,10 @@ export function getOrCreateFogCompositeBindGroup(
       { binding: 2, resource: colorView },
       { binding: 3, resource: depthView },
       { binding: 4, resource: fogSourceView },
+      // Reuse existing sampled views when no layer was recorded. The
+      // uniform disables the cloud read in that case.
+      { binding: 5, resource: cloudColor },
+      { binding: 6, resource: cloudRange },
     ],
   });
   const slot = resources.compositeBindGroupNextSlot;
@@ -272,6 +283,8 @@ export function getOrCreateFogCompositeBindGroup(
     depthView,
     outputFormat,
     fogSourceView,
+    cloudColor,
+    cloudRange,
     bindGroup,
   };
   resources.compositeBindGroupNextSlot = (slot + 1) & 1;

@@ -115,6 +115,8 @@ export function updateOceanCdlodFrame(
     }
   }
 
+  const submergedDepthM = primitive._cameraSubmergedDepthM ?? 0.0;
+  const submerged = submergedDepthM > 0.05;
   const leaves = primitive._cdlodQuadtree.selectNodes({
     cameraPositionWC: cameraPos,
     ellipsoid: activeEllipsoid,
@@ -140,6 +142,10 @@ export function updateOceanCdlodFrame(
       primitive._gpuIndirectCull === true
         ? undefined
         : frameState?.cullingVolume,
+    maxDistanceMeters: submerged
+      ? Math.max(900.0, submergedDepthM * 80.0)
+      : undefined,
+    sortFrontToBack: submerged,
   });
   primitive._cdlodLeafCount = leaves.length;
   primitive._cdlodNodeData = primitive._cdlodQuadtree.packedGpuData;

@@ -358,11 +358,38 @@ fn sampleMultipleScatterLut(up: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>)
 // of the MS add. Same constant so the aerial haze matches the visible sky.
 const MS_SCALE: f32 = 0.06;
 
+// PBR Neutral highlight shoulder used by both SDR aerial composites.
+fn compressAerialHighlights(color: vec3<f32>) -> vec3<f32> {
+  let peak = max(color.r, max(color.g, color.b));
+  let start = 0.76;
+  if (peak <= start) { return color; }
+  let d = 1.0 - start;
+  let newPeak = 1.0 - d * d / (peak + d - start);
+  let desaturation = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
+  return mix(color * (newPeak / peak), vec3<f32>(newPeak), desaturation);
+}
+
 fn loadSceneDepthUv(uv: vec2<f32>) -> f32 {
   let dims = textureDimensions(sceneDepthTex);
   let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
   let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
   return textureLoad(sceneDepthTex, coord, 0).r;
+}
+
+// Invert the weighted depth in AerialPerspectiveFroxel between the two
+// limiting grids. With u = slice / (slices - 1), solve a*u^2 + 2*b*u = x.
+// The rationalized root stays finite when the quadratic becomes linear.
+fn transitionW(distance: f32, maxDistanceF: f32, shellEnd: f32, slices: f32, orbitWeight: f32) -> f32 {
+  let halfSlice = 0.5 / slices;
+  let span = 1.0 - 2.0 * halfSlice;
+  let nearRange = (1.0 - orbitWeight) * maxDistanceF;
+  let farRange = orbitWeight * shellEnd;
+  let quadratic = nearRange * span * span - farRange;
+  let linearHalf = nearRange * halfSlice * span + farRange;
+  let offset = max(distance - nearRange * halfSlice * halfSlice, 0.0);
+  let depthFraction = offset / max(linearHalf + sqrt(max(linearHalf * linearHalf + quadratic * offset, 0.0)), 1.0e-6);
+  let depthW = halfSlice + span * clamp(depthFraction, 0.0, 1.0);
+  return depthW;
 }
 
 @fragment
@@ -415,12 +442,15 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   } else {
     rawEyeDistance = logDepthToEyeDistance(rawDepth, near, far);
   }
-  let eyeDistance = max(rawEyeDistance, 1.0);
 
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
   let nearClipZ = select(0.0, 1.0, isReverseZProj);
   let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, nearClipZ, 1.0);
   let eyeDir = normalize(eyeH.xyz / eyeH.w);
+  // A perspective depth buffer encodes forward eye Z. Froxel slices and
+  // camera-relative shadow coordinates use length along the unit view ray.
+  let slant = select(1.0, 1.0 / max(-eyeDir.z, 1.0e-6), uniforms.inverseProjection[2].w != 0.0);
+  let eyeDistance = max(rawEyeDistance * slant, 1.0);
   // inverseViewRotation upper-left 3×3 applied to the eye-space direction.
   let rayDir = normalize(
     (uniforms.inverseViewRotation * vec4<f32>(eyeDir, 0.0)).xyz
@@ -449,25 +479,85 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   if (uniforms.froxelParams.x > 0.5) {
     let maxDistanceF = max(uniforms.froxelParams.y, 1.0);
     let wCoord = sqrt(clamp(eyeDistance / maxDistanceF, 0.0, 1.0));
+    var sampleW = wCoord;
+    let scaleHeight = min(max(uniforms.rayleighCoefficient.w, 1.0), thickness * 0.1);
+    // Begin above four Rayleigh scale heights (under 2% local density).
+    // Finish in thin air, before the observer sky table becomes unavailable.
+    let orbitWeight = smoothstep(4.0 * scaleHeight, 10.0 * scaleHeight, camR - innerRadius);
+    if (orbitWeight > 0.0) {
+      // Invert the orbital spacing in AerialPerspectiveFroxel. A satellite
+      // in front of the atmosphere has no air between it and the camera.
+      let upper = raySphereIntersect(cameraWC, rayDir, outerRadius);
+      let shellStart = max(upper.x, 0.0);
+      if (upper.y <= 0.0 || eyeDistance <= shellStart) {
+        return sceneColor;
+      }
+      let ground = raySphereIntersect(cameraWC, rayDir, innerRadius);
+      let shellEnd = select(upper.y, min(upper.y, ground.x), ground.x > 0.0);
+      let slices = f32(textureDimensions(froxelTex, 0).z);
+      if (orbitWeight >= 1.0) {
+        let remainingFraction = clamp((shellEnd - eyeDistance) / max(shellEnd - shellStart, 1.0), 0.0, 1.0);
+        let orbitalW = (0.5 + (slices - 1.0) * (1.0 - sqrt(remainingFraction))) / slices;
+        sampleW = orbitalW;
+      } else {
+        sampleW = transitionW(min(eyeDistance, shellEnd), maxDistanceF, shellEnd, slices, orbitWeight);
+      }
+    }
     let ap = textureSampleLevel(
-      froxelTex, texSampler, vec3<f32>(uv.x, uv.y, wCoord), 0.0
+      froxelTex, texSampler, vec3<f32>(uv.x, uv.y, sampleW), 0.0
     );
     let tMean = clamp(ap.a, 0.0, 1.0);
-    if (uniforms.froxelParams.x > 1.5 && uniforms.froxelParams.x < 2.5) {
+    if (uniforms.froxelParams.x >= 4.0 && orbitWeight < 1.0) {
+      // The fine angular sky table integrates to ground or atmosphere exit.
+      // Use the froxel's finite/complete radiance ratio to retain depth and
+      // local shadowing for nearer surfaces along the same ray.
+      let upper = raySphereIntersect(cameraWC, rayDir, outerRadius);
+      let ground = raySphereIntersect(cameraWC, rayDir, innerRadius);
+      let end = select(max(upper.y, 0.0), ground.x, ground.x > 0.0);
+      var endW = sqrt(clamp(end / maxDistanceF, 0.0, 1.0));
+      if (orbitWeight > 0.0) {
+        endW = transitionW(end, maxDistanceF, end, f32(textureDimensions(froxelTex, 0).z), orbitWeight);
+      }
+      let complete = textureSampleLevel(froxelTex, texSampler, vec3<f32>(uv, endW), 0.0);
+      let fraction = clamp(ap.rgb / max(complete.rgb, vec3<f32>(1.0e-7)), vec3<f32>(0.0), vec3<f32>(1.0));
+      let camUp = normalize(cameraWC);
+      let observer = sampleSkyViewLut(camUp, rayDir, uniforms.sunDirectionWC.xyz);
+      let hdr = uniforms.froxelParams.x > 4.5;
+      let exposure = select(0.24, 0.2, hdr);
+      let radiance = mix(ap.rgb / exposure, observer * fraction * inscatterScale, 1.0 - tMean);
+      // Use the visible shell's daylight opacity, matching SkyAtmosphere on
+      // grazing horizon rays while preventing far-side antipodal collapse.
+      let altitudeOpacity = clamp((outerRadius - camR) / thickness, 0.0, 1.0);
+      let visDist = max(min(eyeDistance, end), 0.0);
+      let horizonDist = sqrt(max((camR - innerRadius) * (camR + innerRadius), 0.0));
+      let horizonCos = -horizonDist / max(camR, 1.0);
+      let horizonMatch = smoothstep(0.25, 0.75, visDist / max(horizonDist, 2000.0)) * (1.0 - smoothstep(0.0, 0.035, max(horizonCos - dot(camUp, rayDir), 0.0)));
+      let shellUp = normalize(cameraWC + rayDir * mix(visDist, max(upper.y, visDist), horizonMatch));
+      let daylight = altitudeOpacity * sqrt(clamp(dot(shellUp, uniforms.sunDirectionWC.xyz), 0.0, 1.0));
+      if (hdr) {
+        let air = radiance * 0.2;
+        let opacity = mix(1.0 - exp(-max(air.b, 0.0)), 1.0, daylight);
+        let observerAir = air * opacity;
+        return vec4<f32>(sceneColor.rgb * tMean + mix(observerAir, ap.rgb, orbitWeight), sceneColor.a);
+      }
+      let x = min(radiance.r, min(radiance.g, radiance.b));
+      let toe = select(0.04, x - 6.25 * x * x, x < 0.08);
+      let air = compressAerialHighlights(max(radiance - toe, vec3<f32>(0.0)));
+      let opacity = mix(pow(air.b, 1.0 / 2.2), 1.0, daylight);
+      let surface = pow(max(sceneColor.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+      let observerAir = air * pow(opacity, 2.2);
+      let orbitalAir = compressAerialHighlights(max(ap.rgb, vec3<f32>(0.0)));
+      let linear = surface * tMean + mix(observerAir, orbitalAir, orbitWeight);
+      return vec4<f32>(pow(clamp(linear, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), sceneColor.a);
+    }
+    // At full column weight, observer SDR (4) uses the same operation as
+    // orbital SDR (2). Both HDR modes already store exposed linear light.
+    if ((uniforms.froxelParams.x > 1.5 && uniforms.froxelParams.x < 2.5) || uniforms.froxelParams.x == 4.0) {
       // Hillaire SDR linear-space composite: decode sRGB scene, add shoulder-
       // compressed linear inscatter (exact match to SkyAtmosphere horizon
       // without PBR Neutral toe crush on subtle 2-15 km haze), re-encode sRGB.
       let sceneLin = pow(max(sceneColor.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
-      var inscLin = max(ap.rgb, vec3<f32>(0.0));
-      let peak = max(inscLin.r, max(inscLin.g, inscLin.b));
-      let startComp = 0.76;
-      if (peak > startComp) {
-        let dComp = 1.0 - startComp;
-        let newPeak = 1.0 - (dComp * dComp) / (peak + dComp - startComp);
-        inscLin = inscLin * (newPeak / peak);
-        let desat = 1.0 - 1.0 / (0.15 * (peak - newPeak) + 1.0);
-        inscLin = mix(inscLin, vec3<f32>(newPeak), vec3<f32>(desat));
-      }
+      let inscLin = compressAerialHighlights(max(ap.rgb, vec3<f32>(0.0)));
       let compLin = sceneLin * tMean + inscLin;
       let outSdr = pow(clamp(compLin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
       return vec4<f32>(outSdr, sceneColor.a);

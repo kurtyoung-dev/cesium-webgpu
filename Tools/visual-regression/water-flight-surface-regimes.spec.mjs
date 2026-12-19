@@ -70,11 +70,18 @@ describe("Phase 3 — In-Flight & Sea-Level Regimes: Handover, Surf Swash, Toksv
       /toksvigSpecScale = 1\.0 \/ \(1\.0 \+ normalVariance \* 4\.5\);/,
       "GlobeTerrain.wgsl must attenuate near-surface specular aliasing via toksvigSpecScale",
     );
-    // The glisten is pow(reflect . view, 48) written as ws16^3, scaled by
-    // (0.055 + 0.065 tau) and the wet mask.
+    // The glisten is pow(reflect . view, 48) written as ws16^3 about the beach
+    // normal (the terrain normal where vertex normals exist, else the
+    // ellipsoid's), scaled by (0.065 + 0.115 tau) and the larger of the wet
+    // mask and the mirror-film zone.
     assert.match(
       globeWgsl,
-      /let wsDot = max\(dot\(reflect\(-sunDir,\s*dayNightNormalEC\),\s*viewDir\),\s*0\.0\);\s*let ws2 = wsDot \* wsDot;\s*let ws4 = ws2 \* ws2;\s*let ws8 = ws4 \* ws4;\s*let ws16 = ws8 \* ws8;\s*let thinFilmSpec =\s*\(ws16 \* ws16 \* ws16\) \*\s*\(0\.055 \+ 0\.065 \* tauMirrorDecay\) \*\s*wetMask;/,
+      /let beachNormalEC = normalize\(\s*select\(dayNightNormalEC, normalEC, camera\.lighting\.z > 0\.5\),\s*\);/,
+      "the swash glisten must reflect about the beach normal",
+    );
+    assert.match(
+      globeWgsl,
+      /let wsDot = max\(dot\(reflect\(-sunDir,\s*beachNormalEC\),\s*viewDir\),\s*0\.0\);\s*let ws2 = wsDot \* wsDot;\s*let ws4 = ws2 \* ws2;\s*let ws8 = ws4 \* ws4;\s*let ws16 = ws8 \* ws8;\s*let thinFilmSpec =\s*\(ws16 \* ws16 \* ws16\) \*\s*\(0\.065 \+ 0\.115 \* tauMirrorDecay\) \*\s*max\(wetMask, mirrorFilmZone\);/,
       "Intertidal swash zone must include thin-film water specular glisten",
     );
   });
@@ -100,8 +107,8 @@ describe("Phase 3 — In-Flight & Sea-Level Regimes: Handover, Surf Swash, Toksv
       .replace(/\r\n/g, "\n");
     assert.match(
       oceanOpticsChunk,
-      /return vec3<f32>\(mix\(underH, skyColor, fresnelH\)\) \+ vec3<f32>\(0\.010,\s*0\.28,\s*0\.22\) \* sssFactor;/,
-      "the ocean sky optics chunk included by OceanSurface.wgsl must add the crest SSS chromaticity (0.010, 0.28, 0.22) scaled by sssFactor",
+      /return vec3<f32>\(mix\(underH, skyColor, fresnelH\)\) \+ vec3<f32>\(0\.006,\s*0\.14,\s*0\.13\) \* sssFactor;/,
+      "the ocean sky optics chunk included by OceanSurface.wgsl must add the crest SSS chromaticity (0.006, 0.14, 0.13) scaled by sssFactor",
     );
 
     const nagaDir = path.join(

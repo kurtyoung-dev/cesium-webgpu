@@ -3,7 +3,10 @@ import {
   dispatchDepthResolve,
   dispatchReverseZToCloudLogDepth,
 } from "./WebGPUDepthResolveMSAA.js";
-import { getPackedGlobeDepthFormat } from "./WebGPUDepthConfig.js";
+import {
+  getPackedGlobeDepthFormat,
+  recordCloudDepthConversion,
+} from "./WebGPUDepthConfig.js";
 import {
   recordSceneVisibilityDepth,
   type VisibilityDepthFrustumOptions,
@@ -414,7 +417,7 @@ export class WebGPURenderTarget {
           isOrthographic,
         },
       );
-      return destination;
+      return recordCloudDepthConversion(destination, reverseZ);
     }
     if (!this.isMSAA() && !reverseZ) {
       return this._depthSampleableView;
@@ -446,7 +449,7 @@ export class WebGPURenderTarget {
         farPlane,
         isOrthographic,
       );
-      return destination;
+      return recordCloudDepthConversion(destination, true);
     }
     dispatchDepthResolve(
       encoder,
@@ -455,7 +458,7 @@ export class WebGPURenderTarget {
       destination,
       "r32float",
     );
-    return destination;
+    return recordCloudDepthConversion(destination, false);
   }
 
   /**

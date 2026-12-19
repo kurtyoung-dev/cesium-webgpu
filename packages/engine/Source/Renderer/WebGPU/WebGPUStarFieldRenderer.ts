@@ -251,8 +251,29 @@ function packStarUniforms(
   // radius renders as a round sprite on any viewport aspect.
   const proj = uniformState.projection;
   const angularRadius = starField._pointAngularSize; // radians
-  uniformData[16] = angularRadius * Math.abs(proj[0]);
-  uniformData[17] = angularRadius * Math.abs(proj[5]);
+  let halfX = angularRadius * Math.abs(proj[0]);
+  let halfY = angularRadius * Math.abs(proj[5]);
+  const canvasHeight =
+    (frameState.context as { drawingBufferHeight?: number } | undefined)
+      ?.drawingBufferHeight ?? 1080;
+  if (
+    frameState.unifiedLinearHdr === true &&
+    frameState.highDynamicRange === true &&
+    canvasHeight > 0 &&
+    Math.abs(proj[0]) > 1e-6 &&
+    Math.abs(proj[5]) > 1e-6
+  ) {
+    // Aspect-matched minimum half-extent (4.6 px on Y, scaled by |proj[0]/proj[5]|
+    // on X) so wide-FOV nocturnal stars remain crisp round sigma >= 0.55 px jewels.
+    const minHalfY = 4.6 / (0.5 * canvasHeight);
+    const minHalfX = minHalfY * (Math.abs(proj[0]) / Math.abs(proj[5]));
+    if (halfY < minHalfY) {
+      halfY = minHalfY;
+      halfX = minHalfX;
+    }
+  }
+  uniformData[16] = halfX;
+  uniformData[17] = halfY;
 
   // The backend-neutral StarField update owns the daytime-fade calculation so
   // WebGL and WebGPU consume the same exact scale and zero-work decision.
@@ -710,11 +731,17 @@ function updateWebGPUStarField(
   }
   const cache = starField._webgpuCache as StarFieldWebGPUCache;
 
+  const hdrStarBoost =
+    frameState.unifiedLinearHdr === true && frameState.highDynamicRange === true
+      ? effectiveIntensityScale < 0.45
+        ? 22.0
+        : 14.0
+      : 1.0;
   packStarUniforms(
     cache.uniformData,
     frameState,
     starField,
-    effectiveIntensityScale,
+    effectiveIntensityScale * hdrStarBoost,
   );
   device.queue.writeBuffer(
     cache.uniformBuffer.buffer,

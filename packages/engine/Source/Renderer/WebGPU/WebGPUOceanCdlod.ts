@@ -279,11 +279,13 @@ function createCdlodBindGroupPair(
         },
         {
           binding: 20,
-          resource: resolveOceanReflectionProbeBinding(device).probeView,
+          resource: resolveOceanReflectionProbeBinding(device, draw ?? cache)
+            .probeView,
         },
         {
           binding: 21,
-          resource: resolveOceanReflectionProbeBinding(device).clampSampler,
+          resource: resolveOceanReflectionProbeBinding(device, draw ?? cache)
+            .clampSampler,
         },
       ],
     });
@@ -331,8 +333,10 @@ export function rebuildOceanCdlodRenderBindGroup(
   draw._lastCdlodHydroFlowBuffer =
     cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
   draw._lastCdlodToroidalClipmapView = toroidal.liveView;
-  draw._lastCdlodSkyCloudProbeView =
-    resolveOceanReflectionProbeBinding(device).probeView;
+  draw._lastCdlodSkyCloudProbeView = resolveOceanReflectionProbeBinding(
+    device,
+    draw,
+  ).probeView;
   return draw.cdlodBindGroup!;
 }
 
@@ -392,7 +396,7 @@ export function resolveOceanCdlodRenderBindGroup(
         (cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device)) ||
       draw._lastCdlodToroidalClipmapView !== toroidal.liveView ||
       draw._lastCdlodSkyCloudProbeView !==
-        resolveOceanReflectionProbeBinding(device).probeView
+        resolveOceanReflectionProbeBinding(device, draw).probeView
     ) {
       return rebuildOceanCdlodRenderBindGroup(device, cache, context, draw);
     }
@@ -458,7 +462,7 @@ export function resolveOceanCdlodRenderBindGroup(
     slot.hydroFlowBuffer !== liveHydroFlowBuffer ||
     slot.toroidalClipmapView !== toroidal.liveView ||
     slot.skyCloudProbeView !==
-      resolveOceanReflectionProbeBinding(device).probeView
+      resolveOceanReflectionProbeBinding(device, draw).probeView
   ) {
     slot.bindGroups = createCdlodBindGroupPair(
       device,
@@ -483,8 +487,10 @@ export function resolveOceanCdlodRenderBindGroup(
     slot.wakeFieldView = liveWakeFieldView;
     slot.hydroFlowBuffer = liveHydroFlowBuffer;
     slot.toroidalClipmapView = toroidal.liveView;
-    slot.skyCloudProbeView =
-      resolveOceanReflectionProbeBinding(device).probeView;
+    slot.skyCloudProbeView = resolveOceanReflectionProbeBinding(
+      device,
+      draw,
+    ).probeView;
   }
 
   slot.bindGroup = slot.bindGroups[foamSlot];
@@ -585,13 +591,20 @@ export function uploadAndConfigureOceanCdlodDraw(
 
   const activePipeline =
     options?.renderPipelineOverride ?? draw.renderPipeline!;
+  (draw as { _resolverCtx?: WebGPUContext })._resolverCtx = wgpuContext;
   if (!draw.command) {
     draw.command = new WebGPUDrawCommand({
       pipeline: activePipeline,
       bindGroups: [draw.cdlodBindGroup!],
       bindGroupResolvers: [
         () =>
-          resolveOceanCdlodRenderBindGroup(device, cache, wgpuContext, draw),
+          resolveOceanCdlodRenderBindGroup(
+            device,
+            cache,
+            (draw as { _resolverCtx?: WebGPUContext })._resolverCtx ??
+              wgpuContext,
+            draw,
+          ),
       ],
       vertexBuffers: [cache.cdlodGridVertexBuffer!],
       indexBuffer: cache.cdlodGridIndexBuffer!,
@@ -606,10 +619,7 @@ export function uploadAndConfigureOceanCdlodDraw(
   cmd.pipeline = activePipeline;
   cmd.bindGroups[0] = draw.cdlodBindGroup!;
   cmd.bindGroup = cmd.bindGroups[0];
-  cmd.bindGroupResolvers = [
-    () => resolveOceanCdlodRenderBindGroup(device, cache, wgpuContext, draw),
-  ];
-  cmd.vertexBuffers = [cache.cdlodGridVertexBuffer!];
+  cmd.vertexBuffers[0] = cache.cdlodGridVertexBuffer!;
   cmd.indexBuffer = cache.cdlodGridIndexBuffer!;
   cmd.indexCount = cache.cdlodGridIndexCount ?? 0;
   cmd.instanceCount = leafCount;

@@ -32,6 +32,26 @@ import {
 } from "./WebGPUDeviceInvalidationBus.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 
+// Reverse-Z visibility resolves explicitly write camera-wide logarithmic depth.
+// Ordinary depth copies retain their producer's encoding.
+const convertedCloudDepthViews = new WeakSet<GPUTextureView>();
+
+export function recordCloudDepthConversion(
+  view: GPUTextureView,
+  convertedToLogDepth: boolean,
+): GPUTextureView {
+  if (convertedToLogDepth) {
+    convertedCloudDepthViews.add(view);
+  } else {
+    convertedCloudDepthViews.delete(view);
+  }
+  return view;
+}
+
+export function isConvertedCloudLogDepth(view: GPUTextureView): boolean {
+  return convertedCloudDepthViews.has(view);
+}
+
 export type { WebGPUDeviceDepthConfig };
 export {
   getDeviceDepthConfig,

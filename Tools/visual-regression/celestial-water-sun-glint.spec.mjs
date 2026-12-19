@@ -697,9 +697,16 @@ test("F1 the globe ocean carries the microfacet lobe in both arms, over its Phon
     2,
     "the enhanced and classic branches each still hold their Phong glint",
   );
+  // The classic arm writes the exponent as pow(·, 10.0); the enhanced arm
+  // writes the same power as a product chain, x^4 * x^4 * x^2.
   assert.equal(
     (globeWgsl.match(/, 0\.0\), 10\.0\)/g) ?? []).length,
-    2,
+    1,
+    "both must still use the shininess-10 exponent",
+  );
+  assert.match(
+    globeWgsl,
+    /let toReflectedLight = reflect\(-sunDirEC, waterNormal\);\s*let reflViewDot = max\(dot\(toReflectedLight, viewDir\), 0\.0\);\s*let rvd2 = reflViewDot \* reflViewDot;\s*let rvd4 = rvd2 \* rvd2;\s*let specularIntensity = rvd4 \* rvd4 \* rvd2;/,
     "both must still use the shininess-10 exponent",
   );
   // The half that moved: the port landed, on both arms. The classic arm is the

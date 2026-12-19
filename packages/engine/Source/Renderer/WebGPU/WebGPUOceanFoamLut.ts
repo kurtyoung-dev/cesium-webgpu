@@ -15,8 +15,8 @@
 import { alignBytesPerRow256 } from "./WebGPUAlignmentAndMathUtils.js";
 import { gpuData } from "./webgpuTypeHelpers.js";
 
-export const OCEAN_FOAM_LUT_SIZE = 128;
-export const OCEAN_FOAM_LUT_MIPS = 4;
+export const OCEAN_FOAM_LUT_SIZE = 256;
+export const OCEAN_FOAM_LUT_MIPS = 5;
 
 interface DeviceOceanFoamLutState {
   texture: GPUTexture;
@@ -27,10 +27,14 @@ interface DeviceOceanFoamLutState {
 const deviceLutMap = new WeakMap<GPUDevice, DeviceOceanFoamLutState>();
 let cachedMipLevels: Uint8Array[] | null = null;
 
-function hash22(ix: number, iy: number, seed: number): [number, number] {
-  const n1 = Math.sin(ix * 127.1 + iy * 311.7 + seed * 74.7) * 43758.5453123;
-  const n2 = Math.sin(ix * 269.5 + iy * 183.3 + seed * 113.5) * 43758.5453123;
-  return [n1 - Math.floor(n1), n2 - Math.floor(n2)];
+function hash22Fast(ix: number, iy: number, seed: number): number {
+  let h =
+    (Math.imul(ix | 0, 374761393) +
+      Math.imul(iy | 0, 668265263) +
+      Math.imul(seed | 0, 1442695041)) |
+    0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return h ^ (h >>> 16);
 }
 
 function periodicWorley(
@@ -43,25 +47,38 @@ function periodicWorley(
   const py = v * cells;
   const cx = Math.floor(px);
   const cy = Math.floor(py);
-  let f1 = 1e9;
-  let f2 = 1e9;
+  let f1Sq = 1e9;
+  let f2Sq = 1e9;
+  const inv65535 = 1.0 / 65535.0;
   for (let dy = -1; dy <= 1; dy++) {
-    const ny = (((cy + dy) % cells) + cells) % cells;
+    let ny = cy + dy;
+    if (ny < 0) {
+      ny += cells;
+    } else if (ny >= cells) {
+      ny -= cells;
+    }
     for (let dx = -1; dx <= 1; dx++) {
-      const nx = (((cx + dx) % cells) + cells) % cells;
-      const [jx, jy] = hash22(nx, ny, seed);
+      let nx = cx + dx;
+      if (nx < 0) {
+        nx += cells;
+      } else if (nx >= cells) {
+        nx -= cells;
+      }
+      const h = hash22Fast(nx, ny, seed);
+      const jx = (h & 0xffff) * inv65535;
+      const jy = ((h >>> 16) & 0xffff) * inv65535;
       const rx = cx + dx + 0.14 + 0.72 * jx - px;
       const ry = cy + dy + 0.14 + 0.72 * jy - py;
-      const d = Math.hypot(rx, ry);
-      if (d < f1) {
-        f2 = f1;
-        f1 = d;
-      } else if (d < f2) {
-        f2 = d;
+      const dSq = rx * rx + ry * ry;
+      if (dSq < f1Sq) {
+        f2Sq = f1Sq;
+        f1Sq = dSq;
+      } else if (dSq < f2Sq) {
+        f2Sq = dSq;
       }
     }
   }
-  return [f1, f2];
+  return [Math.sqrt(f1Sq), Math.sqrt(f2Sq)];
 }
 
 function clamp01(x: number): number {
@@ -113,16 +130,16 @@ function buildFoamLutMips(): Uint8Array[] {
         44,
         19.0,
       );
-      const veinA = 1.0 - smoothstep(0.012, 0.125, f2a - f1a);
-      const veinB = 1.0 - smoothstep(0.015, 0.155, f2b - f1b);
-      const veinC = 1.0 - smoothstep(0.022, 0.2, f2c - f1c);
-      const holeVoid = smoothstep(0.1, 0.38, f1a);
+      const veinA = 1.0 - smoothstep(0.008, 0.095, f2a - f1a);
+      const veinB = 1.0 - smoothstep(0.01, 0.118, f2b - f1b);
+      const veinC = 1.0 - smoothstep(0.018, 0.17, f2c - f1c);
+      const holeVoid = smoothstep(0.14, 0.44, f1a);
       const lace = clamp01(
-        Math.max(veinA * 0.92, veinB * 0.68 * holeVoid) +
-          veinC * 0.28 * (0.3 + 0.7 * veinA),
+        Math.max(veinA * 0.96, veinB * 0.72 * holeVoid) +
+          veinC * 0.28 * (0.28 + 0.72 * veinA),
       );
       const microFroth = clamp01(
-        veinC * 0.72 + 0.28 * (1.0 - smoothstep(0.05, 0.32, f1c)),
+        veinC * 0.74 + 0.26 * (1.0 - smoothstep(0.05, 0.3, f1c)),
       );
       // Wind-aligned Langmuir foam streak lanes with crisp open dark troughs
       const warp =
@@ -130,9 +147,9 @@ function buildFoamLutMips(): Uint8Array[] {
         Math.sin(u * Math.PI * 10.0 - v * Math.PI * 4.0) * 0.35;
       const laneWave =
         0.5 +
-        0.38 * Math.sin(v * Math.PI * 12.0 + warp * 1.25) +
+        0.4 * Math.sin(v * Math.PI * 12.0 + warp * 1.25) +
         0.16 * Math.cos(v * Math.PI * 24.0 - u * Math.PI * 6.0);
-      const streak = smoothstep(0.28, 0.84, laneWave);
+      const streak = smoothstep(0.36, 0.86, laneWave);
       // Organic breaking-crest & swash spume breakup
       const spume = clamp01(lace * 0.74 + microFroth * 0.26);
 
@@ -216,7 +233,7 @@ export function resolveOceanFoamLutResources(device: GPUDevice): {
   let state = deviceLutMap.get(device);
   if (!state) {
     const texture = device.createTexture({
-      label: "Ocean cellular foam-lace LUT (128x128)",
+      label: "Ocean cellular foam-lace LUT (256x256)",
       size: {
         width: OCEAN_FOAM_LUT_SIZE,
         height: OCEAN_FOAM_LUT_SIZE,

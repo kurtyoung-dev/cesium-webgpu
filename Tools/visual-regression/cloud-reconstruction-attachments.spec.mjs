@@ -63,6 +63,7 @@ import {
   preprocess,
   ShaderDefineHi,
 } from "./lib/wgsl-variant.mjs";
+import { recordCloudModules } from "./lib/cloud-reconstruction-modules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -728,12 +729,29 @@ test("E2 the producer is encoded BETWEEN the march and the temporal resolve", ()
       "export function encodeCloudAttachmentsAndTemporalResolve(",
     ),
   );
-  const producer = encodeBody.indexOf(
-    `label: "${CLOUD_ATTACHMENT_PASS_LABEL}"`,
-  );
-  const resolve = encodeBody.indexOf('label: "CloudTemporalResolve pass"');
+  const ordered = (body) => {
+    const start = body.indexOf(
+      "const attachmentPass = encoder.beginRenderPass(",
+    );
+    const producer = body.indexOf(`label: "${CLOUD_ATTACHMENT_PASS_LABEL}"`);
+    const end = body.indexOf("attachmentPass.end();");
+    const stamped = body.indexOf("cache.attachmentRenderedThisFrame = true;");
+    const resolve = body.indexOf(
+      "const temporalPass = encoder.beginRenderPass(",
+    );
+    const closed = body.indexOf("temporalPass.end();");
+    assert.ok(start > 0 && start < producer && producer < end);
+    assert.ok(end < stamped && stamped < resolve && resolve < closed);
+    assert.match(
+      body.slice(resolve, closed),
+      /label: checkerboardReady\s*\? "CloudTemporalResolve checkerboard pass"\s*: "CloudTemporalResolve pass",/,
+    );
+  };
+  ordered(encodeBody);
+  const end = encodeBody.indexOf("attachmentPass.end();");
+  const reversed = encodeBody.slice(end) + encodeBody.slice(0, end);
+  assert.throws(() => ordered(reversed), assert.AssertionError);
   assert.ok(marchEnd > 0 && handoff > 0 && upscale > 0);
-  assert.ok(encodeBody.length > 0 && producer > 0 && resolve > 0);
   assert.equal(
     composite.split(handoffCall).length,
     2,
@@ -744,7 +762,7 @@ test("E2 the producer is encoded BETWEEN the march and the temporal resolve", ()
     "the producer reads the freshly marched target, so it must follow the march",
   );
   assert.ok(
-    producer < resolve && handoff < upscale,
+    handoff < upscale,
     "C13-12 will read the set INSIDE the resolve, so the producer must precede it",
   );
 });
@@ -1055,7 +1073,7 @@ test("F1b the DEFAULT march variant matches the approved C13-16 baseline", () =>
   );
 });
 
-test("F2 the producer is a SEPARATE module that does not embed the march", () => {
+test("F2 the producer is a SEPARATE module that does not embed the march", async () => {
   for (const token of ["marchDeck", "fn cloudDensity", "QF_OCTAVES_SHIFT"]) {
     assert.ok(
       !producerWgsl.includes(token),
@@ -1068,13 +1086,37 @@ test("F2 the producer is a SEPARATE module that does not embed the march", () =>
     cloudRenderer.indexOf("function ensureCloudAttachmentResources("),
     cloudRenderer.indexOf("function ensureHalfResResources("),
   );
-  // Batch 942: the compile routes through preprocess at defines=0 (raw
-  // ifdef-bearing text is invalid WGSL — the post-C13-10 regression); the
-  // separate-module property this test protects is unchanged.
-  assert.match(
-    ensure,
-    /code: preprocess\(CloudReconstructionAttachmentsWGSL, 0, 0\),/,
-  );
+  // The ordinary and emitting producers now use the same device cache
+  // as the resolve. Check the actual module presented to both shader stages.
+  const check = ({ attachments, emit, requests }) => {
+    assert.equal(requests.length, 4);
+    assert.equal(attachments, preprocess(producerWgsl, 0, 0));
+    assert.equal(
+      emit,
+      preprocess(
+        producerWgsl,
+        0,
+        ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
+      ),
+    );
+  };
+  check(await recordCloudModules());
+  for (const mutate of [
+    (source) => source.replaceAll("0x43524131", "0x43545231"),
+    (source) =>
+      source.replace(
+        "0x43524131, CLOUD_MARCH_EMIT_DEFINES_HI);",
+        "0x43524131, 0);",
+      ),
+    (source) =>
+      source.replace(
+        "CloudReconstructionAttachmentsWGSL, 0,",
+        "CloudTemporalResolveWGSL, 0,",
+      ),
+  ]) {
+    const mutant = await recordCloudModules(mutate);
+    assert.throws(() => check(mutant), assert.AssertionError);
+  }
   assert.ok(
     !ensure.includes("PROCEDURAL_CLOUDS_SOURCE"),
     "compiling the march source into this pipeline would reintroduce exactly the register pressure C13-39 measured",

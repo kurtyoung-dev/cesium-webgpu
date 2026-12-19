@@ -1,11 +1,7 @@
 /// <reference types="@webgpu/types" />
 import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
-import {
-  EncodedCartesian3,
-  Matrix4,
-  OrthographicFrustum,
-  OrthographicOffCenterFrustum,
-} from "@cesium/core";
+import { EncodedCartesian3 } from "@cesium/core";
+import { lunarLightStrength } from "./WebGPULunarLighting.js";
 import CloudType from "../../Scene/CloudType.js";
 import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";
 import {
@@ -46,6 +42,7 @@ import {
   releaseCloudAttachmentResources,
   verifyCloudMutationLease,
 } from "./WebGPUCloudDestroyLifecycle.js";
+import { publishPackedCloudWind } from "./WebGPUCloudCheckerboard.js";
 import type { CloudMaterialFlowField } from "./WebGPUCloudMaterialFlow.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
 import { cloudRealizedPreviewSourceOff } from "./WebGPUCloudRealizedPreview.js";
@@ -82,8 +79,16 @@ import {
 } from "./WebGPUCloudTierPresets.js";
 import {
   CLOUD_QUALITY_FLAGS_SLOT,
+  resolveCloudInverseProjection,
+  supportsCloudTemporalReprojection,
   writeCloudMaterialFlowUniforms,
+  type CloudUniformStateProjectionLike,
 } from "./WebGPUCloudUniformLayout.js";
+export {
+  resolveCloudInverseProjection,
+  supportsCloudTemporalReprojection,
+  type CloudUniformStateProjectionLike,
+};
 import { CloudWeatherTransitionResources } from "./WebGPUCloudWeatherTransition.js";
 
 export type CloudPackedPublication = NonNullable<
@@ -125,73 +130,6 @@ export interface PackedCloudUniformState {
 
 export type CloudBeforeUploadResult<T> =
   { readonly abortedOutcome: CloudFrameOutcome } | { readonly ready: T };
-
-export interface CloudUniformStateProjectionLike {
-  readonly inverseProjection?: ArrayLike<number>;
-  readonly projection?: ArrayLike<number>;
-}
-
-const scratchOrthoInverseProjection = new Matrix4();
-
-/**
- * Resolves a cloud inverse-projection matrix for both perspective and 3D
- * orthographic frustums. When `UniformState` publishes an all-zero
- * `inverseProjection` sentinel for a 3D orthographic frustum, inverts
- * `projection` in float64 and conditions the eye-space Z columns (`[10]`,
- * `[14]`) to `-0.5 * maxEyeExtent` so `getWorldRay(ndc.z = 1.0)` preserves full
- * float32 precision even at large far-plane ratios (`far = 5e8 m`).
- *
- * @private
- */
-export function resolveCloudInverseProjection(
-  uniformState: CloudUniformStateProjectionLike | undefined,
-  out16: Float32Array | Float64Array,
-  allow3DOrthographic = true,
-): boolean {
-  const rawInv = uniformState?.inverseProjection;
-  let src: ArrayLike<number> | undefined = rawInv;
-  const rawZero =
-    !rawInv || (rawInv[0] === 0 && rawInv[5] === 0 && rawInv[15] === 0);
-  if (rawZero) {
-    if (!allow3DOrthographic) {
-      return false;
-    }
-    const proj = uniformState?.projection;
-    if (!proj || proj[0] === 0 || proj[5] === 0) {
-      return false;
-    }
-    src = Matrix4.inverse(
-      proj as unknown as Matrix4,
-      scratchOrthoInverseProjection,
-    );
-    for (let k = 0; k < 16; k++) {
-      out16[k] = src[k];
-    }
-  } else if (out16 !== rawInv) {
-    for (let k = 0; k < 16; k++) {
-      out16[k] = rawInv[k];
-    }
-  }
-  if (!src) {
-    return false;
-  }
-  const isOrtho =
-    allow3DOrthographic &&
-    Math.abs((src[15] ?? 0.0) - 1.0) < 1.0e-3 &&
-    Math.abs(src[11] ?? 1.0) < 1.0e-5 &&
-    Math.abs(src[10] ?? 0.0) > 1.0e-3 &&
-    (src[14] ?? 0.0) < 0.0;
-  if (isOrtho) {
-    const maxEyeExtent = Math.max(
-      Math.abs(src[0] ?? 0.0) + Math.abs(src[12] ?? 0.0),
-      Math.abs(src[5] ?? 0.0) + Math.abs(src[13] ?? 0.0),
-      1.0,
-    );
-    out16[10] = -0.5 * maxEyeExtent;
-    out16[14] = -0.5 * maxEyeExtent;
-  }
-  return isOrtho;
-}
 
 export function packAndUploadCloudFrameUniforms<T>(
   context: CesiumGraphicsContext,
@@ -297,8 +235,26 @@ export function packAndUploadCloudFrameUniforms<T>(
 
     let cloudPreset = resolveCloudPreset(qualityInputs);
     let cloudMarchBudget = describeCloudMarchBudget(qualityInputs, cloudPreset);
+    if (cameraHeightM >= 240000.0) {
+      cache.orbitalFullResActive = true;
+    } else if (cameraHeightM <= 210000.0) {
+      cache.orbitalFullResActive = false;
+    }
+    const hasActiveStorms =
+      ((config as unknown as { cloudStorms?: { count?: number } }).cloudStorms
+        ?.count ?? 0) > 0;
+    const orbitalNativeFullRes =
+      cache.orbitalFullResActive === true &&
+      config.cloudWeatherMap === true &&
+      !hasActiveStorms &&
+      !captureRequested &&
+      !cache.attachmentsEnabled &&
+      !cache.reconstructionEnabled &&
+      !multiDeckOn;
     let halfResActive =
-      cloudPreset.renderResScale < 1.0 && cloudPreset.renderResScale > 0.0;
+      !orbitalNativeFullRes &&
+      cloudPreset.renderResScale < 1.0 &&
+      cloudPreset.renderResScale > 0.0;
     if (halfResActive) {
       const allocated = ensureHalfResResources(
         device,
@@ -340,12 +296,8 @@ export function packAndUploadCloudFrameUniforms<T>(
       };
     }
 
-    const temporalFrustum = frameState.camera?.frustum;
-    const temporalProjectionOrthographic =
-      temporalFrustum instanceof OrthographicFrustum ||
-      temporalFrustum instanceof OrthographicOffCenterFrustum;
     const temporalReprojectionSupported =
-      !temporalProjectionOrthographic && frameState.mode !== SceneMode.MORPHING;
+      supportsCloudTemporalReprojection(frameState);
     let temporalActive =
       cloudPreset.temporalEnabled &&
       halfResActive &&
@@ -550,8 +502,16 @@ export function packAndUploadCloudFrameUniforms<T>(
         ));
     cache.geographicWindRequested = config.cloudGeographicWind === true;
     const weatherMapApplied =
-      weatherEnabled && cloudWeatherMapBound(cache, providerBytes);
-    data[offset++] = weatherMapApplied ? 1.0 : 0.0; // 64 weatherMapEnabled
+      weatherEnabled &&
+      weatherView !== cache.weatherFallbackView &&
+      cloudWeatherMapBound(cache, providerBytes);
+    const gpuDualLayerSynoptic =
+      weatherMapApplied &&
+      cache.weatherTextureLayers >= 2 &&
+      cache.weatherProviderVersion === -1 &&
+      !cache.weatherVertical &&
+      !cache.weatherPopulations;
+    data[offset++] = gpuDualLayerSynoptic ? 2.0 : weatherMapApplied ? 1.0 : 0.0; // 64 weatherMapEnabled
     data[offset++] = (config.cloudCoverage ?? 0.5) * 2.0;
     data[offset++] = config.cloudPhaseBackG ?? -0.3; // 66 phaseG2
     data[offset++] = config.cloudPhaseBlend ?? 0.7; // 67 phaseBlend
@@ -594,16 +554,19 @@ export function packAndUploadCloudFrameUniforms<T>(
     }
     const e = Math.max(0.0, Math.min(1.0, sinElev / 0.35));
     const todT = e * e * (3.0 - 2.0 * e);
-    data[offset++] = 0; // 88 pad
-    data[offset++] = 0; // 89 pad
-    data[offset++] = 0; // 90 pad
+    // A separate direction keeps the solar sky and shadow map independent.
+    const moon = frameState.moonDirectionWC;
+    const moonStrength = lunarLightStrength(frameState);
+    data[offset++] = moonStrength > 0 ? moon.x : 0; // 88
+    data[offset++] = moonStrength > 0 ? moon.y : 0; // 89
+    data[offset++] = moonStrength > 0 ? moon.z : 0; // 90
     data[offset++] = config.cloudAerialStrength ?? 1.0; // 91 aerialStrength
     const dimAerialTint = (channel: number): number =>
       applyEclipseCloudDimming(channel, eclipseCloudFactor);
     data[offset++] = dimAerialTint(0.8 + (0.62 - 0.8) * todT); // 92 R
     data[offset++] = dimAerialTint(0.62 + (0.72 - 0.62) * todT); // 93 G
     data[offset++] = dimAerialTint(0.5 + (0.85 - 0.5) * todT); // 94 B
-    data[offset++] = 0; // 95 pad
+    data[offset++] = moonStrength; // 95 incident lunar light
     const cloudPuffSize = config.cloudPuffSize ?? 0.45;
     data[offset++] = cloudPuffSize; // 96 puffSize
     data[offset++] = config.cloudExposure ?? 0.22; // 97 exposure
@@ -856,6 +819,14 @@ export function packAndUploadCloudFrameUniforms<T>(
     if ((qualityBlock.qualityFlags & CLOUD_QF_NOISE_BAKED) !== 0) {
       data[74] = data[74] | CLOUD_QF_PLANET_DENSITY;
     }
+    // Keep the reported flags identical to the word sent to the shader.
+    if (typeof config.cloudDebugWindTensor === "number") {
+      const mode = Math.max(
+        0,
+        Math.min(4, Math.floor(config.cloudDebugWindTensor)),
+      );
+      data[74] = data[74] | (mode << 14);
+    }
     publishCloudRealization(
       data,
       counters,
@@ -958,6 +929,7 @@ export function packAndUploadCloudFrameUniforms<T>(
 
     verifyCloudMutationLease(cache, lease);
     stageFrameBufferWrite(device, cache.uniformBuffer!, 0, data);
+    publishPackedCloudWind(cache, frameState.frameNumber);
     return beforeResult;
   }
   return {

@@ -6,7 +6,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defaultVariant } from "./lib/wgsl-variant.mjs";
+import {
+  defaultVariant,
+  preprocess,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
 
 import {
   CLOUD_TEMPORAL_RESET_DECK_BOUNDS,
@@ -21,6 +25,7 @@ import {
   CLOUD_TEMPORAL_RESET_RESOURCE,
   CLOUD_TEMPORAL_RESET_SCENE_MODE,
   CLOUD_TEMPORAL_RESET_TELEPORT,
+  CLOUD_TEMPORAL_RESET_WIND_JUMP,
   classifyCloudTemporalHistoryReset,
   cloudTemporalResetStartsGeneration,
   commitCloudTemporalHistoryState,
@@ -59,7 +64,10 @@ const tierPresetsPath = path.join(
 import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 
 const rendererSource = readCloudRendererFamilySourceSync();
-void rendererPath;
+const projectionSource = fs.readFileSync(
+  path.join(path.dirname(rendererPath), "WebGPUCloudUniformLayout.ts"),
+  "utf8",
+);
 const shaderSource = fs.readFileSync(shaderPath, "utf8");
 const helperSource = fs.readFileSync(helperPath, "utf8");
 const tierPresetsSource = fs.readFileSync(tierPresetsPath, "utf8");
@@ -404,6 +412,45 @@ test("legacy raw-ECEF equatorial-sphere anchor fails the polar WGS84 fixture", (
   );
 });
 
+test("wind beyond the reprojection limit invalidates history in either direction", async () => {
+  const { enableEngineTsResolution } =
+    await import("./lib/engine-ts-resolver.mjs");
+  enableEngineTsResolution();
+  const { computeCloudWindAdvectionDelta } =
+    await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudCheckerboard.ts");
+  const data = new Float32Array(196);
+  data.set([1, 0, 20], 48);
+  const cache = {
+    uniformData: data,
+    temporalFirstFrame: false,
+    temporalHistoryPendingResetReasons: 0,
+  };
+  const camera = { x: WGS84_A, y: 0, z: 0 };
+  const tier = { temporalUpdateFraction: 1 / 8 };
+  const tick = (time) => {
+    data[35] = time;
+    return computeCloudWindAdvectionDelta(cache, tier, true, camera);
+  };
+  tick(0);
+  assert.equal(tick(125).wdy, -2500);
+  assert.equal(tick(0).wdy, 2500);
+  assert.equal(cache.temporalHistoryPendingResetReasons, 0);
+  for (const [time, direction] of [
+    [126, 1],
+    [0, -1],
+  ]) {
+    cache.temporalHistoryPendingResetReasons = CLOUD_TEMPORAL_RESET_RESOURCE;
+    assert.equal(tick(time).wdy, 0);
+    assert.equal(
+      cache.temporalHistoryPendingResetReasons,
+      CLOUD_TEMPORAL_RESET_RESOURCE | CLOUD_TEMPORAL_RESET_WIND_JUMP,
+    );
+    cache.temporalHistoryPendingResetReasons = 0;
+    assert.equal(tick(time + direction).wdy, -direction * 20);
+    assert.equal(cache.temporalHistoryPendingResetReasons, 0);
+  }
+});
+
 test("coarse history classifier handles one-shot discontinuities and current-only morphs", () => {
   const initialState = freshState();
   const first = sample();
@@ -582,6 +629,33 @@ test("the hot classifier and commit helpers contain no per-call allocation synta
   assert.doesNotMatch(hotSource, /\[\s*(?:\]|\.\.\.)/);
 });
 
+test("RTE history rejects both parallel projections and every morph frame", async () => {
+  const { supportsCloudTemporalReprojection } =
+    await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudUniformLayout.ts");
+  const { default: SceneMode } =
+    await import("../../packages/engine/Source/Scene/SceneMode.js");
+  const {
+    PerspectiveFrustum,
+    OrthographicFrustum,
+    OrthographicOffCenterFrustum,
+  } = await import("@cesium/core");
+  for (const Frustum of [
+    PerspectiveFrustum,
+    OrthographicFrustum,
+    OrthographicOffCenterFrustum,
+  ]) {
+    const camera = { frustum: new Frustum() };
+    assert.equal(
+      supportsCloudTemporalReprojection({ camera, mode: SceneMode.SCENE3D }),
+      Frustum === PerspectiveFrustum,
+    );
+    assert.equal(
+      supportsCloudTemporalReprojection({ camera, mode: SceneMode.MORPHING }),
+      false,
+    );
+  }
+});
+
 test("renderer consumes the C13-05 classifier and its own prior RTE camera state", () => {
   assert.match(
     rendererSource,
@@ -636,8 +710,13 @@ test("renderer consumes the C13-05 classifier and its own prior RTE camera state
     "the temporal resolve must consume the shared helper AND keep its own previous-transform requirement",
   );
   assert.match(
+    projectionSource,
+    /function supportsCloudTemporalReprojection\([^}]*!\(frustum instanceof OrthographicFrustum\) &&\s*!\(frustum instanceof OrthographicOffCenterFrustum\) &&\s*frameState\.mode !== SceneMode\.MORPHING/,
+    "the projection gate excludes both orthographic frustums and morph frames",
+  );
+  assert.match(
     rendererSource,
-    /const temporalReprojectionSupported\s*=\s*!temporalProjectionOrthographic\s*&&\s*frameState\.mode\s*!==\s*SceneMode\.MORPHING;/,
+    /const temporalReprojectionSupported\s*=\s*supportsCloudTemporalReprojection\(frameState\);/,
     "orthographic/morph frames must stay on direct half-res output until per-pixel ray origins exist",
   );
   assert.match(
@@ -746,6 +825,37 @@ test("temporal shader uses WGS84 camera-relative anchors and never rebuilds raw 
   );
 });
 
+test("checkerboard distinguishes a stationary edge from a forward crossing", async () => {
+  const { compileFunction } = await import("./lib/wgsl-mini-eval.mjs");
+  const checker = shaderDefines.ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH;
+  const src = preprocess(shaderSource, 0, 0, 0, checker);
+  const check = (source) => {
+    const confidence = compileFunction(source, "cbSampleConfidence");
+    const update = 1 / 6;
+    assert.equal(confidence(0, 0, 900, 540, update), 1, "still edge");
+    assert.equal(confidence(1, 0, 900, 540, update), 0, "camera roll");
+    assert.equal(confidence(0, 4, 900, 540, update), 0, "forward flight");
+    assert.equal(confidence(0, 0.38, 5000, 540, update), 1, "light wind");
+    assert.equal(confidence(0, 0.38, 100, 540, update), 0, "near wind");
+    assert.equal(confidence(0, 0, 900, 540, 0.48), 0, "accelerated clock");
+    assert.equal(confidence(0, 1, 0, 540, update), 0, "zero range");
+    const middle = confidence(0.3, 0, 900, 540, update);
+    assert.ok(middle > 0 && middle < 1);
+    assert.equal(middle, confidence(0, 1, 1800, 540, update));
+  };
+  check(src);
+  const inert = src.replace(
+    /(fn cbSampleConfidence\([^{}]+\{)[^}]+/,
+    "$1 return 0.0;\n",
+  );
+  assert.throws(() => check(inert), /still edge/);
+  const lateralOnly = src.replace(
+    "max(screenTravel, parallax)",
+    "screenTravel",
+  );
+  assert.throws(() => check(lateralOnly), /forward flight/);
+});
+
 test("temporal RTE shader passes naga validation", async () => {
   const nagaDirectory = path.join(
     root,
@@ -764,4 +874,11 @@ test("temporal RTE shader passes naga validation", async () => {
   // branches at once and is not valid WGSL alone. `defaultVariant` is the engine
   // preprocessor at `definesHi = 0`, and a no-op for a directive-free shader.
   assert.doesNotThrow(() => naga.validate_wgsl(defaultVariant(shaderSource)));
+  const checker = shaderDefines.ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH;
+  const consume = shaderDefines.ShaderDefineHi.CLOUD_RECONSTRUCTION_CONSUME;
+  assert.ok(checker && consume);
+  const interleaved = preprocess(shaderSource, 0, 0, 0, checker);
+  const reconstructed = preprocess(shaderSource, 0, consume, 0, 0);
+  assert.doesNotThrow(() => naga.validate_wgsl(interleaved));
+  assert.doesNotThrow(() => naga.validate_wgsl(reconstructed));
 });

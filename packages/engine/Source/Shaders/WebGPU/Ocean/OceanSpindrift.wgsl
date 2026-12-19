@@ -73,10 +73,10 @@ fn simulateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let inten = clamp(cfg.upAndIntensity.w, 0.0, 2.0);
   var p = particles[gid.x];
 
-  if (p.posAndAge.w <= 0.0 || p.posAndAge.w > 2.4) {
+  if (p.posAndAge.w <= 0.0 || p.posAndAge.w > 2.6) {
     if (gid.x < budget && inten > 0.01) {
       let rnd = hash13u(gid.x, u32(cfg.windAndTime.w * 60.0) + 17u);
-      let radial = (rnd.xy - vec2<f32>(0.5)) * 220.0;
+      let radial = (rnd.xy - vec2<f32>(0.5)) * 320.0;
       let upDir = normalize(cfg.upAndIntensity.xyz);
       let eastDir = normalize(cfg.eastAndPatchL.xyz);
       let northDir = normalize(cfg.northAndUvOffX.xyz);
@@ -89,22 +89,29 @@ fn simulateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
         let tc = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
         let dSample = textureLoad(dispTex, tc, 0, 0);
         let fSample = textureLoad(foamTex, tc, 0, 0);
-        let crestGate = max(fSample.x, max(dSample.w, clamp(dSample.y * 0.45, 0.0, 1.0)));
-        if (crestGate < 0.14 && cfg.uvOffYAndFlags.z < 0.5) {
+        let crestGate = max(fSample.x, max(dSample.w, clamp(dSample.y * 0.48, 0.0, 1.0)));
+        let surfGate = clamp(cfg.uvOffYAndFlags.w, 0.0, 1.0);
+        if ((crestGate < 0.10 && cfg.uvOffYAndFlags.z < 0.5) || surfGate < 0.05) {
           p.posAndAge.w = 0.0;
           particles[gid.x] = p;
           return;
         }
-        crestOffset = vec3<f32>(dSample.x, max(dSample.y, 0.05) + 0.18 + rnd.z * 0.45, dSample.z);
-        crestBoost = 0.75 + 0.75 * clamp(crestGate, 0.0, 1.0);
+        crestOffset = vec3<f32>(dSample.x, max(dSample.y, 0.05) + 0.16 + rnd.z * 0.42, dSample.z);
+        crestBoost = (0.78 + 0.72 * clamp(crestGate, 0.0, 1.0)) * (0.45 + 0.55 * surfGate);
       }
+      // Encode mist plumes (70%, negative radius) vs spume droplets (30%, positive radius).
+      let isMist = rnd.z >= 0.30;
+      let mistRadius = -(0.85 + 1.35 * rnd.x) * (0.80 + 0.30 * crestBoost);
+      let dropRadius = (0.22 + 0.26 * rnd.x) * (0.85 + 0.30 * crestBoost);
+      let liftSpeed = select((2.2 + 3.4 * rnd.y) * crestBoost, (0.9 + 1.6 * rnd.y) * crestBoost, isMist);
+      let windFrac = select(0.65 + 0.45 * rnd.x, 0.85 + 0.40 * rnd.x, isMist);
       p.posAndAge = vec4<f32>(
         cfg.anchorAndBudget.xyz + eastDir * (radial.x + crestOffset.x) + northDir * (radial.y + crestOffset.z) + upDir * crestOffset.y,
         0.02 + rnd.z * 0.35,
       );
       p.velAndSize = vec4<f32>(
-        cfg.windAndTime.xyz * (0.65 + 0.5 * rnd.x) + upDir * ((2.0 + 3.4 * rnd.y) * crestBoost),
-        (0.11 + 0.22 * rnd.z) * (0.85 + 0.35 * crestBoost),
+        cfg.windAndTime.xyz * windFrac + upDir * liftSpeed,
+        select(dropRadius, mistRadius, isMist),
       );
       particles[gid.x] = p;
       atomicAdd(&indirectArgs.instanceCount, 1u);
@@ -117,12 +124,15 @@ fn simulateMain(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let upDir = normalize(cfg.upAndIntensity.xyz);
   let relWind = cfg.windAndTime.xyz - p.velAndSize.xyz;
-  let accel = upDir * (-9.81) + relWind * 1.45;
+  let isMistSim = p.velAndSize.w < 0.0;
+  let grav = select(-9.81, -1.4, isMistSim);
+  let drag = select(1.45, 2.8, isMistSim);
+  let accel = upDir * grav + relWind * drag;
   p.velAndSize = vec4<f32>(p.velAndSize.xyz + accel * dt, p.velAndSize.w);
   p.posAndAge = vec4<f32>(p.posAndAge.xyz + p.velAndSize.xyz * dt, p.posAndAge.w + dt);
   particles[gid.x] = p;
 
-  if (p.posAndAge.w > 0.0 && p.posAndAge.w <= 2.4 && gid.x < budget) {
+  if (p.posAndAge.w > 0.0 && p.posAndAge.w <= 2.6 && gid.x < budget) {
     atomicMax(&indirectArgs.instanceCount, gid.x + 1u);
   }
 }
@@ -131,6 +141,7 @@ struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) quadUv: vec2<f32>,
   @location(1) alpha: f32,
+  @location(2) mistFlag: f32,
 };
 
 @vertex
@@ -140,10 +151,11 @@ fn vertexMain(
   @location(1) velAndSize: vec4<f32>,
 ) -> VertexOutput {
   var out: VertexOutput;
-  if (posAndAge.w <= 0.0 || posAndAge.w > 2.4 || cfg.upAndIntensity.w <= 0.01) {
+  if (posAndAge.w <= 0.0 || posAndAge.w > 2.6 || cfg.upAndIntensity.w <= 0.01) {
     out.position = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     out.quadUv = vec2<f32>(0.0);
     out.alpha = 0.0;
+    out.mistFlag = 0.0;
     return out;
   }
   let corners = array<vec2<f32>, 6>(
@@ -157,11 +169,23 @@ fn vertexMain(
   let c = corners[vertexIndex % 6u];
   let right = normalize(cfg.rightAndDt.xyz);
   let up = normalize(cfg.upAndCapacity.xyz);
-  let worldPos = posAndAge.xyz + (right * c.x + up * c.y) * velAndSize.w;
+  let isMist = velAndSize.w < 0.0;
+  let lifeT = clamp(posAndAge.w / 2.6, 0.0, 1.0);
+  let baseSize = abs(velAndSize.w) * select(1.0, 0.72 + 0.65 * lifeT, isMist);
+  let windSpeed = length(cfg.windAndTime.xyz);
+  let windDir = select(right, cfg.windAndTime.xyz / max(windSpeed, 1.0e-4), windSpeed > 0.1);
+  let wScreen = vec2<f32>(dot(windDir, right), dot(windDir, up));
+  let wLen = length(wScreen);
+  let useStreak = isMist && wLen > 0.05;
+  let wAxis = select(right, normalize(right * wScreen.x + up * wScreen.y), useStreak);
+  let wPerp = select(up, normalize(up * wScreen.x - right * wScreen.y), useStreak);
+  let stretch = select(1.0, mix(1.0, 2.6, smoothstep(0.05, 0.45, wLen)), isMist);
+  let worldPos = posAndAge.xyz + (wAxis * (c.x * stretch) + wPerp * c.y) * baseSize;
   out.position = cfg.mvpRelativeToEye * vec4<f32>(worldPos, 1.0);
   out.quadUv = c;
-  let lifeT = clamp(posAndAge.w / 2.4, 0.0, 1.0);
-  out.alpha = sin(lifeT * 3.14159265) * clamp(cfg.upAndIntensity.w, 0.0, 1.0) * 0.42;
+  let baseAlpha = select(0.56, 0.24, isMist);
+  out.alpha = sin(lifeT * 3.14159265) * clamp(cfg.upAndIntensity.w, 0.0, 1.0) * baseAlpha;
+  out.mistFlag = select(0.0, 1.0, isMist);
   return out;
 }
 
@@ -171,7 +195,8 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   if (r2 >= 1.0 || input.alpha <= 1.0e-4) {
     discard;
   }
-  let soft = (1.0 - r2) * (1.0 - r2);
-  let rgb = cfg.sunAndFog.rgb * (0.72 + 0.28 * soft);
+  let softCore = (1.0 - r2) * (1.0 - r2);
+  let soft = mix(softCore, softCore * (1.0 - r2 * 0.45), input.mistFlag);
+  let rgb = cfg.sunAndFog.rgb * mix(0.76 + 0.24 * soft, 0.88 + 0.12 * soft, input.mistFlag);
   return vec4<f32>(rgb, soft * input.alpha);
 }

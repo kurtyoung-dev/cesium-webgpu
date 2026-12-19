@@ -49,7 +49,9 @@ describe("cloud radiance opacity contract", () => {
     const opacity = expression(march, /let opacity = ([^;]+);/);
     const tone = expression(march, /let toneMapped = ([^;]+);/);
     const haze = expression(march, /var hazed = ([^;]+);/);
-    const composite = expression(view, /result\.radiance \+= ([^;]+);/);
+    // Every deck composites through compositeCloudDeck, which writes through
+    // its result pointer.
+    const composite = expression(view, /\(\*result\)\.radiance \+= ([^;]+);/);
     const run = (
       sourceColor,
       alpha,
@@ -65,10 +67,13 @@ describe("cloud radiance opacity contract", () => {
         cloud,
         __functions: functions,
       });
+      // With no aerial fraction the haze is the tone-mapped radiance whatever
+      // the sunlit air fraction is.
       const hazed = evaluate(haze, {
         toneMapped,
         cloud,
         aerial: 0,
+        airLight: 1,
         __functions: functions,
       });
       return evaluate(composite, {
@@ -182,7 +187,9 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
   let aerial = cloudAerialFraction(
     visible.y, -rayDir, visibleUp, visible.x, cloud.aerialStrength,
     cloudAirCurvatureRadius(visibleUp, -rayDir));
-  let hazed = mix(toneMapped, cloud.aerialColor, aerial);
+  let airLight = cloudAerialLight(
+    visiblePos, visibleUp, -rayDir, visible.y, visible.x, sunDir);
+  let hazed = mix(toneMapped, cloud.aerialColor * airLight, aerial);
   if (cloudPhysicalAerialEnabled()) {
     return vec4<f32>(cloudPhysicalAerialColor(weightedColor, opacity, hazed,
       visible.y, -rayDir, visibleUp, visible.x,
@@ -255,7 +262,7 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
       aerialStrength: 1,
       aerialColor: math.vec(0.1, 0.2, 0.3),
     };
-    const state = { fixedAerial: null, airCalls: 0 };
+    const state = { fixedAerial: null, fixedAirLight: null, airCalls: 0 };
     const air = {
       transmittance: math.vec(0.5, 0.7, 0.9),
       radiance: math.vec(0.03, 0.06, 0.12),
@@ -275,6 +282,14 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
         Math.min(0.85, (path / 60000) * strength) *
           (1 - 0.4 * Math.min(altitude / 8000, 1)) *
           (0.75 + 0.25 * Math.abs(lanes(toward)[0])),
+      // The sunlit fraction of the air column, in (0.4, 1]; it reads the
+      // height and the path length, so swapped arguments change it.
+      cloudAerialLight: (position, up, toward, height, distance) =>
+        state.fixedAirLight ??
+        0.4 +
+          0.6 *
+            Math.exp(-distance / 50000) *
+            (1 - 0.3 * Math.min(height / 8000, 1)),
       cloudFiniteAirTransport: () => {
         state.airCalls++;
         return air;
@@ -329,11 +344,15 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
       "inlineDeckResolve",
       globals,
     );
+    // marchDeck keeps the first entry distance as `firstEntry` (the march
+    // moves `tStart` to a second bank); after the loop it weights the far
+    // bank's opacity with `mix(beforeGap, transmittance, bankContrast)`, which
+    // is the identity with no second bank (beforeGap 1, bankContrast 1).
     const names = [
       "rayOrigin",
       "rayDir",
       "sunDir",
-      "tStart",
+      "firstEntry",
       "tEnd",
       "deckBottom",
       "deckTop",
@@ -343,6 +362,9 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
       "visibleAltitudeSum",
       "cloudResolveDeck",
       "zero",
+      "mix",
+      "beforeGap",
+      "bankContrast",
     ];
     const callSite = vm.compileFunction(
       `let result = { hazed: zero, alpha: 0 };\n${resolveCallSite(marchSource)}\nreturn result;`,
@@ -361,6 +383,9 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
             return { rgb: value.xyz, a: value.w };
           },
           math.vec(0, 0, 0),
+          (a, b, weight) => a * (1 - weight) + b * weight,
+          1,
+          1,
         ),
       inline: (...inputs) => {
         const value = inlineShader(...inputs);
@@ -455,6 +480,8 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
     const source = [0.2, 2, 20];
     const tone = (radiance) =>
       (radiance * cloud.exposure) / (radiance * cloud.exposure + 1);
+    const airLight = 0.55;
+    state.fixedAirLight = airLight;
     for (const physical of [0, 1]) {
       for (const fraction of [0, 0.6, 0.85]) {
         cloud.qualityFlags = physical;
@@ -478,7 +505,7 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
             const expected = physical
               ? tone(transported)
               : tone(source[i]) * (1 - fraction) +
-                [0.1, 0.2, 0.3][i] * fraction;
+                [0.1, 0.2, 0.3][i] * airLight * fraction;
             assert.ok(Math.abs(value - (alpha > 0 ? expected : 0)) < 1e-10);
           }
         }
@@ -489,7 +516,7 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
   it("mutant: a resolve that skips the aerial term is not the inline resolve", async () => {
     const original = read("CloudDeckResolve");
     const mutated = original.replace(
-      "var hazed = mix(toneMapped, cloud.aerialColor, aerial);",
+      "var hazed = mix(toneMapped, cloud.aerialColor * airLight, aerial);",
       "var hazed = toneMapped;",
     );
     assert.notEqual(mutated, original);
@@ -500,11 +527,25 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
     );
   });
 
+  it("mutant: a resolve that drops the sunlit air fraction is not the inline resolve", async () => {
+    const original = read("CloudDeckResolve");
+    const mutated = original.replace(
+      "var hazed = mix(toneMapped, cloud.aerialColor * airLight, aerial);",
+      "var hazed = mix(toneMapped, cloud.aerialColor, aerial);",
+    );
+    assert.notEqual(mutated, original);
+    const { worst } = deviation(await load({ resolve: mutated }));
+    assert.ok(
+      worst > 1e-3,
+      `the dropped air fraction moved it by only ${worst}`,
+    );
+  });
+
   it("mutant: a call that swaps two resolve arguments is not the inline resolve", async () => {
     const mutated = mutateMarchDeck(
       await composedMarch(),
-      /let resolved = cloudResolveDeck\(\s*rayOrigin, rayDir, sunDir, tStart, tEnd,/,
-      "let resolved = cloudResolveDeck(rayOrigin, rayDir, sunDir, tEnd, tStart,",
+      /let resolved = cloudResolveDeck\(\s*rayOrigin, rayDir, sunDir, firstEntry, tEnd,/,
+      "let resolved = cloudResolveDeck(rayOrigin, rayDir, sunDir, tEnd, firstEntry,",
     );
     const { worst } = deviation(await load({ march: mutated }));
     assert.ok(worst > 1e-3, `the swapped bounds moved it by only ${worst}`);

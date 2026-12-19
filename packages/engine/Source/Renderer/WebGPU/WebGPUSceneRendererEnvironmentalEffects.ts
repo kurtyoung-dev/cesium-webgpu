@@ -35,7 +35,10 @@
  * @module WebGPUSceneRendererEnvironmentalEffects
  */
 
+import { withdrawCloudShadows } from "./WebGPUSceneRendererGlobePreparation.js";
+import type { CloudFogCapture } from "./WebGPUCloudCacheTypes.js";
 import FeatureRendererKey from "../FeatureRendererKey.js";
+import { isConvertedCloudLogDepth } from "./WebGPUDepthConfig.js";
 import { attachCloudPreviewPresentation } from "./WebGPUCloudPreviewContinuity.js";
 import {
   hasViewPrecipitationDemand,
@@ -110,6 +113,7 @@ export interface ProceduralCloudFrameRenderer {
     config: CloudVolumetricsConfig,
     captureRequested: boolean,
     outputFormat?: GPUTextureFormat,
+    beforeGlobe?: boolean,
   ): unknown;
   isPreparedCloudFrame?(
     outcome: CloudFramePreparationOutcome,
@@ -123,6 +127,7 @@ export interface ProceduralCloudFrameRenderer {
     depthView: GPUTextureView,
     outputView: GPUTextureView,
     outcome: CloudFramePreparationOutcome,
+    fog?: CloudFogCapture,
   ): boolean;
   cancelPreparedCloudFrame?(outcome: CloudFramePreparationOutcome): void;
 }
@@ -214,7 +219,7 @@ export function isPreparedCloudFrameOutcome(
 }
 
 export function resolveCloudFramePlan(
-  config: WebGPURenderFrameConfig,
+  config: Pick<WebGPURenderFrameConfig, "scene" | "context">,
   captureRequested: boolean,
 ): ResolvedCloudFramePlan {
   const { scene, context } = config;
@@ -231,6 +236,7 @@ export function resolveCloudFramePlan(
     const managed = (
       scene.globe as unknown as {
         defaultCloudCollection?: {
+          show?: boolean;
           renderMode?: number;
           volumetric?: { enabled?: boolean };
           _resolveVolumetricConfig?: () => CloudVolumetricsConfig;
@@ -239,6 +245,7 @@ export function resolveCloudFramePlan(
     )?.defaultCloudCollection;
     if (
       managed?.renderMode === 1 &&
+      managed.show !== false &&
       managed.volumetric?.enabled === true &&
       managed._resolveVolumetricConfig
     ) {
@@ -255,6 +262,10 @@ export function resolveCloudFramePlan(
   }
 
   const active = cloudConfig !== undefined;
+  // Views without a globe or an early terrain pass first resolve here.
+  if (cloudConfig?.cloudCastShadows !== true) {
+    withdrawCloudShadows(context);
+  }
   // The sky atmosphere updates before primitives publish next frame's request
   // and after this pass consumed this frame's, so it reads this record
   // (WebGPUSkyAtmosphereRenderer volumetricCloudsActive) instead of the
@@ -273,7 +284,7 @@ export function resolveCloudFramePlan(
 }
 
 export function beginResolvedCloudFrameAttempt(
-  config: WebGPURenderFrameConfig,
+  config: Pick<WebGPURenderFrameConfig, "scene" | "context">,
   plan: ResolvedCloudFramePlan,
 ): unknown {
   return beginCloudFrameAttempt(config.context, config.scene._frameState, plan);
@@ -287,7 +298,7 @@ export function finishResolvedCloudFrameAttempt(
 }
 
 export function publishResolvedCloudFrameIbl(
-  config: WebGPURenderFrameConfig,
+  config: Pick<WebGPURenderFrameConfig, "scene" | "context">,
   plan: ResolvedCloudFramePlan,
 ): void {
   publishCloudIblCoverage(
@@ -585,6 +596,7 @@ export function executeEnvironmentalEffects(
   }
   let compositionPresented = false;
   let cloudContributed = false;
+  let fogCapture: CloudFogCapture | undefined;
 
   // Pre-tonemap HDR frames shade the opaque surface first, then apply aerial
   // perspective over it, so the clouds and the stages in the air or on the
@@ -635,15 +647,22 @@ export function executeEnvironmentalEffects(
       const weatherSceneCheck = scene as Parameters<
         typeof resolveViewPrecipitation
       >[0];
-      const soleCloudDirectCanvas =
-        context._options?.pruneFrustumSliceWork === true &&
-        !preTonemapHdr &&
+      // Separate cloud light from the background only when no intermediate
+      // layer can replace the contribution before fog is composed.
+      const uninterruptedCloud =
         !fullscreen.outlines &&
         !fullscreen.contact &&
         !fullscreen.reflections &&
-        !fogActive &&
         !fullscreen.aurora &&
-        !hasViewPrecipitationDemand(weatherSceneCheck) &&
+        !hasViewPrecipitationDemand(weatherSceneCheck);
+      if (fogActive && uninterruptedCloud) {
+        fogCapture = {};
+      }
+      const soleCloudDirectCanvas =
+        context._options?.pruneFrustumSliceWork === true &&
+        !preTonemapHdr &&
+        !fogActive &&
+        uninterruptedCloud &&
         context.currentTextureView !== null &&
         context.currentTextureView !== undefined &&
         composition.sourceView !== context.currentTextureView;
@@ -658,6 +677,7 @@ export function executeEnvironmentalEffects(
           cloudFrame.depthView ?? depthView,
           cloudTargetView,
           preparation,
+          fogCapture,
         );
         cloudContributed = recorded;
         if (soleCloudDirectCanvas && recorded) {
@@ -837,7 +857,7 @@ export function executeEnvironmentalEffects(
             context,
             frameState,
             composition.sourceView,
-            depthView,
+            cloudFrame.depthView ?? depthView,
             composition.targetView,
             scene,
             targetFormat,
@@ -859,10 +879,7 @@ export function executeEnvironmentalEffects(
         fogFR.update(context, frameState, scene);
         if (fogFR.composite) {
           const fogDepthView = cloudFrame.depthView ?? depthView;
-          const usingCanonicalLogDepth =
-            cloudFrame.depthView !== null &&
-            cloudFrame.depthView !== undefined &&
-            cloudFrame.depthView !== depthView;
+          const usingCanonicalLogDepth = isConvertedCloudLogDepth(fogDepthView);
           const recorded =
             (fogFR.composite as unknown as (...args: unknown[]) => unknown)(
               context,
@@ -872,6 +889,7 @@ export function executeEnvironmentalEffects(
               composition.targetView,
               targetFormat,
               usingCanonicalLogDepth,
+              cloudContributed ? fogCapture?.layer : undefined,
             ) === true;
           commitEnvironmentalFullscreenStage(composition, recorded);
         }

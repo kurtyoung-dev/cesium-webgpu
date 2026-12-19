@@ -13,8 +13,10 @@ fn cloudToneMappedRadiance(
 //>>ifdef CLOUD_LINEAR_HDR
   let denom = max(opacity, 1.0e-6);
   let linearRaw = max(exposed / denom, vec3<f32>(0.0));
-  let softHdr = (linearRaw * 0.62) / (vec3<f32>(1.0) + linearRaw * 0.22);
-  return select(vec3<f32>(0.0), softHdr, visible);
+  // Scene-referred linear HDR calibrated to Hillaire sky & AgX highlight rolloff
+  // (no secondary Reinhard compression before the display tonemapper).
+  let linearHdr = linearRaw * 0.42;
+  return select(vec3<f32>(0.0), linearHdr, visible);
 //>>else
   let denominator = select(vec3<f32>(1.0), exposed + vec3<f32>(opacity), visible);
   return select(vec3<f32>(0.0), exposed / denominator, visible);
@@ -29,6 +31,24 @@ struct CloudViewResult {
   weightedDistanceSum: f32,
 //>>endif
 };
+
+// Keep radiance, opacity and both distance moments in the same deck order.
+fn compositeCloudDeck(
+  result: ptr<function, CloudViewResult>,
+  deck: DeckResult,
+  transmittance: f32,
+) -> f32 {
+//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
+  if (deck.frontDistance >= 0.0 &&
+      ((*result).frontDistance < 0.0 || deck.frontDistance < (*result).frontDistance)) {
+    (*result).frontDistance = deck.frontDistance;
+  }
+  (*result).weightedDistanceSum += transmittance * deck.weightedDistanceSum;
+//>>endif
+  (*result).radiance += transmittance * deck.alpha * deck.hazed;
+  (*result).alpha += transmittance * deck.alpha;
+  return transmittance * (1.0 - deck.alpha);
+}
 
 fn cloudDeckEntryDistance(
   inner: vec2<f32>,
@@ -82,9 +102,7 @@ fn integrateCloudView(
     msOctaves, centerHigh, centerLow, marchSamplePhase,
   );
   if (deck.alpha <= 0.0) { return result; }
-  result.radiance += transmittance * deck.alpha * deck.hazed;
-  result.alpha += transmittance * deck.alpha;
-  transmittance *= 1.0 - deck.alpha;
+  transmittance = compositeCloudDeck(&result, deck, transmittance);
   return result;
 //>>else
 //>>ifdef CLOUD_WEATHER_VERTICAL
@@ -143,15 +161,7 @@ fn integrateCloudView(
     rayOrigin, rayDir, sceneDepth, marchSamplePhase,
   );
   if (tornadoDeck.alpha > 0.0) {
-//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
-    if (tornadoDeck.frontDistance >= 0.0) {
-      result.frontDistance = tornadoDeck.frontDistance;
-    }
-    result.weightedDistanceSum += transmittance * tornadoDeck.weightedDistanceSum;
-//>>endif
-    result.radiance += transmittance * tornadoDeck.alpha * tornadoDeck.hazed;
-    result.alpha += transmittance * tornadoDeck.alpha;
-    transmittance *= 1.0 - tornadoDeck.alpha;
+    transmittance = compositeCloudDeck(&result, tornadoDeck, transmittance);
   }
   // Evaluate high-altitude cirrus at most ONCE per pixel (never twice in two branches),
   // then composite in front-to-back order relative to camera altitude.
@@ -169,9 +179,7 @@ fn integrateCloudView(
     );
   }
   if (cirrusAboveCamera && cirrusDeck.alpha > 0.0) {
-    result.radiance += transmittance * cirrusDeck.alpha * cirrusDeck.hazed;
-    result.alpha += transmittance * cirrusDeck.alpha;
-    transmittance *= 1.0 - cirrusDeck.alpha;
+    transmittance = compositeCloudDeck(&result, cirrusDeck, transmittance);
   }
 //>>endif
   for (var k = 0; k < deckCount; k++) {
@@ -182,22 +190,11 @@ fn integrateCloudView(
       msOctaves, centerHigh, centerLow, marchSamplePhase,
     );
     if (deck.alpha <= 0.0) { continue; }
-//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
-    if (deck.frontDistance >= 0.0 &&
-        (result.frontDistance < 0.0 || deck.frontDistance < result.frontDistance)) {
-      result.frontDistance = deck.frontDistance;
-    }
-    result.weightedDistanceSum += transmittance * deck.weightedDistanceSum;
-//>>endif
-    result.radiance += transmittance * deck.alpha * deck.hazed;
-    result.alpha += transmittance * deck.alpha;
-    transmittance *= 1.0 - deck.alpha;
+    transmittance = compositeCloudDeck(&result, deck, transmittance);
   }
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
   if (!cirrusAboveCamera && transmittance > 0.01 && cirrusDeck.alpha > 0.0) {
-    result.radiance += transmittance * cirrusDeck.alpha * cirrusDeck.hazed;
-    result.alpha += transmittance * cirrusDeck.alpha;
-    transmittance *= 1.0 - cirrusDeck.alpha;
+    transmittance = compositeCloudDeck(&result, cirrusDeck, transmittance);
   }
 //>>endif
   return result;
@@ -249,7 +246,6 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     vec2<f32>(0.0),
     vec2<f32>(1.0),
   );
-  let phasePixel = cbHalfPixel;
 //>>else
   if (halfResEnabled()) {
     let index = u32(cloud.frameCounter) & 15u;
@@ -260,19 +256,24 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let sceneColor = textureSample(colorTex, texSampler, uv);
   let sceneDepth = loadCloudSceneDepth(uv);
 //>>ifdef CLOUD_CHECKERBOARD_MARCH
-  // Decouple temporal jitter stride from the 2x2 Bayer cycle so all 4 subpixels
-  // inside a quarter-res quad share a coherent phase before advancing.
+  // Sampling only every other texel of the interleaved gradient turns its
+  // short spatial period into diagonal bands. Give each half pixel a stable
+  // rotation and advance it once per complete four-slot refresh.
   var raySamplePhase = 0.5;
   if ((u32(cloud.qualityFlags) & QF_JITTER) != 0u) {
-    let cbFrame = select(
-      0.0,
-      floor(cloud.frameCounter * 0.25),
-      (u32(cloud.qualityFlags) & QF_TEMPORAL) != 0u,
-    );
-    raySamplePhase = interleavedGradientNoise(phasePixel, cbFrame);
+    let cycle = select(0.0, floor(cloud.frameCounter * 0.25),
+      (u32(cloud.qualityFlags) & QF_TEMPORAL) != 0u);
+    // PCG RXS-M-XS gives adjacent pixels independent rotations.
+    let pixel = vec2<u32>(cbHalfPixel);
+    let state = (pixel.x + pixel.y * 65536u) * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    let phase = f32(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
+    raySamplePhase = fract(phase + cycle * 0.6180339887);
   }
+  cloudLightJitterPhase = cloudComputeSecondaryLightPhase(cbHalfPixel, floor(cloud.frameCounter * 0.25));
 //>>else
   let raySamplePhase = cloudRaySamplePhase(input.position.xy);
+  cloudLightJitterPhase = cloudComputeSecondaryLightPhase(input.position.xy, cloud.frameCounter);
 //>>endif
   let view = integrateCloudView(
     cloud.cameraPosition, getWorldRay(uv), sceneDepth,
@@ -305,6 +306,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 // Technique only — no source was copied.
 @fragment
 fn fragmentCloudMaskMain(input: VertexOutput) -> @location(0) f32 {
+  cloudLightJitterPhase = vec2<f32>(0.5, 0.0);
   let sceneDepth = loadCloudSceneDepth(input.uv);
   let view = integrateCloudView(
     cloud.cameraPosition, getWorldRay(input.uv), sceneDepth,
@@ -331,6 +333,7 @@ fn fragmentCloudPrimaryMain(input: VertexOutput) -> CloudPrimaryOutput {
     let offset = vec2<f32>(BAYER4[index], BAYER4[(index + 5u) & 15u]) - 0.5;
     uv += offset / max(cloud.resolution, vec2<f32>(1.0));
   }
+  cloudLightJitterPhase = cloudComputeSecondaryLightPhase(input.position.xy, cloud.frameCounter);
   let view = integrateCloudView(
     cloud.cameraPosition, getWorldRay(uv), loadCloudSceneDepth(uv),
     -cloud.encodedCameraHigh, -cloud.encodedCameraLow,

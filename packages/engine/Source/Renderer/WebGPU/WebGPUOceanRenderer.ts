@@ -5,14 +5,6 @@
  * @private
  */
 import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
-import {
-  makeBindGroupLayout,
-  uniformBuffer,
-  storageBuffer,
-  texture as textureEntry,
-  sampler as samplerEntry,
-  Stage,
-} from "./WebGPUBindGroupLayoutHelpers.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import {
   N,
@@ -34,6 +26,7 @@ import { isSceneFBMrtMode } from "./WebGPUSceneFBTargetHelpers.js";
 import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
 import { resolveOceanHydroFlowBuffer } from "./WebGPUHydroFlowBuffer.js";
 import { dispatchOceanSpindriftAndWakes } from "./WebGPUOceanSpindriftAndWakes.js";
+import { dispatchOceanShoreRibbons } from "./WebGPUOceanShoreRibbons.js";
 import {
   hasOceanRenderStateChanged,
   isOceanShaderF16Active,
@@ -44,12 +37,12 @@ import {
 } from "./WebGPUOceanLifecycle.js";
 import {
   buildOceanSurfacePipelineDescriptor,
+  createOceanRenderLayouts,
   initializeOceanDraw,
   prepareOceanRenderBindGroupAndCamera,
   preparePlanarOceanDrawCommand,
   requestOceanComputePipelines,
   tryResolveOceanRenderPipeline,
-  writeOceanAtmoUniformBlock,
 } from "./WebGPUOceanPipelineSetup.js";
 import { dispatchUnderwaterVolumeGodRays } from "./WebGPUUnderwaterVolumePass.js";
 import { dispatchCoastalShallowWaterCompute } from "./WebGPUShallowWaterCompute.js";
@@ -87,52 +80,10 @@ import {
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
 
 const scratchAnchorEnc = { high: new Cartesian3(), low: new Cartesian3() };
-
-function createOceanRenderLayouts(device: GPUDevice, cache: OceanCache): void {
-  cache.renderBindGroupLayout = makeBindGroupLayout(
-    device,
-    "Ocean render BGL",
-    [
-      uniformBuffer(0, Stage.VERTEX_FRAGMENT),
-      uniformBuffer(1, Stage.VERTEX_FRAGMENT),
-      textureEntry(2, Stage.VERTEX_FRAGMENT, {
-        sampleType: "float",
-        viewDimension: "2d-array",
-      }),
-      samplerEntry(3, Stage.VERTEX_FRAGMENT, "filtering"),
-      textureEntry(4, Stage.VERTEX_FRAGMENT, {
-        sampleType: "float",
-        viewDimension: "2d-array",
-      }),
-      textureEntry(5, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
-      textureEntry(6, Stage.VERTEX_FRAGMENT, {
-        sampleType: "unfilterable-float",
-      }),
-      textureEntry(7, Stage.VERTEX_FRAGMENT, {
-        sampleType: "float",
-        viewDimension: "2d-array",
-      }),
-      storageBuffer(8, Stage.VERTEX_FRAGMENT, { readOnly: true }),
-      uniformBuffer(9, Stage.VERTEX_FRAGMENT),
-      textureEntry(10, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
-      textureEntry(11, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
-      textureEntry(14, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
-      textureEntry(15, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
-      storageBuffer(16, Stage.FRAGMENT, { readOnly: true }),
-      uniformBuffer(17, Stage.VERTEX_FRAGMENT),
-      textureEntry(18, Stage.VERTEX_FRAGMENT, {
-        sampleType: "float",
-        viewDimension: "2d-array",
-      }),
-      textureEntry(19, Stage.FRAGMENT, { sampleType: "float" }),
-      textureEntry(20, Stage.FRAGMENT, { sampleType: "float" }),
-      samplerEntry(21, Stage.FRAGMENT, "filtering"),
-    ],
-  );
-  cache.renderPipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [cache.renderBindGroupLayout],
-  });
-}
+const scratchInitBuf = new ArrayBuffer(80);
+const scratchInitU32 = new Uint32Array(scratchInitBuf);
+const scratchInitF32 = new Float32Array(scratchInitBuf);
+const scratchTwiddleU32 = new Uint32Array([N, LOG2N, 0, 0]);
 
 function initializeOceanResources(
   context: CesiumGraphicsContext,
@@ -516,9 +467,9 @@ function updateWebGPUOcean(
     }
     if (!skipComputeStep) {
       if (bake) {
-        const initBuf = new ArrayBuffer(80);
-        const iu = new Uint32Array(initBuf);
-        const iff = new Float32Array(initBuf);
+        const initBuf = scratchInitBuf;
+        const iu = scratchInitU32;
+        const iff = scratchInitF32;
         iu[0] = N;
         iu[1] = CASCADE_COUNT;
         iff[2] = cL0;
@@ -549,12 +500,14 @@ function updateWebGPUOcean(
           0,
           initBuf,
         );
+        scratchTwiddleU32[0] = N;
+        scratchTwiddleU32[1] = LOG2N;
         writeOceanBufferHazardSafe(
           device,
           frameEncoder,
           cache.twiddleParamsBuffer!,
           0,
-          new Uint32Array([N, LOG2N, 0, 0]),
+          scratchTwiddleU32,
         );
       }
 
@@ -685,6 +638,14 @@ function updateWebGPUOcean(
     }
   }
 
+  // A culled CDLOD draw can still have compute work in the encoder.
+  markOceanEncoderUse(
+    binding,
+    context,
+    drawEncoder,
+    !pausedSceneTime && !skipHighOrbitFft && !!frameEncoder,
+  );
+
   // ── Compute chain ──
   if (!skipComputeStep) {
     const enc =
@@ -701,8 +662,9 @@ function updateWebGPUOcean(
         device,
         context as WebGPUContext,
         p,
-        time,
-        cache.frameNumber,
+        frameState,
+        draw,
+        frameEncoder,
       );
     }
     if (bake) {
@@ -719,6 +681,31 @@ function updateWebGPUOcean(
     cache.hasValidBake = true;
     cache.lastDispatchedTime = time;
     cache.lastDispatchedKernel = activeKernel;
+  } else if (p.skyCloudReflectionProbe === true) {
+    // A paused wave clock can still see a changed cloud atlas or a newly
+    // compiled reflection pipeline. Leave the FFT and its history alone.
+    let privateEncoder: GPUCommandEncoder | undefined;
+    const paused: { pass?: GPUComputePassEncoder } = {};
+    recordOceanReflectionProbeInPass(
+      () => {
+        const enc =
+          frameEncoder ?? (privateEncoder = device.createCommandEncoder());
+        paused.pass = enc.beginComputePass({
+          label: "Ocean paused sky refresh",
+        });
+        return paused.pass;
+      },
+      device,
+      context as WebGPUContext,
+      p,
+      frameState,
+      draw,
+      frameEncoder,
+    );
+    paused.pass?.end();
+    if (privateEncoder) {
+      device.queue.submit([privateEncoder.finish()]);
+    }
   }
 
   cache.frameNumber++;
@@ -759,6 +746,7 @@ function updateWebGPUOcean(
   }
   dispatchCoastalShallowWaterCompute(device, cache, wgpuContext, p);
   dispatchOceanSpindriftAndWakes(device, cache, wgpuContext, p, frameState);
+  dispatchOceanShoreRibbons(device, cache, wgpuContext, p, frameState, draw);
   draw._atmoSource = p;
   cache._atmoSource = p;
   cache.coastalNightGlowIntensity = p._coastalNightGlowIntensity ?? 0.0;
@@ -830,6 +818,9 @@ function updateWebGPUOcean(
     draw.oceanAtmoData ??
     cache.oceanAtmoData ??
     (draw.oceanAtmoData = new Float32Array(OCEAN_ATMO_UNIFORM_FLOATS));
+  (draw as { _linearHdr?: boolean })._linearHdr =
+    frameState.unifiedLinearHdr === true &&
+    frameState.highDynamicRange === true;
   packOceanAtmosphereUniforms(
     wgpuContext.uniformState,
     wgpuContext,
@@ -846,7 +837,6 @@ function updateWebGPUOcean(
     ad,
     frameEncoder !== null,
   );
-  void writeOceanAtmoUniformBlock;
 
   // ── Draw command ──
   const activePipeline =
@@ -877,12 +867,6 @@ function updateWebGPUOcean(
       draw,
     );
     if (cdlodCmd) {
-      markOceanEncoderUse(
-        binding,
-        context,
-        drawEncoder,
-        !pausedSceneTime && !skipHighOrbitFft && !!frameEncoder,
-      );
       frameState.oceanFftActive = true;
       frameState.commandList.push(cdlodCmd);
     }
@@ -894,12 +878,6 @@ function updateWebGPUOcean(
     wgpuContext,
     draw,
     activePipeline,
-  );
-  markOceanEncoderUse(
-    binding,
-    context,
-    drawEncoder,
-    !pausedSceneTime && !skipHighOrbitFft && !!frameEncoder,
   );
   frameState.oceanFftActive = true;
   frameState.commandList.push(command);

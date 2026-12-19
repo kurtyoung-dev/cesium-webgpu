@@ -501,10 +501,17 @@ test("visible and shadow WGSL both use the same oblate shell intersections", () 
   assert.match(shader, /planetPolarRadius:\s*f32/);
   assert.match(shader, /cameraGeodeticHeight:\s*f32/);
   assert.match(visibleMarch, /rayEllipsoidIntersectRTE\(/);
-  assert.match(visibleMarch, /rayEllipsoidIntersect\(rayOrigin/);
+  // Both A/B branches share one shell origin and direction; without regional
+  // coverage the origin is the ray's own.
+  assert.match(visibleMarch, /let shellOrigin = rayOrigin;/);
   assert.match(
     visibleMarch,
-    /let cameraAltitude = cloud\.cameraGeodeticHeight;/,
+    /rayEllipsoidIntersect\(shellOrigin, shellDir, innerAxes\)/,
+  );
+  // A perspective camera is classified by the CPU's geodetic height.
+  assert.match(
+    visibleMarch,
+    /let below = select\(cloud\.cameraGeodeticHeight < effDeckBottom,/,
   );
   assert.doesNotMatch(visibleMarch, /raySphereIntersect/);
   assert.doesNotMatch(visibleMarch, /rteRadialDistance/);

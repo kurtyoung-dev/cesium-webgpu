@@ -2,7 +2,18 @@
 import CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";
 import CloudUpscaleWGSL from "../../Shaders/WebGPU/Environment/CloudUpscale.js";
 import { makeBindGroupLayout } from "./WebGPUBindGroupLayoutHelpers.js";
-import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import { ShaderDefineHi, ShaderSourceId } from "./WebGPUShaderDefines.js";
+import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+
+const cloudAuxModuleCaches = new WeakMap<GPUDevice, WebGPUShaderModuleCache>();
+function getCloudAuxModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+  let c = cloudAuxModuleCaches.get(device);
+  if (!c) {
+    c = new WebGPUShaderModuleCache(device);
+    cloudAuxModuleCaches.set(device, c);
+  }
+  return c;
+}
 import {
   CLOUD_SHADOW_CASCADE_COUNT,
   CLOUD_SHADOW_CASCADE_STRIDE_FLOATS,
@@ -65,7 +76,6 @@ import {
   shouldRebuildForDevice,
 } from "./WebGPUDeviceInvalidationBus.js";
 import { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";
-import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
 
 export { clearCloudCompositeBindGroupCaches };
 
@@ -685,6 +695,35 @@ export function beginCloudFrameAttempt(
   return attempt;
 }
 
+/** Builds the full-resolution cloud composite descriptor for the target format. */
+export function cloudUpscalePipelineDescriptor(
+  device: GPUDevice,
+  bindGroupLayout: GPUBindGroupLayout,
+  canvasFormat: GPUTextureFormat,
+): GPURenderPipelineDescriptor {
+  const module = getCloudAuxModuleCache(device).getOrCreate(
+    ShaderSourceId.PROCEDURAL_CLOUDS,
+    CloudUpscaleWGSL,
+    0,
+    "CloudUpscale shader",
+    0x43555053,
+  );
+  return {
+    label: "CloudUpscale pipeline",
+    layout: device.createPipelineLayout({
+      label: "CloudUpscale pipeline layout",
+      bindGroupLayouts: [bindGroupLayout],
+    }),
+    vertex: { module, entryPoint: "vertexMain" },
+    fragment: {
+      module,
+      entryPoint: "fragmentMain",
+      targets: [{ format: canvasFormat }],
+    },
+    primitive: { topology: "triangle-list" },
+  };
+}
+
 /**
  * Asynchronously warms cloud temporal resolve and upscale render pipelines via
  * `createRenderPipelineAsync` when available on `device`.
@@ -699,10 +738,13 @@ export function warmCloudTemporalPipelinesAsync(
   }
   const tasks: Promise<unknown>[] = [];
   if (!cache.temporalPipeline && cache.temporalBindGroupLayout) {
-    const resolveModule = device.createShaderModule({
-      label: "CloudTemporalResolve shader",
-      code: preprocess(CloudTemporalResolveWGSL, 0, 0),
-    });
+    const resolveModule = getCloudAuxModuleCache(device).getOrCreate(
+      ShaderSourceId.PROCEDURAL_CLOUDS,
+      CloudTemporalResolveWGSL,
+      0,
+      "CloudTemporalResolve shader",
+      0x43545231,
+    );
     tasks.push(
       device
         .createRenderPipelineAsync({
@@ -731,26 +773,14 @@ export function warmCloudTemporalPipelinesAsync(
     (!cache.upscalePipeline || cache.upscalePipelineFormat !== canvasFormat) &&
     cache.upscaleBindGroupLayout
   ) {
-    const upscaleModule = device.createShaderModule({
-      label: "CloudUpscale shader",
-      code: CloudUpscaleWGSL,
-    });
+    const descriptor = cloudUpscalePipelineDescriptor(
+      device,
+      cache.upscaleBindGroupLayout,
+      canvasFormat,
+    );
     tasks.push(
       device
-        .createRenderPipelineAsync({
-          label: "CloudUpscale pipeline",
-          layout: device.createPipelineLayout({
-            label: "CloudUpscale pipeline layout",
-            bindGroupLayouts: [cache.upscaleBindGroupLayout],
-          }),
-          vertex: { module: upscaleModule, entryPoint: "vertexMain" },
-          fragment: {
-            module: upscaleModule,
-            entryPoint: "fragmentMain",
-            targets: [{ format: canvasFormat }],
-          },
-          primitive: { topology: "triangle-list" },
-        })
+        .createRenderPipelineAsync(descriptor)
         .then((p) => {
           if (
             !cache.upscalePipeline ||
@@ -861,7 +891,7 @@ export function createCloudLateExecutor(
   planIdentity: object,
   runLate: typeof runCloudLateCompositeAndShadow,
 ): PreparedCloudFrame["executeLate"] {
-  return (colorTextureView, depthTextureView, outputView, encoder) => {
+  return (colorTextureView, depthTextureView, outputView, encoder, fog) => {
     const spatialDraw = spatialFamily?.forEncoder(encoder, colorTextureView);
     if (spatialFamily && !spatialDraw) {
       return false;
@@ -888,6 +918,7 @@ export function createCloudLateExecutor(
       marchPipeline,
       attemptView,
       planIdentity,
+      fog,
     );
   };
 }

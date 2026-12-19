@@ -541,7 +541,7 @@ test("5 (mutant): a water function moved outside its ifdef is DETECTED", () => {
   // The stochastic-wave helper opens the enhanced-only helper block; moving the
   // block's `//>>ifdef` below it leaks one function body into every default variant.
   const opener =
-    "//>>ifdef ENHANCED_OCEAN\n// Evaluates a zero-SFU (pure ALU triangle-quintic)";
+    "//>>ifdef ENHANCED_OCEAN\n// Evaluates a multi-directional stochastic";
   assert.equal(terrain.split(opener).length - 1, 1, "mutation anchor");
   const fnEnd = terrain.indexOf("\n}\n", terrain.indexOf(opener)) + 3;
   const mutant =

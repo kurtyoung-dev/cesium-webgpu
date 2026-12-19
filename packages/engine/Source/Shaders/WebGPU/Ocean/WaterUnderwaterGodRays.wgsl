@@ -6,7 +6,7 @@
 //     Snell-refracted solar direction (eta = 1.0 / 1.333), multi-cascade wave-slope
 //     focal caustic convergence gated by cloud transmittance, two-leg Jerlov
 //     Beer-Lambert extinction, and Henyey-Greenstein (g = 0.76) forward scattering.
-//   - upsampleUnderwaterGodRaysBilateralMain: full-resolution 2x2 bilateral tent
+//   - upsampleUnderwaterGodRaysBilateralMain: full-resolution 3x3 Gaussian bilateral
 //     upsample weighted by exp(-|zFull - zTap| / max(sigmaZ, 0.05 * zFull)) so
 //     foreground coral, hull, and ROV silhouettes never suffer quarter-res halos.
 
@@ -70,6 +70,7 @@ struct UnderwaterGodRayParams {
 const MARCH_STEPS: u32 = 12u;
 const WATER_INV_IOR: f32 = 0.75018755;
 const FOUR_PI: f32 = 12.56637061;
+const GAUSS_INV_TWO_SIGMA2: f32 = 0.55401662;
 
 fn fmax(a: f32, b: f32) -> f32 {
   return select(b, a, a > b);
@@ -147,29 +148,42 @@ fn readLinearSceneDepth(uv: vec2<f32>) -> f32 {
   if (params.depthMode == 3u) {
     return select(fallbackZ, fclamp(sampleVal.x, 0.1, 400.0), sampleVal.x > 0.0);
   }
+  let nearP = fmax(params.sliceNear, 1.0e-4);
+  let farP = fmax(params.sliceFar, nearP + 1.0);
+  if (params.depthMode == 4u) {
+    let rgb8Rev = fclamp(
+      sampleVal.x + sampleVal.y * (1.0 / 255.0) + sampleVal.z * (1.0 / 65025.0),
+      0.0,
+      1.0
+    );
+    let revRaw = select(rgb8Rev, fclamp(sampleVal.x, 0.0, 1.0), sampleVal.w < 0.5);
+    if (revRaw <= 1.0e-7) {
+      return 400.0;
+    }
+    let ratio = nearP / farP;
+    let zRev = nearP / fmax(ratio + revRaw * (1.0 - ratio), 1.0e-12);
+    return fclamp(zRev, 0.1, 400.0);
+  }
   let packedSum = sampleVal.x + sampleVal.y + sampleVal.z + sampleVal.w;
   if (packedSum <= 1.0e-6) {
-    return fallbackZ;
+    return select(fallbackZ, 400.0, params.depthMode == 2u);
   }
   let rawDepth = fclamp(
     sampleVal.x + sampleVal.y * (1.0 / 255.0) + sampleVal.z * (1.0 / 65025.0),
     0.0,
     1.0
   );
-  let nearP = fmax(params.sliceNear, 1.0e-4);
-  let farP = fmax(params.sliceFar, nearP + 1.0);
   if (params.depthMode == 2u) {
-    let span = farP - nearP + 1.0;
-    let logApprox = expApprox(rawDepth * fmin(span * 0.001, 12.0));
-    return fclamp((logApprox - 1.0) + nearP, 0.1, 400.0);
-  }
-  if (params.depthMode == 4u) {
-    let ratio = nearP / farP;
-    let zRev = nearP / fmax(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
-    return fclamp(zRev, 0.1, 400.0);
+    let span = fmax((farP - nearP) + 1.0, 1.0);
+    let zLog = pow(span, rawDepth) - 1.0 + nearP;
+    return fclamp(zLog, 0.1, 400.0);
   }
   let zHyp = (nearP * farP) / fmax(farP - rawDepth * (farP - nearP), 1.0e-5);
   return fclamp(zHyp, 0.1, 400.0);
+}
+
+fn evaluateIgnJitter(px: u32, py: u32) -> f32 {
+  return fract(52.9829189 * fract(0.06711056 * f32(px) + 0.00583715 * f32(py)));
 }
 
 fn wrapCoord(c: i32, size: i32) -> i32 {
@@ -189,11 +203,12 @@ fn sampleCascadeFocalDivergence(
   let v = (northM / safeL + params.uvOffsetY) * f32(sizeI);
   let ix = wrapCoord(i32(floor(u)), sizeI);
   let iy = wrapCoord(i32(floor(v)), sizeI);
-  let sxP = textureLoad(WaveSlopeArray, vec2<i32>(wrapCoord(ix + 1, sizeI), iy), layer, 0).x;
-  let sxM = textureLoad(WaveSlopeArray, vec2<i32>(wrapCoord(ix - 1, sizeI), iy), layer, 0).x;
-  let syP = textureLoad(WaveSlopeArray, vec2<i32>(ix, wrapCoord(iy + 1, sizeI)), layer, 0).y;
-  let syM = textureLoad(WaveSlopeArray, vec2<i32>(ix, wrapCoord(iy - 1, sizeI)), layer, 0).y;
-  let invTwoDx = f32(sizeI) / (2.0 * safeL);
+  let stepI = select(1, 2, sizeI >= 128);
+  let sxP = textureLoad(WaveSlopeArray, vec2<i32>(wrapCoord(ix + stepI, sizeI), iy), layer, 0).x;
+  let sxM = textureLoad(WaveSlopeArray, vec2<i32>(wrapCoord(ix - stepI, sizeI), iy), layer, 0).x;
+  let syP = textureLoad(WaveSlopeArray, vec2<i32>(ix, wrapCoord(iy + stepI, sizeI)), layer, 0).y;
+  let syM = textureLoad(WaveSlopeArray, vec2<i32>(ix, wrapCoord(iy - stepI, sizeI)), layer, 0).y;
+  let invTwoDx = f32(sizeI) / (2.0 * f32(stepI) * safeL);
   return -((sxP - sxM) + (syP - syM)) * invTwoDx;
 }
 
@@ -205,10 +220,10 @@ fn evaluateWaveFocalCaustic(eastM: f32, northM: f32, depthBelowSurface: f32) -> 
   let curv0 = sampleCascadeFocalDivergence(eastM, northM, params.cascadeL0, 0, sizeI);
   let curv1 = sampleCascadeFocalDivergence(eastM, northM, params.cascadeL1, 1, sizeI);
   let curv2 = sampleCascadeFocalDivergence(eastM, northM, params.cascadeL2, 2, sizeI);
-  let effectiveCurv = curv0 * 0.55 + curv1 * 0.30 + curv2 * 0.15;
+  let effectiveCurv = curv0 * 0.42 + curv1 * 0.36 + curv2 * 0.22;
   let focalDepth = fmin(depthBelowSurface, 18.0) * (1.0 - WATER_INV_IOR);
   let convergence = effectiveCurv * focalDepth * params.causticStrength;
-  let rawGain = fclamp(1.0 / fmax(1.0 - convergence, 0.22), 0.18, 4.5);
+  let rawGain = fclamp(1.0 / fmax(1.0 - convergence, 0.34), 0.25, 2.95);
   return 1.0 + (rawGain - 1.0) * fclamp(params.cloudTransmittance, 0.0, 1.0);
 }
 
@@ -264,9 +279,9 @@ fn marchUnderwaterGodRaysMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let downCos = fmax(-v3dot(refractedSunDown, upDir), 0.18);
 
   let cosGamma = v3dot(rayDir, -refractedSunDown);
-  let hgPhase = evaluateHgPhase(cosGamma, params.hgAnisotropyG);
+  let hgPhase = 0.65 * evaluateHgPhase(cosGamma, params.hgAnisotropyG) + 0.35 * evaluateHgPhase(cosGamma, 0.22);
   let sigma = jerlovSigmaRgb(params.jerlovType);
-  let scatterCoeff = vec3<f32>(0.045, 0.115, 0.155) + sigma * 0.22;
+  let scatterCoeff = vec3<f32>(0.085, 0.215, 0.285) + sigma * 0.32;
 
   let rayUp = v3dot(rayDir, upDir);
   let ceilingHitDist = select(
@@ -280,9 +295,10 @@ fn marchUnderwaterGodRaysMain(@builtin(global_invocation_id) gid: vec3<u32>) {
   let northDir = vec3<f32>(params.northX, params.northY, params.northZ);
   let sunFlux = fclamp(sunElev + 0.05, 0.0, 1.0) * params.sunIntensity * cloudT;
 
+  let ign = evaluateIgnJitter(gid.x, gid.y);
   var shaftRgb = vec3<f32>(0.0, 0.0, 0.0);
   for (var s: u32 = 0u; s < MARCH_STEPS; s = s + 1u) {
-    let tRay = (f32(s) + 0.5) * dt;
+    let tRay = (f32(s) + 0.32 + 0.36 * ign) * dt;
     let samplePos = rayDir * tRay;
     let depthBelowSurface = fmax(params.seaSurfaceRelCamY - v3dot(samplePos, upDir), 0.0);
     let dCeiling = depthBelowSurface / downCos;
@@ -290,8 +306,11 @@ fn marchUnderwaterGodRaysMain(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hitEast = v3dot(waterplaneHit, eastDir);
     let hitNorth = v3dot(waterplaneHit, northDir);
     let causticGain = evaluateWaveFocalCaustic(hitEast, hitNorth, depthBelowSurface);
+    let upperColumn = expApprox(-depthBelowSurface * 0.08);
+    let shaftGain = causticGain * (0.76 + 0.56 * upperColumn * fclamp(causticGain - 0.85, 0.0, 1.50));
+    let vertAtten = expApprox(-depthBelowSurface * 0.025);
     let twoLegExtinction = expVec3(-sigma * (dCeiling + tRay));
-    let stepRadiance = scatterCoeff * twoLegExtinction * (sunFlux * hgPhase * causticGain * dt);
+    let stepRadiance = scatterCoeff * twoLegExtinction * (sunFlux * hgPhase * shaftGain * vertAtten * dt);
     shaftRgb = shaftRgb + stepRadiance;
   }
 
@@ -313,10 +332,14 @@ fn upsampleUnderwaterGodRaysBilateralMain(@builtin(global_invocation_id) gid: ve
   let qMaxY = iclamp(i32(params.quarterH) - 1, 0, 16384);
   let qfX = uv.x * f32(params.quarterW) - 0.5;
   let qfY = uv.y * f32(params.quarterH) - 0.5;
-  let baseX = i32(floor(qfX));
-  let baseY = i32(floor(qfY));
-  let fracX = qfX - floor(qfX);
-  let fracY = qfY - floor(qfY);
+  let centerX = i32(floor(qfX + 0.5));
+  let centerY = i32(floor(qfY + 0.5));
+  let dxM = qfX - f32(centerX - 1);
+  let dx0 = qfX - f32(centerX);
+  let dxP = qfX - f32(centerX + 1);
+  let wxM = exp(-dxM * dxM * GAUSS_INV_TWO_SIGMA2);
+  let wx0 = exp(-dx0 * dx0 * GAUSS_INV_TWO_SIGMA2);
+  let wxP = exp(-dxP * dxP * GAUSS_INV_TWO_SIGMA2);
   let depthDenom = fmax(params.depthSigmaM, 0.05 * zFull);
 
   var accumRgb = vec3<f32>(0.0, 0.0, 0.0);
@@ -324,12 +347,13 @@ fn upsampleUnderwaterGodRaysBilateralMain(@builtin(global_invocation_id) gid: ve
   var bestDiff: f32 = 1.0e9;
   var nearestRgb = vec3<f32>(0.0, 0.0, 0.0);
 
-  for (var dy: i32 = 0; dy < 2; dy = dy + 1) {
-    let wy = select(1.0 - fracY, fracY, dy == 1);
-    let tapY = iclamp(baseY + dy, 0, qMaxY);
-    for (var dx: i32 = 0; dx < 2; dx = dx + 1) {
-      let wx = select(1.0 - fracX, fracX, dx == 1);
-      let tapX = iclamp(baseX + dx, 0, qMaxX);
+  for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
+    let dY = qfY - f32(centerY + oy);
+    let wy = exp(-dY * dY * GAUSS_INV_TWO_SIGMA2);
+    let tapY = iclamp(centerY + oy, 0, qMaxY);
+    for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
+      let wx = select(select(wx0, wxP, ox > 0), wxM, ox < 0);
+      let tapX = iclamp(centerX + ox, 0, qMaxX);
       let tap = textureLoad(GodRayQuarterTex, vec2<i32>(tapX, tapY), 0);
       let tapRgb = vec3<f32>(tap.x, tap.y, tap.z);
       let zDiff = abs(zFull - tap.w);

@@ -44,10 +44,17 @@
 // of a threshold) or a point metric (the gate evaluated at one order
 // statistic) — never a field mean.
 
+import {
+  runtime,
+  vec,
+  vec4,
+} from "./cloud-spatial-proxy-consumer-wgsl-eval.mjs";
+import { readEngineShader } from "./lib/engine-shader-source.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { compileFunction } from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -84,8 +91,17 @@ const RESOURCES_TS =
 const TWIN_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudDensityDomain.ts";
 
-const fogSource = read(FOG_WGSL);
+const fogSource =
+  read(FOG_WGSL) +
+  "\n" +
+  readEngineShader("Shaders/WebGPU/Compute/VolumetricFogIntegration.wgsl");
 const domainSource = read(DOMAIN_WGSL);
+const solarSource = read(
+  "packages/engine/Source/Shaders/WebGPU/Environment/CloudSolarLighting.wgsl",
+);
+const ellipsoidSource = read(
+  "packages/engine/Source/Shaders/WebGPU/Environment/CloudRayEllipsoid.wgsl",
+);
 const resourcesSource = read(RESOURCES_TS);
 const twinSource = read(TWIN_TS);
 
@@ -394,7 +410,7 @@ test("the fog compute module is composed with the shared domain chunk", () => {
   );
   assert.match(
     resourcesSource,
-    /const VOLUMETRIC_FOG_COMPUTE_SOURCE = `\$\{CloudDensityDomainWGSL\}\\n\$\{VolumetricFogComputeSource\}`;/,
+    /const VOLUMETRIC_FOG_COMPUTE_SOURCE = `\$\{CloudDensityDomainWGSL\}\\n\$\{CloudRayEllipsoidWGSL\}\\n\$\{CloudSolarLightingWGSL\}\\n\$\{VolumetricFogComputeSource\}\\n\$\{VolumetricFogIntegrationSource\}`;/,
   );
   // ... and the composed string, not the bare one, is what reaches the cache.
   assert.match(
@@ -440,9 +456,29 @@ test("the composed source validates under naga, and the bare one does not", () =
       ),
     });
     assert.doesNotThrow(() =>
-      naga.validate_wgsl(`${domainSource}\n${fogSource}`),
+      naga.validate_wgsl(
+        `${domainSource}\n${ellipsoidSource}\n${solarSource}\n${fogSource}`,
+      ),
     );
-    assert.throws(() => naga.validate_wgsl(fogSource), /cloudCoverageGate/);
+    assert.throws(() =>
+      naga.validate_wgsl(`${ellipsoidSource}\n${solarSource}\n${fogSource}`),
+    );
+    assert.throws(
+      () =>
+        naga.validate_wgsl(`${domainSource}\n${ellipsoidSource}\n${fogSource}`),
+      /cloudSunVisibility/,
+    );
+    const gate = /\bfn\s+cloudCoverageGate\s*\(/gu;
+    assert.equal([...domainSource.matchAll(gate)].length, 1);
+    // Keep the other domain helpers available so Naga reaches the actual gate.
+    const withoutGate = domainSource.replace(gate, "fn absentCoverageGate(");
+    assert.throws(
+      () =>
+        naga.validate_wgsl(
+          `${withoutGate}\n${ellipsoidSource}\n${solarSource}\n${fogSource}`,
+        ),
+      /cloudCoverageGate/,
+    );
   })();
 });
 
@@ -488,4 +524,374 @@ test("the fog's cloud-shadow enable predicate is unchanged", () => {
     /const cloudsEnabled =\n\s*volColl\?\.renderMode === 1 &&\n\s*vol\?\.enabled === true &&\n\s*\(vol\?\.cloudCoverage \?\? 0\) > 0;/,
   );
   assert.match(rendererSource, /r\.paramsData\[72\] = cloudShadowEnable;/);
+});
+
+test("fog packs WGS84 cloud axes or the custom globe's inscribed sphere", () => {
+  const source = read(
+    "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts",
+  );
+  const range = (start, end) => {
+    const a = source.indexOf(start),
+      b = source.indexOf(end, a);
+    assert.ok(a >= 0 && b > a);
+    return source.slice(a, b + end.length);
+  };
+  const pack = compileFunction(
+    [
+      range("const innerRadius =", "r.paramsData[47] = innerRadius;"),
+      range(
+        "const cloudShellRadii =",
+        "r.paramsData[71] = customCloudRadius ?? CLOUD_SHADOW_WGS84_B;",
+      ),
+      range("r.paramsData[127] =", "CLOUD_SHADOW_WGS84_A;"),
+    ].join("\n"),
+    [
+      "scene",
+      "globeEllipsoid",
+      "r",
+      "CLOUD_SHADOW_WGS84_A",
+      "CLOUD_SHADOW_WGS84_B",
+    ],
+  );
+  const earth = { x: 6378137, y: 6378137, z: 6356752.3142451793 };
+  const oblate = { x: 2000000, y: 2000000, z: 1700000 };
+  const triaxial = { x: 2200000, y: 1300000, z: 1700000 };
+  const sphere = { x: 1500000, y: 1500000, z: 1500000 };
+  const globeAt = (radii) => ({ globe: { ellipsoid: { radii } } });
+  for (const [scene, oldGlobe, expected] of [
+    [globeAt(earth), { radii: earth }, [earth.x, earth.z]],
+    [undefined, undefined, [earth.x, earth.z]],
+    [{ ellipsoid: { radii: triaxial } }, undefined, [earth.x, earth.z]],
+    [globeAt(oblate), { radii: oblate }, [oblate.z, oblate.z]],
+    [globeAt(triaxial), { radii: triaxial }, [triaxial.y, triaxial.y]],
+    [globeAt(sphere), { radii: sphere }, [sphere.x, sphere.x]],
+    [globeAt(triaxial), undefined, [triaxial.y, triaxial.y]],
+    [
+      { globe: {}, ellipsoid: { radii: oblate } },
+      undefined,
+      [oblate.z, oblate.z],
+    ],
+  ]) {
+    const paramsData = new Float32Array(128);
+    pack(scene, oldGlobe, { paramsData }, earth.x, earth.z);
+    assert.deepEqual(
+      [paramsData[127], paramsData[71]],
+      expected.map(Math.fround),
+    );
+  }
+});
+
+test("a cloud opening transmits the same direct fraction to haze and water", () => {
+  function check(source) {
+    const { fogBeamTransmission, fogBeamScale } = runtime(
+      source,
+      { FOG_LINEAR_EXPOSURE: 0.2 },
+      ["fogBeamTransmission", "fogBeamScale"],
+    );
+    for (const t of [1, 0.9, 0.5, 0.4425, 0.25, 0.01]) {
+      const depth = -Math.log(t) / 0.04;
+      assert.ok(Math.abs(fogBeamTransmission(depth, 0.04, true) - t) < 1e-6);
+      assert.ok(
+        Math.abs(fogBeamTransmission(depth, 0.04, false) - Math.max(t, 0.35)) <
+          1e-6,
+      );
+    }
+    assert.equal(fogBeamScale(-1), 1);
+    assert.equal(fogBeamScale(0), 0);
+    assert.ok(Math.abs(fogBeamScale(22) - 4.4) < 1e-6);
+  }
+  check(fogSource);
+  for (const [term, mutant] of [
+    ["exp(-depth * absorption)", "exp(-depth * absorption * 2.25)"],
+    ["beam, shafts);", "beam, false && shafts);"],
+    ["intensity >= 0.0", "false && intensity >= 0.0"],
+  ]) {
+    const altered = fogSource.replace(term, mutant);
+    assert.notEqual(altered, fogSource);
+    assert.throws(() => check(altered));
+  }
+});
+
+test("fog preserves available highlight detail and passes HDR through", () => {
+  const composite = readEngineShader(
+    "Shaders/WebGPU/PostProcess/VolumetricFogComposite.wgsl",
+  );
+  function check(source) {
+    const u = { screenSize: vec4(1920, 1080, 1, 1) };
+    const { fogDisplayLight } = runtime(source, { u }, ["fogDisplayLight"]);
+    const out = (scene, scatter, t) => {
+      const x = scene * t + scatter;
+      const color = fogDisplayLight(
+        vec(x, x, x),
+        vec(scatter, scatter, scatter),
+      );
+      return color.x;
+    };
+    for (const t of [0, 0.1, 0.5, 0.9, 1]) {
+      for (const scene of [0, 0.3, 0.8, 1]) {
+        let prior = -1;
+        for (const f of [0, 0.5, 1, 1.25, 2, 5, 22]) {
+          const light = f * (1 - t);
+          const result = out(scene, light, t);
+          assert.ok(result >= prior - 1e-6 && result <= 1 + 1e-6);
+          if (scene * t + light <= 0.8 || light === 0) {
+            assert.ok(Math.abs(result - (scene * t + light)) < 1e-6);
+          }
+          assert.ok(result >= scene * t - 1e-6);
+          prior = result;
+        }
+      }
+    }
+    // Bright foreground and distant haze both retain highlight detail.
+    assert.ok(Math.abs(out(1, 0.1, 0.9) - 0.95) < 1e-6);
+    assert.ok(Math.abs(out(0, 1, 0) - 0.9) < 1e-6);
+    assert.ok(out(0.3, 0.9, 0.5) > out(0.3, 0.8, 0.5));
+    u.screenSize = vec4(1920, 1080, 1, 0);
+    assert.equal(out(4, 8, 0.5), 10);
+  }
+  check(composite);
+  const inert = composite.replace(
+    "if (u.screenSize.w",
+    "if (true || u.screenSize.w",
+  );
+  assert.notEqual(inert, composite);
+  assert.throws(() => check(inert));
+});
+
+// Hold phase, shadow and MS inputs fixed. Execute the actual fog bindings from
+// the camera-relative offset through each direct light, without sampling maps.
+test("each fog cell sees its own oblate horizon for both direct lights", () => {
+  const a = 6378137,
+    b = 6356752.314245179;
+  const f = Math.fround;
+  const u = {
+    cameraAndPlanet: vec4(a + 2500, 0, 0, f(b)),
+    cloudShellRTE: vec4(0, 0, 0, a),
+    altitudeCurvature: vec4(0, 0, 0, f(b)),
+  };
+  const globals = {
+    u,
+    __round: f,
+    __functions: { acos: Math.acos },
+    PI: f(Math.PI),
+    effectivePhaseSun: 0.5,
+    shaftContrast: 0.75,
+    sunMSGain: 2,
+    phaseMoon: 0.25,
+    moonMSGain: 2,
+  };
+  const scatter = fogSource
+    .split("fn lightScattering(")[1]
+    .split("var sourceRadiance")[0];
+  const bindings = [
+    "worldPos",
+    "sunDir",
+    "sunIntensity",
+    "sunVisibility",
+    "sunScatter",
+    "moonDir",
+    "moonScale",
+    "moonVisibility",
+    "moonScatter",
+  ]
+    .map((name) => {
+      const matches = scatter.match(
+        new RegExp("\\blet\\s+" + name + "\\s*=[^;]+;", "g"),
+      );
+      assert.equal(matches?.length, 1, name);
+      return matches[0];
+    })
+    .join("\n");
+  function program(body) {
+    const probe =
+      "fn fogDirect(froxelOffset: vec3<f32>) -> vec3<f32> {\n" +
+      body +
+      "\nreturn vec3<f32>(sunScatter, moonScatter, 0.0);\n}";
+    return runtime([solarSource, fogSource, probe].join("\n"), globals, [
+      "cloudShellAxes",
+      "cloudSolarDiskVisibility",
+      "cloudSunVisibility",
+      "fogDirect",
+    ]);
+  }
+  const { cloudSunVisibility } = program(bindings);
+  // Double-precision tangent to the ellipse in the plane of the local normal
+  // and the east axis. A high froxel still sees a light below horizontal.
+  for (const [polar, height] of [
+    [false, 1],
+    [true, 5],
+    [false, 5300],
+    [true, 12000],
+  ]) {
+    const r = polar ? b : a;
+    const point = polar ? vec(0, 0, f(r + height)) : vec(f(r + height), 0, 0);
+    const tangent = -Math.atan(Math.sqrt(height * (2 * r + height)) / a);
+    const at = (offset) => {
+      const s = f(Math.sin(tangent + offset)),
+        c = f(Math.cos(tangent + offset));
+      return cloudSunVisibility(point, polar ? vec(0, c, s) : vec(s, c, 0));
+    };
+    assert.equal(at(-0.006), 0);
+    assert.ok(Math.abs(at(0) - 0.5) < 0.06);
+    assert.ok(Math.abs(at(0.002325) - 0.8045) < 0.06);
+    assert.equal(at(0.006), 1);
+  }
+  function check(body) {
+    const { fogDirect } = program(body);
+    // Same camera and light directions for both froxels. Only the offset changes.
+    const low = f(Math.sin(-Math.PI / 180)),
+      east = f(Math.cos(Math.PI / 180));
+    for (const dark of ["sun", "moon"]) {
+      u.sunDirectionAndIntensity = vec4(
+        dark === "sun" ? low : -low,
+        east,
+        0,
+        2,
+      );
+      u.moonDirectionAndScale = vec4(dark === "moon" ? low : -low, east, 0, 3);
+      const near = fogDirect(vec(10 - 2500, 0, 0));
+      const high = fogDirect(vec(5300 - 2500, 0, 0));
+      assert.deepEqual([high.x, high.y], [1.5, 1.5]);
+      assert.deepEqual(
+        [near.x, near.y],
+        dark === "sun" ? [0, 1.5] : [1.5, 0],
+        dark + " occlusion",
+      );
+    }
+  }
+  check(bindings);
+  for (const light of ["sun", "moon"]) {
+    const call = new RegExp(
+      "cloudSunVisibility\\(\\s*worldPos\\s*,\\s*" + light + "Dir\\s*\\)",
+    );
+    const inert = bindings.replace(
+      call,
+      (x) => "select(1.0, " + x + ", false)",
+    );
+    assert.throws(() => check(inert), new RegExp(light + " occlusion"));
+  }
+});
+
+test("cheap fog shadow meets the same oblate midpoint at the sunward crossing", () => {
+  const major = 6378137.0,
+    minor = 6356752.314245179;
+  const surfaces = [];
+  function verify(
+    name,
+    latDegrees,
+    lonDegrees,
+    altitude,
+    deck,
+    sun,
+    axes = [major, minor],
+    offset = [0, 0, 0],
+  ) {
+    const [a, b] = axes,
+      lat = (latDegrees * Math.PI) / 180,
+      lon = (lonDegrees * Math.PI) / 180;
+    const height = (deck[0] + deck[1]) / 2;
+    const n = a / Math.sqrt(1 - (1 - (b * b) / (a * a)) * Math.sin(lat) ** 2);
+    const camera = [
+      (n + altitude) * Math.cos(lat) * Math.cos(lon),
+      (n + altitude) * Math.cos(lat) * Math.sin(lon),
+      ((n * b * b) / (a * a) + altitude) * Math.sin(lat),
+    ];
+    const high = camera.map(Math.fround),
+      low = camera.map((v, i) => Math.fround(v - high[i]));
+    const observer = {
+      __round: Math.fround,
+      u: {
+        cameraAndPlanet: vec4(...high, Math.fround(b)),
+        cloudShellRTE: vec4(...low, Math.fround(a)),
+        altitudeCurvature: vec4(0, 0, 0, Math.fround(b)),
+      },
+    };
+    const program = runtime(ellipsoidSource + "\n" + fogSource, observer, [
+      "cloudShellAxes",
+      "rayEllipsoidIntersectRTE",
+      "fogCloudMidpointDistance",
+    ]);
+    const ray = sun.map(Math.fround);
+    const t = program.fogCloudMidpointDistance(
+      vec(...offset),
+      vec(...ray),
+      height,
+    );
+    // Independent f64 quadratic in ECEF. Negative discriminants and behind-eye roots are daylight.
+    const solve = (shellA, shellB) => {
+      const radii = [shellA + height, shellA + height, shellB + height];
+      const o = camera.map((v, i) => (v + offset[i]) / radii[i]),
+        d = ray.map((v, i) => v / radii[i]);
+      const dot = (x, y) => x.reduce((sum, v, i) => sum + v * y[i], 0);
+      const A = dot(d, d),
+        B = dot(o, d),
+        C = dot(o, o) - 1,
+        disc = B * B - A * C;
+      if (disc < 0) return -1;
+      const roots = [(-B - Math.sqrt(disc)) / A, (-B + Math.sqrt(disc)) / A];
+      return roots.find((v) => v > 0) ?? -1;
+    };
+    const expected = solve(a, b);
+    assert.equal(t > 0, expected > 0, name + " forward hit");
+    if (t > 0)
+      assert.ok(
+        Math.abs(t - expected) < 6,
+        name + " ray distance " + t + " vs " + expected,
+      );
+    surfaces.push({ name, t, polarSphere: solve(b, b) });
+    return t;
+  }
+  const lat = 46.89654676258993,
+    lon = -11.313192016079402;
+  const suns = [
+    [0.10698021203279495, -0.9112369418144226, 0.3977468013763428],
+    [0.10499224811792374, -0.9114680886268616, 0.3977467715740204],
+  ];
+  for (const sun of suns)
+    for (const top of [4600, 10800]) {
+      assert.ok(verify("Irish wall", lat, lon, 650, [1350, top], sun) > 0);
+      assert.ok(
+        surfaces.at(-1).polarSphere < 0,
+        "the former polar sphere must miss the measured Irish sun rays",
+      );
+    }
+  assert.ok(
+    verify("above and outward", 90, 0, 9000, [1350, 4600], [0, 0, 1]) < 0,
+  );
+  assert.ok(
+    verify("above and inward", 90, 0, 9000, [1350, 4600], [0, 0, -1]) > 0,
+  );
+  assert.ok(verify("polar surface", 90, 0, 350, [1350, 4600], [0, 0, 1]) > 0);
+  assert.ok(
+    verify(
+      "grazing inbound",
+      0,
+      0,
+      3300,
+      [1350, 4600],
+      [-0.02, Math.sqrt(1 - 0.02 ** 2), 0],
+    ) > 0,
+  );
+  assert.ok(
+    verify(
+      "grazing miss",
+      0,
+      0,
+      3300,
+      [1350, 4600],
+      [-0.005, Math.sqrt(1 - 0.005 ** 2), 0],
+    ) < 0,
+  );
+  assert.ok(
+    verify(
+      "spherical fixture",
+      48,
+      -11,
+      350,
+      [1350, 4600],
+      suns[0],
+      [6000000, 6000000],
+      [1200, -50, 220],
+    ) > 0,
+  );
 });

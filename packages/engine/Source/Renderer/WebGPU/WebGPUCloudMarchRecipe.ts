@@ -1,6 +1,11 @@
 import CloudType from "../../Scene/CloudType.js";
 import { cloudRealizedPreviewSourceOff } from "./WebGPUCloudRealizedPreview.js";
-import { ShaderDefineExt, ShaderDefineHi } from "./WebGPUShaderDefines.js";
+import type { CloudCache } from "./WebGPUCloudCacheTypes.js";
+import {
+  ShaderDefineExt,
+  ShaderDefineExt2,
+  ShaderDefineHi,
+} from "./WebGPUShaderDefines.js";
 import {
   cloudMarchFeatureDefines,
   cloudMarchFeatureDefinesExt,
@@ -17,6 +22,93 @@ import {
   resolveCloudPreset,
   type CloudQualityConfigLike,
 } from "./WebGPUCloudTierPresets.js";
+
+/**
+ * Match the orbital branch in marchDeck for a selected single-deck clipmap.
+ * Its weather column replaces the resolved volume, even at a fixed grid size.
+ * Use the shader's packed inputs and selected specialization for that draw.
+ * @private
+ */
+export function cloudClipmapUsesOrbitalShortcut(
+  cache: Pick<
+    CloudCache,
+    "uniformData" | "selectedMarchDefinesHi" | "selectedMarchDefinesExt"
+  >,
+  clipmapData: Float32Array,
+): boolean {
+  const data = cache.uniformData;
+  return (
+    (cache.selectedMarchDefinesExt & ShaderDefineExt.CLOUD_REALIZED_PREVIEW) ===
+      0 &&
+    (cache.selectedMarchDefinesHi &
+      (ShaderDefineHi.CLOUD_WEATHER_VERTICAL |
+        ShaderDefineHi.CLOUD_WEATHER_POPULATIONS)) ===
+      0 &&
+    data[64] > 0.5 &&
+    clipmapData[33] <= 0.5 &&
+    (data[63] >= 210000 || clipmapData[57] >= Math.fround(0.99))
+  );
+}
+
+/** Resolve the Ext2 bits for both forecast and packed marches. @private */
+export function cloudMarchDefinesExt2(
+  cache: Pick<
+    CloudCache,
+    "linearHdrActive" | "toroidalClipmap" | "checkerboardActive"
+  > &
+    Partial<Pick<CloudCache, "uniformData" | "toroidalClipmapRequested">>,
+  checkerboard = cache.checkerboardActive,
+  forecastSinglePlanet?: boolean,
+): number {
+  let ext2 = cache.linearHdrActive ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0;
+  if (
+    cache.toroidalClipmapRequested !== false &&
+    cache.toroidalClipmap?.isReady
+  ) {
+    ext2 |= ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP;
+  }
+  if (checkerboard) {
+    ext2 |= ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH;
+    // The full-deck variant also fixes light-cone sampling. Here only
+    // density decisions shared by every sample in this frame are constant.
+    const required =
+      CLOUD_QF_NOISE_BAKED | CLOUD_QF_HIGH_PRECISION | CLOUD_QF_PLANET_DENSITY;
+    const flags = cache.uniformData?.[74] ?? 0;
+    const singlePlanet =
+      forecastSinglePlanet ??
+      (Number.isInteger(flags) &&
+        flags >= 0 &&
+        flags <= 0x7fffffff &&
+        (flags & (required | CLOUD_QF_MULTI_DECK)) === required);
+    if (
+      singlePlanet &&
+      (ext2 & ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !== 0
+    ) {
+      ext2 |= ShaderDefineExt2.CLOUD_SINGLE_PLANET;
+    }
+  }
+  return ext2;
+}
+
+/** The packed frame must also have a working half-resolution history. @private */
+export function cloudCheckerboardAllowed(
+  cache: Pick<CloudCache, "reconstructionEnabled" | "attachmentsEnabled">,
+  config: CloudVolumetricsConfig & {
+    cloudCheckerboardMarch?: boolean;
+    cloudSpatialHlod?: boolean;
+    cloudSpatialImpostor?: boolean;
+  },
+  captureRequested: boolean,
+): boolean {
+  return (
+    config.cloudCheckerboardMarch === true &&
+    !cache.reconstructionEnabled &&
+    !cache.attachmentsEnabled &&
+    config.cloudSpatialHlod !== true &&
+    config.cloudSpatialImpostor !== true &&
+    !(captureRequested && config.cloudReusePrimaryIntegral === true)
+  );
+}
 
 /** One cloud march shader and its color attachment. @private */
 export interface CloudMarchRecipe {
@@ -109,6 +201,7 @@ export function cloudMarchDefinesExt(
   emitDefinesHi: number,
   realizedSourceOff = false,
   singleDeckSpecialization = false,
+  definesExt2 = 0,
 ): number {
   const reverseZBit = features.reverseZDepth
     ? ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH
@@ -183,7 +276,10 @@ export function cloudMarchDefinesExt(
     return ShaderDefineExt.CLOUD_SINGLE_DECK_FULL;
   }
   if (
+    // The clipmap adds vortex and cirrus layers even with one authored deck.
+    // Its preview needs the ordinary view integration around the lit march.
     features.preview === true &&
+    (definesExt2 & ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) === 0 &&
     features.primaryReuseDefinesHi === undefined &&
     features.primaryReuseDefinesExt === undefined &&
     features.selectedDefinesHi === undefined &&
@@ -267,7 +363,12 @@ export function initialCloudMarchRecipe(
   config: CloudInitialMarchConfig,
   cameraHeightMeters: number,
   canvasFormat: GPUTextureFormat,
-  options?: { reverseZDepth?: boolean; singleDeckFull?: boolean },
+  options?: {
+    reverseZDepth?: boolean;
+    singleDeckFull?: boolean;
+    targets?: Pick<CloudCache, "linearHdrActive" | "toroidalClipmap">;
+    checkerboardEligible?: boolean;
+  },
 ): CloudMarchRecipe | null {
   if (
     config.cloudWeatherMaterials === true ||
@@ -297,22 +398,34 @@ export function initialCloudMarchRecipe(
   );
   const baked = preset.noiseSource === CloudNoiseSource.BAKED;
   const realizedSourceOff = cloudRealizedPreviewSourceOff(config);
-  // A progressive single-deck config forecasts its preview below, and a
-  // multi-deck config is never source-off, so progressive startup needs no
-  // test of its own here.
+  // A progressive request always uses preview lighting. If its active
+  // clipmap needs the ordinary view loop, never forecast a full specialization.
   const singleDeckFull =
-    options?.singleDeckFull === true ||
-    (config.cloudSingleDeckSpecialization === true &&
-      realizedSourceOff &&
-      baked &&
-      !preset.lightConeSampling);
+    config.cloudProgressiveStartup !== true &&
+    (options?.singleDeckFull === true ||
+      (config.cloudSingleDeckSpecialization === true &&
+        realizedSourceOff &&
+        baked &&
+        !preset.lightConeSampling));
   const revZExt =
     options?.reverseZDepth === true ? ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH : 0;
+  const halfRes = preset.renderResScale > 0 && preset.renderResScale < 1;
+  // Predict the target before noise is resident. Allocation still determines
+  // the actual frame's key, including any fallback to a full march.
+  const definesExt2 = options?.targets
+    ? cloudMarchDefinesExt2(
+        options.targets,
+        options.checkerboardEligible === true &&
+          halfRes &&
+          preset.temporalEnabled,
+        baked &&
+          config.cloudHighPrecision !== false &&
+          config.cloudMultiDeck !== true,
+      )
+    : 0;
   return {
-    format:
-      preset.renderResScale > 0 && preset.renderResScale < 1
-        ? "rgba16float"
-        : canvasFormat,
+    format: halfRes ? "rgba16float" : canvasFormat,
+    ...(definesExt2 !== 0 ? { definesExt2 } : {}),
     definesHi:
       (baked
         ? ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
@@ -323,7 +436,8 @@ export function initialCloudMarchRecipe(
         : 0),
     ...(baked &&
     config.cloudProgressiveStartup === true &&
-    config.cloudMultiDeck !== true
+    config.cloudMultiDeck !== true &&
+    (definesExt2 & ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) === 0
       ? {
           definesExt:
             ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |

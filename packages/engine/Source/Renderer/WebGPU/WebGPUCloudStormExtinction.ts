@@ -21,6 +21,18 @@ import {
   WGS84_POLAR_RADIUS,
 } from "./WebGPUCloudCacheTypes.js";
 import { createComputePipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+
+const stormExtModuleCaches = new WeakMap<GPUDevice, WebGPUShaderModuleCache>();
+function getStormExtModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+  let c = stormExtModuleCaches.get(device);
+  if (!c) {
+    c = new WebGPUShaderModuleCache(device);
+    stormExtModuleCaches.set(device, c);
+  }
+  return c;
+}
 
 export const STORM_EXT_XY = 64;
 export const STORM_EXT_Z = 16;
@@ -292,10 +304,13 @@ export class WebGPUCloudStormExtinction {
       return;
     }
     this._pipelineRequested = true;
-    const module = this.device.createShaderModule({
-      label: "CloudStormExtinctionVolume compute shader",
-      code: CloudStormExtinctionVolumeWGSL,
-    });
+    const module = getStormExtModuleCache(this.device).getOrCreate(
+      ShaderSourceId.PROCEDURAL_CLOUDS,
+      CloudStormExtinctionVolumeWGSL,
+      0,
+      "CloudStormExtinctionVolume compute shader",
+      0x43534558,
+    );
     createComputePipelinePreferAsync(
       this.device,
       {

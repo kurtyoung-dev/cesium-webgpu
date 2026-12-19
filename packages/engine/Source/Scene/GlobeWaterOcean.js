@@ -84,6 +84,7 @@ function GlobeWaterOcean(scene, globe) {
   this._jonswapFetchMeters = 120000.0;
   this._directionalSpreadExponent = 8.0;
   this._tideAtlas = undefined;
+  this._enableShorebreakRibbons = false;
   initGlobeWaterOceanCdlodFacade(this);
   initGlobeWaterOceanSynopticFacade(this);
 }
@@ -109,6 +110,26 @@ function prefetchGeoid(that) {
 }
 
 Object.defineProperties(GlobeWaterOcean.prototype, {
+  /**
+   * Enables opt-in instanced parametric curling shorebreak wave ribbons along
+   * exposed ocean beaches (`< 140 m` AGL). Default `false`.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {boolean}
+   * @default false
+   */
+  enableShorebreakRibbons: {
+    get: function () {
+      return this._enableShorebreakRibbons === true;
+    },
+    set: function (value) {
+      const next = value === true;
+      this._enableShorebreakRibbons = next;
+      if (defined(this._primitive)) {
+        this._primitive.enableShorebreakRibbons = next;
+      }
+    },
+  },
+
   /**
    * Enables or disables the FFT ocean surface. Default `false`. Enabling
    * lazily creates one {@link OceanSurfacePrimitive} and adds it to
@@ -160,6 +181,7 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
           coastalSweEnabled: this._coastalSweEnabled,
           coastalSweCellSizeMeters: this._coastalSweCellSizeM,
           coastalSweSolver: this._coastalSweSolver,
+          enableShorebreakRibbons: this._enableShorebreakRibbons,
           globe: this._globe ?? this._scene?.globe,
         });
         syncGlobeWaterOceanCdlodToPrimitive(this, this._primitive);

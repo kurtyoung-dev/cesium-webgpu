@@ -1,6 +1,5 @@
 /**
- * Pure utility functions extracted from Scene.js. These compute values from
- * scene state without side effects (except scratch variable reuse).
+ * Shared scene queries and frame preparation.
  *
  * @private
  */
@@ -11,6 +10,7 @@ import {
   JulianDate,
   Occluder,
 } from "@cesium/core";
+import Transforms from "../Core/Transforms.js";
 import SceneMode from "./SceneMode.js";
 import PrimitiveCollection from "./PrimitiveCollection.js";
 
@@ -42,6 +42,52 @@ function updateFrameNumber(scene, frameNumber, time) {
   const frameState = scene._frameState;
   frameState.frameNumber = frameNumber;
   frameState.time = JulianDate.clone(time, frameState.time);
+}
+
+/**
+ * Snapshot the active provider and central-body transform for all views of
+ * this frame before a lighting consumer can read the ephemeris.
+ *
+ * @param {Scene} scene Scene that owns the provider.
+ * @param {FrameState} frameState Frame shared by the views.
+ * @private
+ */
+function selectFrameEphemeris(scene, frameState) {
+  if (
+    (scene._activeCelestialEphemerisProvider !==
+      scene._celestialEphemerisProvider ||
+      scene._activeCelestialEphemerisProviderIsImplicit !==
+        scene._celestialEphemerisProviderIsImplicit) &&
+    scene._celestialEphemerisProviderSetFrameNumber !== frameState.frameNumber
+  ) {
+    scene._activeCelestialEphemerisProvider = scene._celestialEphemerisProvider;
+    scene._activeCelestialEphemerisProviderIsImplicit =
+      scene._celestialEphemerisProviderIsImplicit;
+  }
+
+  // The central-body transform is a documented override point. The
+  // Scene-owned Simon provider is Earth-fixed, so an override must retain
+  // the built-in Earth-fixed derivation instead of publishing those Earth
+  // coordinates as central-body coordinates. Snapshot the decision once
+  // per logical frame so a mid-frame override/restoration cannot split main,
+  // pick, and offscreen Views across two lineages. User-supplied providers
+  // remain authoritative ECEF inputs regardless of this override hook.
+  if (
+    scene._celestialEphemerisTransformFrameNumber !== frameState.frameNumber
+  ) {
+    scene._celestialEphemerisTransformFrameNumber = frameState.frameNumber;
+    const centralBodyTransform = Transforms.computeIcrfToCentralBodyFixedMatrix;
+    scene._activeCelestialEphemerisLegacyTransformActive =
+      scene._activeCelestialEphemerisProviderIsImplicit &&
+      scene._activeCelestialEphemerisProvider ===
+        scene._implicitCelestialEphemerisProvider &&
+      centralBodyTransform !==
+        Transforms._computeIcrfToCentralBodyFixedMatrixDefault;
+    scene._activeCelestialEphemerisLegacyTransform =
+      scene._activeCelestialEphemerisLegacyTransformActive
+        ? centralBodyTransform
+        : undefined;
+  }
 }
 
 function getGlobeHeight(scene) {
@@ -121,6 +167,7 @@ function callAfterRenderFunctions(scene) {
 
 export {
   callAfterRenderFunctions,
+  selectFrameEphemeris,
   getGlobeHeight,
   getMaxPrimitiveHeight,
   getOccluder,

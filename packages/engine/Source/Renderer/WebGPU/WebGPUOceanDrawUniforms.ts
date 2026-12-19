@@ -17,19 +17,20 @@ import {
  */
 import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import {
-  writeCloudShadowViewProjectionRelativeToEye,
-  type CloudShadowFrame,
-} from "./WebGPUCloudShadowFrame.js";
+  type OceanDrawContext,
+  packOceanAtmosphereUniforms,
+  resolveLiveCloudShadowView,
+} from "./WebGPUOceanAtmosphereUniforms.js";
+export {
+  type OceanAtmosphereSource,
+  packOceanAtmosphereUniforms,
+  resolveLiveCloudShadowView,
+  resolveOceanWindMacroScale,
+} from "./WebGPUOceanAtmosphereUniforms.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-import type { CloudCache } from "./WebGPUCloudCacheTypes.js";
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
 import { getPlaceholderHydroFlowBuffer } from "./WebGPUHydroFlowBuffer.js";
-import { packLiveAtmosphericOceanSkyProbe } from "./WebGPUOceanSkyDomeProbe.js";
-import {
-  applyStormCouplingToOceanAtmosphere,
-  applyStormLightningToOceanSky,
-} from "./WebGPUOceanWeatherCoupling.js";
 import { resolveOceanToroidalClipmapResources } from "./WebGPUOceanToroidalClipmap.js";
 import { resolveOceanFoamLutResources } from "./WebGPUOceanFoamLut.js";
 import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
@@ -90,6 +91,10 @@ const oceanGlobeDepthKept = new WeakMap<object, boolean>();
  */
 export function setOceanGlobeDepthKept(context: object, kept: boolean): void {
   oceanGlobeDepthKept.set(context, kept);
+}
+
+export function isOceanGlobeDepthKept(context: object): boolean {
+  return oceanGlobeDepthKept.get(context) === true;
 }
 
 /**
@@ -385,37 +390,11 @@ export function accumulateOceanRefractionDepth(
   return accumulation.view;
 }
 
-type OceanDrawContext = WebGPUContext &
-  Pick<CesiumGraphicsContext, "_cloudCache">;
-
 export const CAMERA_UNIFORM_FLOATS = 44;
 export const OCEAN_UNIFORM_FLOATS = 76;
-export const OCEAN_ATMO_UNIFORM_FLOATS = 48;
+export const OCEAN_ATMO_UNIFORM_FLOATS = 52;
 export const OCEAN_ATMO_BUFFER_OFFSET = 512;
 export const OCEAN_COMBINED_UNIFORM_BYTES = 768;
-
-export interface OceanAtmosphereSource {
-  _celestialEnable?: number;
-  _starGlintIntensity?: number;
-  _siderealPhaseRad?: number;
-  _rainCapillaryDamp?: number;
-  _rainSplashRoughnessBoost?: number;
-  _macroAoStrength?: number;
-  _synopticState?: {
-    cloudCoverage: number;
-    cloudTransmittance: number;
-    gustVariance?: number;
-  };
-  _octSkyProbe?: {
-    weights: ArrayLike<number>;
-    zenithTint?: readonly [number, number, number];
-    horizonTint?: readonly [number, number, number];
-    zenithColor?: readonly [number, number, number];
-    horizonColor?: readonly [number, number, number];
-    cloudCoverage: number;
-    blendWeight: number;
-  };
-}
 
 export interface OceanSliceSlot {
   cameraUB: GPUBuffer;
@@ -433,240 +412,6 @@ export interface OceanSliceSlot {
   hydroFlowBuffer?: GPUBuffer | null;
   toroidalClipmapView?: GPUTextureView | null;
   skyCloudProbeView?: GPUTextureView | null;
-}
-
-function isValidOceanShadowPublication(
-  cloud: CloudCache | undefined,
-  device: GPUDevice | undefined,
-  us: CesiumUniformState | null | undefined,
-  logicalView: object | undefined,
-  activeEncoder: GPUCommandEncoder | null | undefined,
-): cloud is CloudCache {
-  if (!cloud) {
-    return false;
-  }
-  if (device && cloud.device && cloud.device !== device) {
-    return false;
-  }
-  const frame = us?.frameState as
-    (CesiumFrameState & { view?: object }) | undefined;
-  if (frame?.mode !== undefined && frame.mode !== 3) {
-    return false;
-  }
-  if (
-    cloud.shadowPendingWrite &&
-    (cloud.shadowPublicationFrame !== frame?.frameNumber ||
-      cloud.shadowPendingWrite.encoder !== activeEncoder ||
-      !cloud.shadowPendingWrite.lease.usable)
-  ) {
-    return false;
-  }
-  if (
-    (logicalView || frame?.view || cloud.shadowPublicationView) &&
-    (cloud.shadowPublicationView !== (frame?.view ?? logicalView) ||
-      (logicalView && frame?.view && frame.view !== logicalView))
-  ) {
-    return false;
-  }
-  if (
-    cloud.shadowPublicationFrame !== undefined &&
-    frame?.frameNumber !== undefined &&
-    cloud.shadowPublicationFrame !== frame.frameNumber &&
-    cloud.shadowPublicationFrame !== frame.frameNumber - 1
-  ) {
-    return false;
-  }
-  return true;
-}
-
-export function resolveLiveCloudShadowView(
-  context: OceanDrawContext,
-  device: GPUDevice | undefined = context._device,
-  draw?: OceanDrawState,
-): GPUTextureView | null {
-  const cc = context._cloudCache;
-  if (
-    !isValidOceanShadowPublication(
-      cc,
-      device,
-      context.uniformState,
-      draw?.logicalView,
-      context.currentCommandEncoder ?? context._currentCommandEncoder,
-    )
-  ) {
-    return null;
-  }
-  if (
-    cc.shadowCascadeActive &&
-    cc.shadowCascadeView &&
-    (!cc.shadowCascadeFrames.length ||
-      cc.shadowCascadeFrames.every((part) => part.valid))
-  ) {
-    return cc.shadowCascadeView;
-  }
-  if (cc.shadowActive && cc.shadowView && cc.shadowFrame?.valid !== false) {
-    return cc.shadowView;
-  }
-  return null;
-}
-
-export function resolveOceanWindMacroScale(
-  source: {
-    _windSpeed?: number;
-    _macroVariationStrength?: number;
-    _synopticState?: { gustVariance?: number };
-  },
-  wLen: number,
-): number {
-  if (!(wLen > 1.0e-6)) {
-    return 0.0;
-  }
-  const wSpd = source._windSpeed ?? 0.0;
-  const macroGain = Math.max(
-    0.0,
-    Math.min(2.0, source._macroVariationStrength ?? 1.0),
-  );
-  if (wSpd <= 3.2 || macroGain <= 0.0) {
-    return 1.0 / wLen;
-  }
-  const gust = Math.max(
-    0.0,
-    Math.min(1.0, source._synopticState?.gustVariance ?? 0.0),
-  );
-  const effWind = wSpd * (1.0 + 0.35 * gust);
-  const t = Math.max(0.0, Math.min(1.0, (effWind - 3.2) / 8.3));
-  const chopFactor = Math.min(1.5, t * t * (3.0 - 2.0 * t) * macroGain);
-  return (1.0 + chopFactor) / wLen;
-}
-
-export function packOceanAtmosphereUniforms(
-  us: CesiumUniformState | null | undefined,
-  context: OceanDrawContext,
-  source: OceanAtmosphereSource | null | undefined,
-  ad: Float32Array,
-  device: GPUDevice | undefined = context._device,
-  draw?: OceanDrawState,
-): void {
-  const camPos = us?.cameraPosition;
-  const eyeX = camPos?.x ?? 0.0;
-  const eyeY = camPos?.y ?? 0.0;
-  const eyeZ = camPos?.z ?? 0.0;
-  const cc = context._cloudCache;
-  const validShadow = isValidOceanShadowPublication(
-    cc,
-    device,
-    us ?? context.uniformState,
-    draw?.logicalView,
-    context.currentCommandEncoder ?? context._currentCommandEncoder,
-  )
-    ? cc
-    : undefined;
-  let shadowMode = 0.0;
-  let shadowFrame: CloudShadowFrame | null = null;
-  if (validShadow?.shadowCascadeActive && validShadow.shadowCascadeView) {
-    const camAltApprox = Math.max(
-      0.0,
-      Math.hypot(eyeX, eyeY, eyeZ) - 6371000.0,
-    );
-    const preferredIdx = camAltApprox > 7500.0 ? 2 : 1;
-    if (validShadow.shadowCascadeFrames?.[preferredIdx]?.valid) {
-      shadowMode = preferredIdx === 2 ? 3.0 : 2.0;
-      shadowFrame = validShadow.shadowCascadeFrames[preferredIdx]!;
-    } else if (validShadow.shadowCascadeFrames?.[0]?.valid) {
-      shadowMode = 4.0;
-      shadowFrame = validShadow.shadowCascadeFrames[0];
-    }
-  } else if (
-    validShadow?.shadowActive &&
-    validShadow.shadowView &&
-    validShadow.shadowFrame?.valid
-  ) {
-    shadowMode = 1.0;
-    shadowFrame = validShadow.shadowFrame;
-  }
-  if (shadowFrame) {
-    writeCloudShadowViewProjectionRelativeToEye(
-      ad,
-      0,
-      shadowFrame,
-      eyeX,
-      eyeY,
-      eyeZ,
-    );
-  } else {
-    ad.fill(0.0, 0, 16);
-    ad[0] = 1.0;
-    ad[5] = 1.0;
-    ad[10] = 1.0;
-    ad[15] = 1.0;
-  }
-
-  const synTrans = source?._synopticState?.cloudTransmittance;
-  ad[16] = shadowMode;
-  ad[17] = shadowMode > 0.0 ? (validShadow?.shadowAbsorption ?? 0.04) : 0.0;
-  ad[18] = shadowMode > 0.0 ? (validShadow?.shadowStrength ?? 1.0) : 0.0;
-  ad[19] =
-    typeof synTrans === "number" && Number.isFinite(synTrans)
-      ? Math.max(0.02, Math.min(1.0, synTrans))
-      : 1.0;
-
-  const celOn = (source?._celestialEnable ?? 0.0) > 0.0;
-  ad[20] = celOn ? Math.max(0.0, source?._starGlintIntensity ?? 0.0) : 0.0;
-  ad[21] = celOn ? (source?._siderealPhaseRad ?? 0.0) : 0.0;
-  const rainDamp = Math.max(
-    0.25,
-    Math.min(1.0, source?._rainCapillaryDamp ?? 1.0),
-  );
-  const aoStrength = Math.max(
-    0.0,
-    Math.min(2.0, source?._macroAoStrength ?? 1.0),
-  );
-  ad[22] =
-    aoStrength === 1.0
-      ? rainDamp
-      : aoStrength <= 0.0
-        ? -rainDamp
-        : rainDamp + 4.0 * Math.max(1.0, Math.round(aoStrength * 100.0));
-  ad[23] = Math.max(
-    0.0,
-    Math.min(0.08, source?._rainSplashRoughnessBoost ?? 0.0),
-  );
-  applyStormCouplingToOceanAtmosphere(context, camPos, ad);
-
-  const probe = source?._octSkyProbe;
-  const zTint = probe?.zenithTint ?? probe?.zenithColor;
-  const hTint = probe?.horizonTint ?? probe?.horizonColor;
-  if (
-    probe &&
-    zTint &&
-    hTint &&
-    probe.blendWeight > 0.0 &&
-    probe.weights.length >= 16
-  ) {
-    for (let i = 0; i < 16; i++) {
-      ad[24 + i] = probe.weights[i];
-    }
-    ad[40] = zTint[0];
-    ad[41] = zTint[1];
-    ad[42] = zTint[2];
-    ad[43] = Math.max(0.0, Math.min(1.0, probe.blendWeight));
-    ad[44] = hTint[0];
-    ad[45] = hTint[1];
-    ad[46] = hTint[2];
-    ad[47] = Math.max(0.0, Math.min(1.0, probe.cloudCoverage));
-  } else {
-    const sunDir = us?.sunDirectionWC ?? us?.lightDirectionWC;
-    const packedLive = packLiveAtmosphericOceanSkyProbe(
-      sunDir,
-      camPos,
-      source?._synopticState?.cloudCoverage ?? 0.0,
-      ad,
-    );
-    if (!packedLive) {
-      ad.fill(0.0, 24, 48);
-    }
-  }
-  applyStormLightningToOceanSky(context, camPos, ad);
 }
 
 const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
@@ -792,9 +537,18 @@ export function packOceanViewAndRefractionTail(
   od[59] = refractionAvailability;
   od[60] = globeDepthActive;
   od[61] = oceanGlobeDepthKept.get(context) === true ? 1.0 : 0.0;
-  od[62] = cache?.underwaterGodRaysActive
-    ? Math.max(cache._submergedDepthM ?? 1.0, 0.1)
-    : 0.0;
+  // Positive (> 0.05) = submerged with god rays active; -1.0 = submerged without
+  // god rays (guards Snell's-window ceiling strictly to underwater cameras);
+  // 0.0 = camera above water.
+  const submergedDepthM = cache?._submergedDepthM ?? 0.0;
+  od[62] =
+    submergedDepthM > 0.05
+      ? cache?.underwaterGodRaysActive
+        ? Math.max(submergedDepthM, 0.1)
+        : -1.0
+      : cache?.underwaterGodRaysActive
+        ? 1.0
+        : 0.0;
   od[63] = cache?.coastalSweActive ? (cache.coastalSweHalfExtentM ?? 0.0) : 0.0;
 }
 
@@ -849,7 +603,7 @@ export function rebuildOceanRenderBindGroup(
   const liveHydroFlowBuffer =
     cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
   const toroidal = resolveOceanToroidalClipmapResources(device, context);
-  const probeBind = resolveOceanReflectionProbeBinding(device);
+  const probeBind = resolveOceanReflectionProbeBinding(device, draw);
   const oceanBytes = OCEAN_UNIFORM_FLOATS * 4;
   const atmoBytes = OCEAN_ATMO_UNIFORM_FLOATS * 4;
 
@@ -942,7 +696,7 @@ export function resolveOceanRenderBindGroup(
   const liveHydroFlowBuffer =
     cache.hydroFlowBuffer ?? getPlaceholderHydroFlowBuffer(device);
   const toroidal = resolveOceanToroidalClipmapResources(device, context);
-  const probeBind = resolveOceanReflectionProbeBinding(device);
+  const probeBind = resolveOceanReflectionProbeBinding(device, draw);
   const foamSlot: 0 | 1 =
     (draw.drawFoamIndex ?? cache.activeFoamIndex) === 1 ? 1 : 0;
   const ad =

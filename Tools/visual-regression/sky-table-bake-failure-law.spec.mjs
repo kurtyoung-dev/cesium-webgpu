@@ -122,6 +122,9 @@ function skyRig(cloudsOn) {
   };
   const cache = { lutBindGroupLayout: {} };
   return {
+    manager,
+    skyAtmosphere,
+    views,
     bakes,
     failing,
     cache,
@@ -245,4 +248,326 @@ test("negative control: a turn about the observer's up changes the sun, not its 
   );
   rig.frame(ensure);
   assert.equal(rig.bakes.sun, 2, "so a healthy turn is not baked again");
+});
+
+async function loadLutEngine(mutate, overrides = []) {
+  const file = path.join(
+    path.dirname(skyRendererPath),
+    "WebGPUAtmosphereLUT.ts",
+  );
+  const engine = await bundle({
+    path: file,
+    source: fs.readFileSync(file, "utf8"),
+    real: [
+      "WebGPUAtmosphereLUT",
+      "WebGPUAtmosphereHillaireLUT",
+      "WebGPUBindGroupLayoutHelpers",
+      "WebGPUDeviceInvalidationBus",
+      "WebGPUSkyLutDirection",
+    ],
+    mutate,
+    overrides,
+    label: "inert first sky-view retry",
+  });
+  return engine;
+}
+
+async function checkFirstHillaireView(engine, entry, priorRevision) {
+  const ensure = await loadEnsure();
+  let pending = entry;
+  const attempted = [];
+  const rig = extendedRig(engine.dispatchAtmosphereExtendedLUT, (name) => {
+    attempted.push(name);
+    return name !== pending;
+  });
+  const { manager, views } = rig;
+  Object.assign(views, {
+    skyViewRevision: priorRevision,
+    paramsBuffer: {},
+    paramsData: new Float32Array(24),
+  });
+  Object.assign(rig.skyAtmosphere, {
+    hillaireLut: true,
+    useScatteringLut: true,
+    multipleScattering: true,
+  });
+  let calls = 0;
+  manager.dispatchAtmosphereHillaireLUT = (encoder, device, params) => {
+    calls++;
+    views.device = device;
+    device.queue.writeBuffer = () => {};
+    device.createBindGroupLayout = () => ({});
+    return engine.dispatchAtmosphereHillaireLUT(
+      manager,
+      encoder,
+      device,
+      params,
+    );
+  };
+
+  rig.frame(ensure);
+  assert.ok(attempted.includes(entry), entry);
+  assert.equal(views.skyViewRevision, priorRevision);
+  assert.notEqual(rig.cache.lutReady, true);
+  rig.frame(ensure);
+  if (priorRevision > 0) {
+    assert.equal(calls, 1, "a previous sky write covers a later miss");
+    return;
+  }
+  assert.equal(calls, 2, "retry the first Hillaire sky view");
+  assert.equal(views.skyViewRevision, 0);
+  pending = undefined;
+  rig.frame(ensure);
+  assert.equal(views.skyViewRevision, 1);
+  assert.equal(views.hillaireSkyViewActive, true);
+  assert.equal(rig.cache.lutReady, true);
+  rig.frame(ensure);
+  assert.equal(calls, 3, "stop after the first write");
+  if (entry === "computeSkyViewHillaire") {
+    assert.equal(
+      attempted.filter((name) => name === "computeMultiScatterPsiHillaire")
+        .length,
+      1,
+      "reuse the completed static tables",
+    );
+  }
+  moveLight(rig, "sun");
+  pending = "computeSkyViewHillaire";
+  rig.frame(ensure);
+  pending = undefined;
+  rig.frame(ensure);
+  assert.equal(calls, 4, "preserve the policy after a light change");
+  assert.equal(views.skyViewRevision, 1);
+}
+
+test("a clear observer retries an unwritten Hillaire sky through each pending stage", async () => {
+  const engine = await loadLutEngine();
+  const inert = await loadLutEngine(undefined, [
+    {
+      basename: "WebGPUAtmosphereHillaireLUT",
+      label: "inert first Hillaire sky retry",
+      mutate: (text) =>
+        text.replace(
+          "lut.skyViewRevision === 0 &&\n    (lut.coldStartSkyViewRetries ?? 0) < MAX_COLD_START_SKY_RETRIES",
+          "false",
+        ),
+    },
+  ]);
+  for (const entry of [
+    "computeTransmittance",
+    "computeTransmittanceHillaire",
+    "computeMultiScatterPsiHillaire",
+    "computeSkyViewHillaire",
+  ]) {
+    await checkFirstHillaireView(engine, entry, 0);
+    await checkFirstHillaireView(engine, entry, 1);
+    await assert.rejects(
+      () => checkFirstHillaireView(inert, entry, 0),
+      /retry the first Hillaire sky view/,
+    );
+  }
+});
+
+async function loadExtended(mutate) {
+  return (await loadLutEngine(mutate)).dispatchAtmosphereExtendedLUT;
+}
+
+function extendedRig(extended, isReady) {
+  const rig = skyRig(false);
+  const { manager, views } = rig;
+  Object.assign(views, {
+    width: 64,
+    inscatterHeight: 32,
+    transmittanceHeight: 16,
+    extendedSampler: {},
+    extendedBindGroupLayout: {},
+    extendedBindGroup: {},
+    emptyGroup0BindGroupLayout: {},
+    emptyGroup0BindGroup: {},
+    skyViewRevision: 0,
+    multipleScatterWritten: undefined,
+  });
+  Object.assign(manager, {
+    _context: { supportsComputeShaders: true },
+    _atmosphereLutResources: views,
+    dispatchComputeIfReady(...args) {
+      return isReady(args[6]);
+    },
+    // Forwards the caller's retry argument, as the performance manager does.
+    dispatchAtmosphereExtendedLUT(encoder, device, retrySkyView) {
+      rig.bakes.extended++;
+      return extended(this, encoder, device, retrySkyView);
+    },
+  });
+  return rig;
+}
+
+async function assertColdSkyRetry(extended) {
+  const ensure = await loadEnsure();
+  let pending = "computeSkyView";
+  const rig = extendedRig(extended, (entry) => entry !== pending);
+  // The sky renderer asks for the retry only when the sky view is sampled.
+  rig.skyAtmosphere.useScatteringLut = true;
+  const { views } = rig;
+  rig.frame(ensure);
+  assert.equal(views.skyViewRevision, 0);
+  assert.equal(rig.cache.lutReady, true, "base sun publication is unchanged");
+  rig.frame(ensure);
+  assert.equal(rig.bakes.extended, 2, "retry an unwritten first sky view");
+  assert.equal(views.skyViewRevision, 0);
+  pending = "computeIrradiance";
+  rig.frame(ensure);
+  assert.equal(
+    views.skyViewRevision,
+    1,
+    "sky wrote despite pending irradiance",
+  );
+  rig.frame(ensure);
+  assert.equal(rig.bakes.extended, 3, "stop retrying after a sky write");
+  pending = "computeSkyView";
+  moveLight(rig, "sun");
+  rig.frame(ensure);
+  assert.equal(rig.bakes.extended, 4);
+  pending = undefined;
+  rig.frame(ensure);
+  assert.equal(rig.bakes.extended, 4, "preserve later failure behavior");
+  assert.equal(views.skyViewRevision, 1);
+}
+
+test("a missing first sky-view dispatch is retried until the shared texture has content", async () => {
+  await assertColdSkyRetry(await loadExtended());
+  const inert = await loadExtended((text) =>
+    text.replace(
+      "lut.skyViewRevision === 0 &&\n    (lut.coldStartSkyViewRetries ?? 0) < MAX_COLD_START_SKY_RETRIES",
+      "false",
+    ),
+  );
+  await assert.rejects(
+    () => assertColdSkyRetry(inert),
+    /retry an unwritten first sky view/,
+  );
+});
+
+// With `useScatteringLut` unset nothing samples the sky view, and the sky
+// renderer passes `retrySkyView` false: a missed first sky view stays missed.
+async function assertUnsampledSkyNoRetry(extended) {
+  const ensure = await loadEnsure();
+  const rig = extendedRig(extended, (entry) => entry !== "computeSkyView");
+  const { views } = rig;
+  rig.frame(ensure);
+  assert.equal(views.skyViewRevision, 0);
+  assert.equal(rig.bakes.extended, 1);
+  assert.equal(rig.cache.lutReady, true, "base sun publication is unchanged");
+  rig.frame(ensure);
+  rig.frame(ensure);
+  assert.equal(
+    rig.bakes.extended,
+    1,
+    "an unsampled sky view schedules no re-bake",
+  );
+  assert.equal(views.skyViewRevision, 0);
+}
+
+test("a missing first sky-view dispatch is not retried when nothing samples the sky view", async () => {
+  await assertUnsampledSkyNoRetry(await loadExtended());
+  const ungated = await loadExtended((text) =>
+    text.replace(
+      "retrySkyView &&\n    lut.skyViewRevision === 0",
+      "lut.skyViewRevision === 0",
+    ),
+  );
+  await assert.rejects(
+    () => assertUnsampledSkyNoRetry(ungated),
+    /an unsampled sky view schedules no re-bake/,
+  );
+});
+
+async function assertColdMultipleScattering(extended) {
+  const ensure = await loadEnsure();
+  let pending = "computeMultipleScattering";
+  const rig = extendedRig(extended, (entry) => entry !== pending);
+  rig.skyAtmosphere.multipleScattering = true;
+  const { views, cache, bakes } = rig;
+  rig.frame(ensure);
+  assert.equal(views.skyViewRevision, 1, "the sky pass itself succeeded");
+  assert.equal(cache.lutReady, true, "publish the available base sky");
+  rig.frame(ensure);
+  assert.equal(
+    bakes.extended,
+    2,
+    "retry the first missing multiple-scattering write",
+  );
+  assert.equal(views.skyViewRevision, 2);
+  pending = "computeIrradiance";
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 3);
+  assert.equal(views.multipleScatterWritten, true);
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 3, "pending irradiance alone does not retry");
+  pending = "computeMultipleScattering";
+  moveLight(rig, "sun");
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 4);
+  pending = undefined;
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 4, "retain the existing table on a later miss");
+  assert.equal(views.skyViewRevision, 4);
+}
+
+test("a written sky view can still lack its first multiple-scattering table", async () => {
+  await assertColdMultipleScattering(await loadExtended());
+  const inert = await loadExtended((text) =>
+    text.replace(
+      "lut.multipleScatterWritten = msOk;",
+      "lut.multipleScatterWritten = true;",
+    ),
+  );
+  await assert.rejects(
+    () => assertColdMultipleScattering(inert),
+    /retry the first missing multiple-scattering write/,
+  );
+});
+
+async function assertScatteringOnDemand(engine) {
+  const ensure = await loadEnsure();
+  let pending = true;
+  const rig = extendedRig(
+    engine.dispatchAtmosphereExtendedLUT,
+    (entry) => entry !== "computeMultipleScattering" || !pending,
+  );
+  const { skyAtmosphere, bakes, views } = rig;
+  rig.manager.ensureAtmosphereLUTResources = function (device) {
+    views.device = device;
+    return engine.ensureAtmosphereLUTResources(this, device);
+  };
+  rig.frame(ensure);
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 1, "leave the default sky at rest");
+  assert.equal(views.skyViewRevision, 1);
+  skyAtmosphere.multipleScattering = true;
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 2, "retry on first use without a Sun change");
+  skyAtmosphere.multipleScattering = false;
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 2, "turning the effect off stops the retry");
+  pending = false;
+  skyAtmosphere.multipleScattering = true;
+  rig.frame(ensure);
+  rig.frame(ensure);
+  assert.equal(bakes.extended, 3, "one successful write ends the retry");
+  assert.equal(views.multipleScatterWritten, true);
+}
+
+test("an unused multiple-scattering texture waits for the first request", async () => {
+  await assertScatteringOnDemand(await loadLutEngine());
+  const inert = await loadLutEngine((text) =>
+    text.replace(
+      "multipleScatterWritten: cached!.multipleScatterWritten,",
+      "multipleScatterWritten: undefined,",
+    ),
+  );
+  await assert.rejects(
+    () => assertScatteringOnDemand(inert),
+    /retry on first use without a Sun change/,
+  );
 });

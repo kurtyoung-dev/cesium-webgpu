@@ -52,8 +52,12 @@ registerHooks({
         const asWgslFs = fileURLToPath(new URL(asWgsl, "file://"));
         if (fs.existsSync(asWgslFs)) {
           const text = fs.readFileSync(asWgslFs, "utf8");
+          const b64 = Buffer.from(
+            `export default ${JSON.stringify(text)};`,
+            "utf8",
+          ).toString("base64");
           return {
-            url: `data:text/javascript,export default ${JSON.stringify(text)};`,
+            url: `data:text/javascript;base64,${b64}`,
             shortCircuit: true,
           };
         }

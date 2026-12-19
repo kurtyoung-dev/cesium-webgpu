@@ -499,6 +499,8 @@ export function createCameraUniformBuffer(
         shadowActive?: boolean;
         shadowSunViewVP?: Float32Array;
         shadowAbsorption?: number;
+        shadowBottomMeters?: number;
+        shadowTopMeters?: number;
         // Eclipse-aware cast-shadow strength, published by the cloud renderer
         // through this same seam. The `?? 1.0` fallback covers any frame that
         // has not published one.
@@ -622,6 +624,14 @@ export function createCameraUniformBuffer(
       .enableOceanShoreDetail === true
       ? 1.0
       : 0.0;
+
+  // Both translucency paths clear y and z. Keep the shore-detail flag
+  // in undergroundControl.z and the lightning contribution in .w of
+  // translucencyControl independent of the published shadow interval.
+  if (data[164] > 0.5) {
+    data[189] = cloudCache?.shadowBottomMeters ?? 0;
+    data[190] = cloudCache?.shadowTopMeters ?? 0;
+  }
 
   // Cloud-shadow cascade tail (196-231): cloudShadowVP1 (mat4) +
   // cloudShadowVP2 (mat4) are the mid and far cascade forward VPs, cascade 0

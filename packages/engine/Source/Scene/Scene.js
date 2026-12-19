@@ -25,7 +25,6 @@ import {
   defined,
   destroyObject,
 } from "@cesium/core";
-import Transforms from "../Core/Transforms.js";
 import HeightReference, { isHeightReferenceClamp } from "./HeightReference.js";
 import RenderScheduler from "./RenderScheduler.js";
 import RequestScheduler from "../Core/RequestScheduler.js";
@@ -69,6 +68,7 @@ import {
   getMaxPrimitiveHeight,
   getOccluder,
   isCameraUnderground,
+  selectFrameEphemeris,
   updateFrameNumber,
   updateHeightScratchCartographic,
 } from "./SceneUtilities.js";
@@ -4003,13 +4003,6 @@ class Scene {
     frameState.highDynamicRange = this._hdr;
     frameState.light = this.light;
     frameState.atmosphereSkyIrradiance = undefined;
-    // A backend may derive model sun and sky lighting from the atmosphere
-    // instead of the plain scene light. That decision belongs to the renderer,
-    // so the scene publishes its own light and offers the frame state to the
-    // alternate scene renderer, which is absent unless a backend registered
-    // one. Both optional calls are load-bearing: a renderer that predates the
-    // hook must stay callable.
-    this._alternateSceneRenderer?.updateDerivedLighting?.(this, frameState);
     frameState.lights = this.lights;
     frameState.cameraUnderground = this._cameraUnderground;
     // Publish current CSM intent before models, primitives, and globe commands
@@ -4140,48 +4133,16 @@ class Scene {
     this.clearPasses(frameState.passes);
 
     frameState.tilesetPassState = undefined;
-    if (
-      (this._activeCelestialEphemerisProvider !==
-        this._celestialEphemerisProvider ||
-        this._activeCelestialEphemerisProviderIsImplicit !==
-          this._celestialEphemerisProviderIsImplicit) &&
-      this._celestialEphemerisProviderSetFrameNumber !== frameState.frameNumber
-    ) {
-      this._activeCelestialEphemerisProvider = this._celestialEphemerisProvider;
-      this._activeCelestialEphemerisProviderIsImplicit =
-        this._celestialEphemerisProviderIsImplicit;
-    }
-
-    // The central-body transform is a documented override point. The
-    // Scene-owned Simon provider is Earth-fixed, so an override must retain
-    // the built-in Earth-fixed derivation instead of publishing those Earth
-    // coordinates as central-body coordinates. Snapshot the decision once
-    // per logical frame so a mid-frame override/restoration cannot split main,
-    // pick, and offscreen Views across two lineages. User-supplied providers
-    // remain authoritative ECEF inputs regardless of this override hook.
-    if (
-      this._celestialEphemerisTransformFrameNumber !== frameState.frameNumber
-    ) {
-      this._celestialEphemerisTransformFrameNumber = frameState.frameNumber;
-      const centralBodyTransform =
-        Transforms.computeIcrfToCentralBodyFixedMatrix;
-      this._activeCelestialEphemerisLegacyTransformActive =
-        this._activeCelestialEphemerisProviderIsImplicit &&
-        this._activeCelestialEphemerisProvider ===
-          this._implicitCelestialEphemerisProvider &&
-        centralBodyTransform !==
-          Transforms._computeIcrfToCentralBodyFixedMatrixDefault;
-      this._activeCelestialEphemerisLegacyTransform = this
-        ._activeCelestialEphemerisLegacyTransformActive
-        ? centralBodyTransform
-        : undefined;
-    }
+    selectFrameEphemeris(this, frameState);
     frameState._updateCelestialEphemeris(
       this._activeCelestialEphemerisProvider,
       frameState.time,
       this._activeCelestialEphemerisLegacyTransformActive,
       this._activeCelestialEphemerisLegacyTransform,
     );
+    // Derive the light only after the current solar position is available.
+    // The default scene light stays in effect for renderers without the hook.
+    this._alternateSceneRenderer?.updateDerivedLighting?.(this, frameState);
     prepareLogicalViewEclipse(this);
   }
 

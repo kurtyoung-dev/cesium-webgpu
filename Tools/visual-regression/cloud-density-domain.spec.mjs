@@ -123,13 +123,21 @@ function cloudMarchRuntimeSource(renderer, begin, end) {
     assert(last > first, file + ": " + name + " has a whole function body");
     return source.slice(first, last + 2).replace(/^export /, "");
   }
+  // The renderer binds the shared march request to its own march source, so
+  // the request itself comes from its module.
   return [
     currentHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"),
     currentHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"),
+    currentHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt2"),
     currentHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
+    currentHelper("WebGPUCloudMarchPipelines.ts", "requestCloudMarchVariant"),
     renderer.slice(begin, end),
   ].join("\n");
 }
+
+// Where the renderer's march request begins in the renderer family source.
+const CLOUD_MARCH_REQUEST_ANCHOR =
+  "const requestCloudMarchPipeline = requestCloudMarchVariant.bind(";
 
 function normalizedLegacyHash(source) {
   const normalized = defaultVariant(source)
@@ -788,9 +796,11 @@ test("primary morphology stays in the unwrapped canonical RTE wind plane", () =>
     specialShade,
     /var specialShadeCoordinate\s*=\s*samplePos\s*\*\s*0\.0003/,
   );
+  // The tint reads the coordinate the macro sample shaded, wind shift included
+  // (look-change row NEW-NEON-CYCLES-CLOUD-LOOK-CHANGES-NO-SWITCH).
   assert.match(
     specialShade,
-    /if \(usePlanetDensity\)\s*\{\s*specialShadeCoordinate\s*=\s*morphologyCoordinate/,
+    /if \(usePlanetDensity\)\s*\{\s*specialShadeCoordinate\s*=\s*macroSample\.morphologyCoordinate;/,
   );
 });
 
@@ -836,26 +846,13 @@ test("LIVE and bit-13-off preserve the literal legacy density route", () => {
   // remain below and are checked after reversing only that exact call change.
   // Ordinary positive behavior and live/inert zero laws have separate callers.
   //
-  // Re-frozen for the orbital macro blend: legacyCloudDensity and
-  // legacyCloudBaseDensity, with the macro route, blend the orbital macro base
-  // in above 30 km and feed it a synoptic coverage ramp when the weather map is
-  // on. It is a deliberate field change that moves the legacy and macro routes
-  // together. `currentLegacyHashes` pins the text as it stands; the earlier
-  // hashes are checked after removing exactly those two insertions, which
-  // proves the re-freeze is confined to them. `legacyBakedBase` is untouched.
-  const orbitalMacroInsertions = [
-    "  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);\n" +
-      "  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);\n",
-    "  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {\n" +
-      "    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.\n" +
-      "    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);\n" +
-      "    density = mix(\n" +
-      "      density,\n" +
-      "      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),\n" +
-      "      orbitalMacroBlend,\n" +
-      "    );\n" +
-      "  }\n",
-  ];
+  // Re-frozen for the removal of the orbital macro blend (look-change row
+  // NEW-NEON-CYCLES-CLOUD-LOOK-CHANGES-NO-SWITCH). legacyCloudDensity and
+  // legacyCloudBaseDensity, with the macro route, no longer blend the orbital
+  // macro base in above 30 km nor feed it the synoptic coverage ramp. The
+  // current hashes are exactly the ones these two functions had with those two
+  // insertions removed, which proves the re-freeze is confined to the removal.
+  // `legacyBakedBase` is untouched.
   const frozenLegacyHashes = {
     legacyBakedBase:
       "63cc67e6e7790a33c3ac39a3958d74335debe667d67d24a0e0e2c35609af4cde",
@@ -864,34 +861,25 @@ test("LIVE and bit-13-off preserve the literal legacy density route", () => {
     legacyCloudBaseDensity:
       "78862a846cbbc14516e40fbbc7513e7a617dd38e2cd6bdefb63c9ee34c1d4380",
   };
-  const guardedLegacyHashes = {
+  const currentLegacyHashes = {
     ...frozenLegacyHashes,
     legacyCloudDensity:
       "3255c7a6e66a5d0dabe830d87c915bed49f03d482906c55a42d22b02bf2d0619",
     legacyCloudBaseDensity:
       "fec6d015c22a6d638abce60d56bd7e0a88a614ee5d245b20ab45af5c4b422970",
   };
-  const currentLegacyHashes = {
-    ...frozenLegacyHashes,
-    legacyCloudDensity:
-      "1ea72971a7b6ca5c4ce88ad4f5a597f67bd6bfa5b904beb81f4607add532fb91",
-    legacyCloudBaseDensity:
-      "6dd68d03db1bd0828511f5119b4d51afc2ab54569f71474eb73654c8081ec6c9",
-  };
+  assert.doesNotMatch(
+    functionSource(cloudShaderSource, "cloudMacroSampleAt"),
+    /orbitalMacroBlend|cloudOrbitalMacroBase/,
+    "the macro route dropped the orbital macro blend with the legacy route",
+  );
   for (const [name, hash] of Object.entries(frozenLegacyHashes)) {
-    let current = functionSource(cloudShaderSource, name);
+    const current = functionSource(cloudShaderSource, name);
     assert.equal(
       normalizedLegacyHash(current),
       currentLegacyHashes[name],
       `${name} drifted from the current legacy route`,
     );
-    if (name !== "legacyBakedBase") {
-      for (const insertion of orbitalMacroInsertions) {
-        assert.equal(current.split(insertion).length, 2);
-        current = current.replace(insertion, "");
-      }
-    }
-    assert.equal(normalizedLegacyHash(current), guardedLegacyHashes[name]);
     let historical = current;
     if (name !== "legacyBakedBase") {
       const guardedGate = "cloudCoverageGate(density, coverageThreshold)";
@@ -1239,7 +1227,7 @@ test("cloud async march requests deduplicate pending variants and discard late p
   const { readCloudRendererFamilySourceSync } =
     await import("./lib/cloud-renderer-family-source.mjs");
   const renderer = readCloudRendererFamilySourceSync();
-  const begin = renderer.indexOf("function requestCloudMarchPipeline(");
+  const begin = renderer.indexOf(CLOUD_MARCH_REQUEST_ANCHOR);
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert(begin >= 0 && end > begin);
   const transformed = await transform(
@@ -1265,6 +1253,7 @@ test("cloud async march requests deduplicate pending variants and discard late p
     ShaderDefineHi: shaderDefines.ShaderDefineHi,
     ShaderSourceId: shaderDefines.ShaderSourceId,
     ShaderDefineExt: shaderDefines.ShaderDefineExt,
+    ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
     CLOUD_MARCH_EMIT_DEFINES_HI:
@@ -1651,39 +1640,122 @@ test("geographic material work is omitted from disabled recipes and shared by pr
   const raw = cloudMarchSource;
   const disabled = defaultVariant(raw);
   assert.ok(!disabled.includes("var<storage, read> cloudMaterialFlow"));
-  assert.ok(!disabled.includes("cloudMaterialNoiseOffset(worldPos)"));
+  assert.ok(!disabled.includes("cloudMaterialNoiseOffset("));
   const enabled = hiVariant(raw, ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND);
   assert.ok(
     enabled.includes("@binding(15) var<storage, read> cloudMaterialFlow"),
   );
-  const macro = functionSource(enabled, "cloudMacroSampleAt");
+  const flat = (text) => text.replace(/\/\/.*$/gm, "").replace(/\s+/g, "");
+  // The costly geographic offset is reached only under the define, and there
+  // only while the material flow is enabled; it is the helper's one call site.
+  const windEnabled = functionSource(enabled, "cloudSampleWindNoise");
+  assert.match(
+    windEnabled,
+    /if \(cloud\.materialFlowEnabled > 0\.5\) \{\s*return cloudMaterialNoiseOffset\(worldPos\);\s*\}/,
+  );
   assert.equal(
-    (macro.match(/cloudMaterialNoiseOffset\(worldPos\)/g) ?? []).length,
+    (
+      enabled
+        .replace(/\/\/.*$/gm, "")
+        .match(/(?<!fn )\bcloudMaterialNoiseOffset\(/g) ?? []
+    ).length,
     1,
   );
-  assert.ok(
-    macro.includes(
-      "advanceCloudDensityCoordinates(inputCoordinates, materialOffset",
-    ),
+  // Every recipe shifts each sample by the change of local east/north between
+  // the eye and the sample, scaled by the wind travel (look-change row
+  // NEW-NEON-CYCLES-CLOUD-LOOK-CHANGES-NO-SWITCH).
+  const windBody = (source) => {
+    const fn = functionSource(source, "cloudSampleWindNoise");
+    return flat(fn.slice(fn.indexOf("{") + 1, fn.lastIndexOf("}")));
+  };
+  const basisTerm =
+    "leteye=cloudEnuBasis(cloud.cameraPosition);" +
+    "letpoint=cloudEnuBasis(worldPos);" +
+    "letdelta=(point.east-eye.east)*cloud.windDirection.x+" +
+    "(point.north-eye.north)*cloud.windDirection.y;" +
+    "returndelta*(cloud.windSpeed*cloud.time*CLOUD_DENSITY_WORLD_TO_NOISE);";
+  assert.equal(windBody(disabled), basisTerm);
+  assert.equal(
+    windBody(enabled),
+    "if(cloud.materialFlowEnabled>0.5){returncloudMaterialNoiseOffset(worldPos);}" +
+      basisTerm,
   );
-  assert.ok(
-    functionSource(enabled, "cloudDensityRelativeWithFootprint").includes(
-      "cloudDensityAtCoordinates(",
-    ),
-  );
-  assert.ok(
-    functionSource(enabled, "cloudDensityAtCoordinates").includes(
-      "cloudMacroSampleAt(",
-    ),
-  );
-  assert.ok(
-    functionSource(enabled, "lightMarch").includes(
-      "cloudDensityAtCoordinates(",
-    ),
-  );
-  assert.ok(
-    enabled.includes("detailCoordinate + macroSample.coordinates.detail"),
-  );
+  // The shift is taken once, at the shared macro sample, and every reader of
+  // the sample's coordinates reads the shifted ones.
+  for (const variant of [disabled, enabled]) {
+    const macro = functionSource(variant, "cloudMacroSampleAt");
+    assert.equal((macro.match(/cloudSampleWindNoise\(/g) ?? []).length, 1);
+    assert.match(
+      macro,
+      /let materialOffset = cloudSampleWindNoise\(worldPos\);\s*let coordinates = cloudSampleNoiseCoordinates\(inputCoordinates, materialOffset\);\s*let morphologyCoordinate = inputMorphologyCoordinate \+ materialOffset;/,
+    );
+    const after = macro.slice(macro.indexOf("let morphologyCoordinate ="));
+    for (const [use] of after.matchAll(/\binputCoordinates\b[.\w]*/g)) {
+      assert.equal(use, "inputCoordinates.population");
+    }
+    assert.doesNotMatch(
+      after.slice(after.indexOf(";") + 1),
+      /\binputMorphologyCoordinate\b/,
+    );
+    assert.equal(
+      flat(functionSource(variant, "cloudSampleNoiseCoordinates")),
+      flat(
+        "fn cloudSampleNoiseCoordinates(input: CloudDensityCoordinates, shift: vec3<f32>,) -> CloudDensityCoordinates {" +
+          "var result = advanceCloudDensityCoordinates(input, shift, cloud.puffSize);" +
+          "result.canonical = input.canonical; return result; }",
+      ),
+    );
+    // Primary and shadow density reach that one shift, and no route between
+    // the shadow pass and the macro sample adds or cancels a wind term.
+    assert.ok(
+      functionSource(variant, "cloudShadowMain").includes(
+        "cloudShadowColumnDepth(",
+      ),
+    );
+    const shadowColumn = functionSource(variant, "cloudShadowColumnDepth");
+    assert.ok(shadowColumn.includes("cloudDensityRelativeWithFootprint("));
+    assert.ok(shadowColumn.includes("cloudDensityWithFootprint("));
+    assert.ok(
+      functionSource(variant, "cloudDensityWithFootprint").includes(
+        "cloudDensityAtCoordinates(",
+      ),
+    );
+    for (const name of [
+      "cloudShadowMain",
+      "cloudShadowColumnDepth",
+      "cloudDensityRelativeWithFootprint",
+      "cloudDensityWithFootprint",
+      "cloudDensityAtCoordinates",
+      "lightMarch",
+    ]) {
+      assert.doesNotMatch(
+        functionSource(variant, name),
+        /cloudSampleWindNoise|cloudMaterialNoiseOffset|materialOffset/,
+        name + " leaves the wind shift to the macro sample",
+      );
+    }
+    assert.ok(
+      functionSource(variant, "cloudDensityRelativeWithFootprint").includes(
+        "cloudDensityAtCoordinates(",
+      ),
+    );
+    assert.ok(
+      functionSource(variant, "cloudDensityAtCoordinates").includes(
+        "cloudMacroSampleAt(",
+      ),
+    );
+    assert.ok(
+      functionSource(variant, "lightMarch").includes(
+        "cloudDensityAtCoordinates(",
+      ),
+    );
+    assert.ok(
+      functionSource(variant, "marchDeck").includes("cloudMacroSampleAt("),
+    );
+    assert.ok(
+      variant.includes("detailCoordinate + macroSample.coordinates.detail"),
+    );
+  }
   const nagaDirectory = path.join(
     root,
     "Tools/shader-pipeline/naga-wasm-tools",
@@ -1706,7 +1778,7 @@ test("geographic material work is omitted from disabled recipes and shared by pr
   );
   const { transform } = await import("esbuild");
   const { runInNewContext } = await import("node:vm");
-  const runtimeBegin = renderer.indexOf("function requestCloudMarchPipeline(");
+  const runtimeBegin = renderer.indexOf(CLOUD_MARCH_REQUEST_ANCHOR);
   const runtimeEnd = renderer.indexOf(
     "function initializeCloudPipeline(",
     runtimeBegin,
@@ -1720,8 +1792,10 @@ test("geographic material work is omitted from disabled recipes and shared by pr
     ...(await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts")),
     ShaderDefineHi,
     ShaderDefineExt: shaderDefines.ShaderDefineExt,
+    ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
+    PROCEDURAL_CLOUDS_SOURCE: "fixture",
   });
   const neutral = new Float32Array(176);
   const geographicBit = ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND;
@@ -1852,13 +1926,18 @@ test("cloud deck ordering uses ray entry below, within and above the layer", () 
   const high = entry(v(-1000, 12700000), v(-4000, 12703000), 6000, 7000, 10000);
   assert(low < high);
   assert.equal((source.match(/\bmarchDeck\s*\(/g) ?? []).length, 1);
+  // Every deck composites through one helper, called from the ordered loop.
   assert.match(
     source,
-    /result\.radiance \+= transmittance \* deck\.alpha \* deck\.hazed/,
+    /transmittance = compositeCloudDeck\(&result, deck, transmittance\);/,
   );
   assert.match(
     source,
-    /result\.weightedDistanceSum \+= transmittance \* deck\.weightedDistanceSum/,
+    /\(\*result\)\.radiance \+= transmittance \* deck\.alpha \* deck\.hazed/,
+  );
+  assert.match(
+    source,
+    /\(\*result\)\.weightedDistanceSum \+= transmittance \* deck\.weightedDistanceSum/,
   );
   assert.doesNotMatch(source, /abs\(camAlt - mid/);
 });
@@ -1969,7 +2048,7 @@ test("cloud progressive selection draws preview before requesting final and reta
   const { readCloudRendererFamilySourceSync } =
     await import("./lib/cloud-renderer-family-source.mjs");
   const renderer = readCloudRendererFamilySourceSync();
-  const begin = renderer.indexOf("function requestCloudMarchPipeline(");
+  const begin = renderer.indexOf(CLOUD_MARCH_REQUEST_ANCHOR);
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   const transformed = await transform(
     cloudMarchRuntimeSource(renderer, begin, end),
@@ -1996,6 +2075,7 @@ test("cloud progressive selection draws preview before requesting final and reta
       ShaderDefineHi: shaderDefines.ShaderDefineHi,
       ShaderSourceId: shaderDefines.ShaderSourceId,
       ShaderDefineExt: shaderDefines.ShaderDefineExt,
+      ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
       CLOUD_QF_NOISE_BAKED,
       CLOUD_QF_MULTI_DECK,
       CLOUD_MARCH_EMIT_DEFINES_HI:
@@ -2065,7 +2145,53 @@ test("cloud progressive selection draws preview before requesting final and reta
   assert.equal(cache.usingStartupPreview, false);
   assert.equal(cache.temporalHistoryPendingResetReasons, 8);
   assert.equal(cache.maskPipeline, null);
-  assert.equal(cache.shadowPipeline, null);
+  // The last good shadow pipeline keeps drawing while the new march module's
+  // shadow compiles, and the resolved compile replaces it (look-change row
+  // NEW-NEON-CYCLES-CLOUD-LOOK-CHANGES-NO-SWITCH).
+  assert.notEqual(cache.maskShaderModule, selectedModule);
+  assert.equal(cache.shadowPipeline, shadow);
+  const shadowTargets = fs
+    .readFileSync(
+      path.join(
+        root,
+        "packages/engine/Source/Renderer/WebGPU/WebGPUCloudShadowTargets.ts",
+      ),
+      "utf8",
+    )
+    .replace(/\r\n/g, "\n");
+  const shadowHelper = (name) => {
+    const start = shadowTargets.indexOf(`export function ${name}(`);
+    const finish = shadowTargets.indexOf("\n}", start);
+    assert(start >= 0 && finish > start, name);
+    return shadowTargets.slice(start, finish + 2).replace(/^export /, "");
+  };
+  const { code: shadowCode } = await transform(
+    [
+      "let cloudShadowRequestSerial = 0;",
+      shadowHelper("cloudShadowClipmapLayout"),
+      shadowHelper("requestCloudShadowPipeline"),
+    ].join("\n"),
+    { loader: "ts", format: "cjs" },
+  );
+  const requestShadow = runInNewContext(
+    shadowCode + "\nrequestCloudShadowPipeline;",
+    { ShaderDefineExt2: shaderDefines.ShaderDefineExt2 },
+  );
+  cache.device = device;
+  cache.shadowBindGroupLayout = {};
+  cache.shadowPipelineModule = selectedModule;
+  const shadowCompiles = [];
+  requestShadow(device, cache, (module, layouts, resolve) => {
+    shadowCompiles.push({ module, resolve });
+  });
+  assert.equal(shadowCompiles.length, 1);
+  assert.equal(shadowCompiles[0].module, cache.maskShaderModule);
+  assert.equal(cache.shadowPipeline, shadow, "kept while the compile pends");
+  const replacement = { shadowFor: "final" };
+  shadowCompiles[0].resolve(replacement);
+  await Promise.resolve();
+  assert.equal(cache.shadowPipeline, replacement);
+  assert.equal(cache.shadowPipelineModule, cache.maskShaderModule);
   cache.temporalHistoryPendingResetReasons = 0;
   assert.equal(select(context, cache, "rgba16float", true), final);
   assert.equal(select(context, cache, "rgba16float", false), final);

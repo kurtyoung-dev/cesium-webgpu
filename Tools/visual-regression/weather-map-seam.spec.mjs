@@ -1102,8 +1102,9 @@ test("float 64 reads 1 only on a frame that binds a real weather map, never the 
               weatherLiveBytes: 0,
             },
           };
-          // The renderer packs float 64 before it resolves the view, so the
-          // predicate is read first, as there.
+          // The predicate alone must already agree with the binding, read
+          // before the view resolves; the renderer reads it after and also
+          // refuses the fallback view (pinned below).
           const applied = bound(cache, provider);
           const view = ensure({}, device, cache, true, provider, 1, {});
           const label = `provider ${provider !== null}, prepared ${prepared !== null}, earlier map ${earlier !== null}`;
@@ -1119,10 +1120,12 @@ test("float 64 reads 1 only on a frame that binds a real weather map, never the 
   const slice = rendererSource.slice(begin, end);
   agreement(await load(slice));
 
-  // The slot-64 writer reads the predicate, not the request alone.
+  // The slot-64 writer reads the predicate, not the request alone, and also
+  // refuses the fallback view it resolved for this frame. The GPU synoptic
+  // atlas (2.0) is a refinement of an applied map, never an alternative to it.
   assert.match(
     rendererSource,
-    /const weatherMapApplied =\s*weatherEnabled && cloudWeatherMapBound\(cache, providerBytes\);\s*data\[offset\+\+\] = weatherMapApplied \? 1\.0 : 0\.0; \/\/ 64 weatherMapEnabled/,
+    /const weatherMapApplied =\s*weatherEnabled &&\s*weatherView !== cache\.weatherFallbackView &&\s*cloudWeatherMapBound\(cache, providerBytes\);\s*const gpuDualLayerSynoptic =\s*weatherMapApplied &&[^;]*;\s*data\[offset\+\+\] = gpuDualLayerSynoptic \? 2\.0 : weatherMapApplied \? 1\.0 : 0\.0; \/\/ 64 weatherMapEnabled/,
     "float 64 is written from the bound predicate",
   );
 

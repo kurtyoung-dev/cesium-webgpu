@@ -11,10 +11,17 @@
  * @module Scene/WorldTerrainWaterMaskProvider
  * @private
  */
+import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import {
   getGlobalBundledBathymetryTensor,
   type BathymetryTensorSet,
 } from "./BathymetryTensorMap.js";
+import {
+  getGlobalBundledOceanBasinTensor,
+  ORTHOMETRIC_OCEAN_FUSE_METERS,
+  sampleOceanBasinFastPacked,
+  type OceanBasinTensorSet,
+} from "./OceanBasinTensorMap.js";
 import type {
   GeographicRectangle,
   WaterClassificationProvider,
@@ -27,8 +34,13 @@ export interface WorldTerrainTileLike {
   readonly y: number;
   readonly rectangle?: GeographicRectangle;
   readonly data?: {
+    readonly tileBoundingRegion?: {
+      readonly minimumHeight?: number;
+      readonly maximumHeight?: number;
+    };
     readonly terrainData?: {
       readonly waterMask?: Uint8Array | Uint8ClampedArray;
+      readonly _minimumHeight?: number;
     };
     readonly waterMaskTexture?: {
       readonly _webgpuSource?: {
@@ -59,19 +71,22 @@ interface IndexedTerrainMask {
   readonly dim: number;
   readonly isSingleByte: boolean;
   readonly singleByteWater: number;
+  readonly minHeightM: number;
 }
 
 const MAX_INDEXED_TILES = 768;
 const TWO_PI = Math.PI * 2.0;
 const HALF_PI = Math.PI * 0.5;
-const BATHY_MAX_DEPTH_M = 11000.0;
+const BATHY_MIN_NORM_BYTE = Math.round(Math.sqrt(2.0 / 11000.0) * 255.0);
+const DEFAULT_OCEAN_NORM_BYTE = Math.round(Math.sqrt(40.0 / 11000.0) * 255.0);
+const BURST_INVALIDATE_COALESCE_MS = 220;
 
 /**
- * Zero-allocation bilinear depth-only lookup into a packed BathymetryTensorSet
- * (matches `sampleBathymetryTensor` R-channel decode without per-pixel object
- * or closure allocations inside 256×256 clipmap bakes).
+ * Zero-allocation bilinear lookup returning the packed `[0..255]` sqrt-depth
+ * byte directly from a `BathymetryTensorSet` (avoiding the redundant
+ * `norm*norm*11000 -> Math.sqrt(depth/11000)` round-trip inside 256×256 bakes).
  */
-function sampleBathymetryDepthFast(
+function sampleBathymetryNormByteFast(
   tensor: BathymetryTensorSet,
   lonRad: number,
   latRad: number,
@@ -80,7 +95,7 @@ function sampleBathymetryDepthFast(
   const h = tensor.height;
   const buf = tensor.bathymetryBytes;
   if (!(w > 0) || !(h > 0) || !buf || buf.length < w * h * 4) {
-    return 40.0;
+    return DEFAULT_OCEAN_NORM_BYTE;
   }
   let u = (lonRad + Math.PI) / TWO_PI;
   u -= Math.floor(u);
@@ -96,14 +111,15 @@ function sampleBathymetryDepthFast(
   const y1 = y0 + 1 < h ? y0 + 1 : h - 1;
   const wx = fx - ix0;
   const wy = fy - y0;
-  const r00 = buf[(y0 * w + x0) * 4];
-  const r10 = buf[(y0 * w + x1) * 4];
-  const r01 = buf[(y1 * w + x0) * 4];
-  const r11 = buf[(y1 * w + x1) * 4];
+  const row0 = y0 * w;
+  const row1 = y1 * w;
+  const r00 = buf[(row0 + x0) * 4];
+  const r10 = buf[(row0 + x1) * 4];
+  const r01 = buf[(row1 + x0) * 4];
+  const r11 = buf[(row1 + x1) * 4];
   const top = r00 + (r10 - r00) * wx;
   const bot = r01 + (r11 - r01) * wx;
-  const norm = (top + (bot - top) * wy) / 255.0;
-  return norm * norm * BATHY_MAX_DEPTH_M;
+  return Math.round(top + (bot - top) * wy);
 }
 
 function extractTileWaterMaskBytes(
@@ -216,8 +232,62 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
   private _sortedTiles: IndexedTerrainMask[] = [];
   private _fallbackProvider: WaterClassificationProvider | null = null;
   private _bathymetryTensor: BathymetryTensorSet | null = null;
+  private _oceanBasinTensor: OceanBasinTensorSet | null = null;
   private _epoch = 0;
   private _dirtySort = false;
+  private _pendingInvalidations: GeographicRectangle[] = [];
+  private _lastInvalidationMs = -Infinity;
+
+  private _flushInvalidations(
+    clipmap: ClipmapInvalidatorLike | undefined,
+    rects: GeographicRectangle[],
+    nowMs: number,
+  ): void {
+    if (!clipmap || rects.length === 0) {
+      return;
+    }
+    this._lastInvalidationMs = nowMs;
+    if (rects.length === 1) {
+      clipmap.invalidateRectangle(rects[0]);
+      return;
+    }
+    let uWest = Infinity;
+    let uSouth = Infinity;
+    let uEast = -Infinity;
+    let uNorth = -Infinity;
+    let sumArea = 0.0;
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.west < uWest) {
+        uWest = r.west;
+      }
+      if (r.south < uSouth) {
+        uSouth = r.south;
+      }
+      if (r.east > uEast) {
+        uEast = r.east;
+      }
+      if (r.north > uNorth) {
+        uNorth = r.north;
+      }
+      sumArea +=
+        Math.max(0.0, r.east - r.west) * Math.max(0.0, r.north - r.south);
+    }
+    const uSpanLon = uEast - uWest;
+    const uArea = Math.max(0.0, uSpanLon) * Math.max(0.0, uNorth - uSouth);
+    if (uSpanLon < Math.PI && uArea <= 2.5 * sumArea) {
+      clipmap.invalidateRectangle({
+        west: uWest,
+        south: uSouth,
+        east: uEast,
+        north: uNorth,
+      });
+    } else {
+      for (let i = 0; i < rects.length; i++) {
+        clipmap.invalidateRectangle(rects[i]);
+      }
+    }
+  }
 
   get ready(): boolean {
     return this._tilesByKey.size > 0 || Boolean(this._fallbackProvider?.ready);
@@ -239,6 +309,10 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
     this._bathymetryTensor = tensor;
   }
 
+  setOceanBasinTensor(tensor: OceanBasinTensorSet | null): void {
+    this._oceanBasinTensor = tensor;
+  }
+
   /**
    * Scans currently loaded/rendered quadtree tiles for decoded 30 m World
    * Terrain water masks, indexing any new or refined tiles and invalidating
@@ -252,6 +326,7 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
     if (!surface) {
       return 0;
     }
+    const hadTilesBefore = this._tilesByKey.size > 0;
     const newlyAdded: GeographicRectangle[] = [];
     const seenKeys = new Set<string>();
 
@@ -277,6 +352,11 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
       if (!isSingle && dim * dim !== bytes.length) {
         return;
       }
+      const rawMinH =
+        tile.data?.tileBoundingRegion?.minimumHeight ??
+        tile.data?.terrainData?._minimumHeight;
+      const minHeightM =
+        typeof rawMinH === "number" && Number.isFinite(rawMinH) ? rawMinH : NaN;
       const entry: IndexedTerrainMask = {
         key,
         level: tile.level | 0,
@@ -288,6 +368,7 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
         dim,
         isSingleByte: isSingle,
         singleByteWater: isSingle ? (bytes[0] !== 0 ? 255 : 0) : 0,
+        minHeightM,
       };
       this._tilesByKey.set(key, entry);
       this._dirtySort = true;
@@ -330,53 +411,30 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
       this._dirtySort = false;
     }
 
+    const nowMs =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
     if (newlyAdded.length > 0) {
       this._epoch++;
-      if (clipmap) {
-        if (newlyAdded.length === 1) {
-          clipmap.invalidateRectangle(newlyAdded[0]);
-        } else {
-          // Coalesce burst quadtree tile loads into one union rect only when they
-          // stay on one side of the antimeridian and avoid sparse area blowup.
-          let uWest = Infinity;
-          let uSouth = Infinity;
-          let uEast = -Infinity;
-          let uNorth = -Infinity;
-          let sumArea = 0.0;
-          for (let i = 0; i < newlyAdded.length; i++) {
-            const r = newlyAdded[i];
-            if (r.west < uWest) {
-              uWest = r.west;
-            }
-            if (r.south < uSouth) {
-              uSouth = r.south;
-            }
-            if (r.east > uEast) {
-              uEast = r.east;
-            }
-            if (r.north > uNorth) {
-              uNorth = r.north;
-            }
-            sumArea +=
-              Math.max(0.0, r.east - r.west) * Math.max(0.0, r.north - r.south);
-          }
-          const uSpanLon = uEast - uWest;
-          const uArea =
-            Math.max(0.0, uSpanLon) * Math.max(0.0, uNorth - uSouth);
-          if (uSpanLon < Math.PI && uArea <= 2.0 * sumArea) {
-            clipmap.invalidateRectangle({
-              west: uWest,
-              south: uSouth,
-              east: uEast,
-              north: uNorth,
-            });
-          } else {
-            for (let i = 0; i < newlyAdded.length; i++) {
-              clipmap.invalidateRectangle(newlyAdded[i]);
-            }
-          }
-        }
+      for (let i = 0; i < newlyAdded.length; i++) {
+        this._pendingInvalidations.push(newlyAdded[i]);
       }
+      // Flush immediately on the very first tile batch (zero cold-start lag) or
+      // once the burst-coalescing window elapses; otherwise defer so rapid
+      // Ion tile arrivals coalesce into 1 clipmap bake instead of 10+ 300ms stalls.
+      if (
+        !hadTilesBefore ||
+        nowMs - this._lastInvalidationMs >= BURST_INVALIDATE_COALESCE_MS
+      ) {
+        const batch = this._pendingInvalidations;
+        this._pendingInvalidations = [];
+        this._flushInvalidations(clipmap, batch, nowMs);
+      }
+    } else if (this._pendingInvalidations.length > 0 && clipmap) {
+      // As soon as the streaming burst pauses (0 new tiles this frame), flush
+      // the remaining refined rects so the final 30 m coastline lands cleanly.
+      const batch = this._pendingInvalidations;
+      this._pendingInvalidations = [];
+      this._flushInvalidations(clipmap, batch, nowMs);
     }
     return newlyAdded.length;
   }
@@ -407,12 +465,16 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
       }
     }
 
-    // Query fallback (inland lakes/rivers or coastline outside loaded terrain).
+    // Query fallback (inland lakes/rivers or coastline outside loaded terrain),
+    // skipping expensive CPU polygon rasterization when it cannot intersect `rectangle`.
     let fallbackMask: Uint8Array | undefined;
     let fallbackDim = 1;
     let fallbackRgba: Uint8Array | undefined;
     let fallbackHasOcean = false;
-    if (this._fallbackProvider?.ready) {
+    if (
+      this._fallbackProvider?.ready &&
+      this._fallbackProvider.intersectsRectangle(rectangle)
+    ) {
       const fb = this._fallbackProvider.augmentWaterMask(
         providerMask,
         rectangle,
@@ -439,11 +501,23 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
     const spanLat = rectangle.north - rectangle.south;
     const tensor =
       this._bathymetryTensor ?? getGlobalBundledBathymetryTensor() ?? null;
+    const basinTensor =
+      this._oceanBasinTensor ?? getGlobalBundledOceanBasinTensor() ?? null;
+    const geoidGrid = GeoidUndulationGrid.getEgm2008();
+    const rowCandidates: IndexedTerrainMask[] = [];
 
     for (let row = 0; row < size; row++) {
       // Output row 0 = NORTH, row size-1 = SOUTH (matches ToroidalHydroHelpers).
       const lat = rectangle.north - ((row + 0.5) / size) * spanLat;
       const rowOff = row * size;
+      rowCandidates.length = 0;
+      for (let c = 0; c < candidates.length; c++) {
+        const t = candidates[c];
+        if (lat >= t.south && lat <= t.north) {
+          rowCandidates.push(t);
+        }
+      }
+      const rowCandLen = rowCandidates.length;
       const fbRow =
         fallbackDim > 1
           ? Math.min(
@@ -451,21 +525,32 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
               Math.floor(((row + 0.5) / size) * fallbackDim),
             )
           : 0;
+      let lastHitIdx = -1;
       for (let col = 0; col < size; col++) {
         const lon = rectangle.west + ((col + 0.5) / size) * spanLon;
         let sampled = -1;
         let sampledLevel = -1;
-        for (let c = 0; c < candidates.length; c++) {
-          const t = candidates[c];
-          if (
-            lon >= t.west &&
-            lon <= t.east &&
-            lat >= t.south &&
-            lat <= t.north
-          ) {
-            sampled = sampleTileMask(t, lon, lat);
-            sampledLevel = t.level;
-            break;
+        let sampledMinHeightM = NaN;
+        // O(1) scanline coherence: check last hit tile only if no higher-level
+        // candidate precedes it, falling back to the compact row-filtered list.
+        if (lastHitIdx === 0 && rowCandLen > 0) {
+          const t0 = rowCandidates[0];
+          if (lon >= t0.west && lon <= t0.east) {
+            sampled = sampleTileMask(t0, lon, lat);
+            sampledLevel = t0.level;
+            sampledMinHeightM = t0.minHeightM;
+          }
+        }
+        if (sampled < 0) {
+          for (let c = 0; c < rowCandLen; c++) {
+            const t = rowCandidates[c];
+            if (lon >= t.west && lon <= t.east) {
+              sampled = sampleTileMask(t, lon, lat);
+              sampledLevel = t.level;
+              sampledMinHeightM = t.minHeightM;
+              lastHitIdx = c;
+              break;
+            }
           }
         }
 
@@ -484,11 +569,18 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
           fbVal = fallbackMask[fbIdx] ?? 0;
           if (fallbackRgba && fallbackRgba.length >= (fbIdx + 1) * 4) {
             const fbCode = fallbackRgba[fbIdx * 4 + 1] & 0x0f;
-            // Suppress coarse 1:10m Natural Earth river centerlines where high-res
-            // (>= L11) 30 m World Terrain masks already define exact coastal/estuary water.
-            const suppressCoarseRiver = fbCode === 9 && sampledLevel >= 11;
+            // Suppress dry-bank coarse 1:10m Natural Earth river overhang at >= L11
+            // while preserving river classification (code 9) wherever 30 m World
+            // Terrain actually marks the channel wet.
+            const suppressCoarseRiver =
+              fbCode === 9 && sampledLevel >= 11 && sampled < 128;
             if (fbVal >= 128 && fbCode >= 2 && !suppressCoarseRiver) {
               waterTypeCode = fbCode;
+              opticalByte = fallbackRgba[fbIdx * 4 + 3];
+            } else if (fbVal >= 128 && fbCode === 1 && !fallbackHasOcean) {
+              // Freshwater lakes from lake-only providers emit code 1; map to
+              // inland freshwater lake/reservoir (code 7) so ocean surf stays off.
+              waterTypeCode = 7;
               opticalByte = fallbackRgba[fbIdx * 4 + 3];
             }
           }
@@ -510,33 +602,131 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
           // straight artificial coastlines or flood inland valleys.
           finalWater = sampleNearestTileEdge(candidates, lon, lat);
         } else if (tensor) {
-          const priorDepth = sampleBathymetryDepthFast(tensor, lon, lat);
-          finalWater =
-            Number.isFinite(priorDepth) && priorDepth > 1.0 ? 255 : 0;
+          const priorNormByte = sampleBathymetryNormByteFast(tensor, lon, lat);
+          finalWater = priorNormByte >= 3 ? 255 : 0;
         } else {
           finalWater = 0;
+        }
+
+        // Authoritative ocean/inland classification + CPU EGM2008 +12 m orthometric
+        // elevation fuse so calm inland lakes, endorheic seas (Caspian/Dead Sea),
+        // rivers, and unmapped alpine reservoirs never receive ocean swell/breakers.
+        // Leave upper nibble 0 when no OBT1 tensor is installed (backward-compatible
+        // raw byte 1; WGSL decodeOceanFetchExposure treats nibble 0 as default 1.0).
+        let fetchNibble = 0;
+        if (finalWater >= 128 && waterTypeCode === 1) {
+          if (basinTensor) {
+            const packed = sampleOceanBasinFastPacked(basinTensor, lon, lat);
+            const oceanMembership = (packed >>> 16) & 0xff;
+            const fetchByte = (packed >>> 8) & 0xff;
+            const canonicalCode = packed & 0xff;
+            if (oceanMembership < 128) {
+              waterTypeCode =
+                canonicalCode >= 2 && canonicalCode <= 9 ? canonicalCode : 7;
+              fetchNibble = 0;
+            } else {
+              fetchNibble = Math.max(
+                1,
+                Math.min(15, Math.round((fetchByte / 255.0) * 15.0)),
+              );
+            }
+          }
+          if (waterTypeCode === 1 && Number.isFinite(sampledMinHeightM)) {
+            const geoidM = geoidGrid ? geoidGrid.sample(lon, lat) : 0.0;
+            const orthometricM = sampledMinHeightM - geoidM;
+            if (orthometricM > ORTHOMETRIC_OCEAN_FUSE_METERS) {
+              waterTypeCode = 7;
+              fetchNibble = 0;
+            }
+          }
         }
 
         const idx = rowOff + col;
         mask[idx] = finalWater;
         const o = idx * 4;
         rgba[o] = finalWater;
-        rgba[o + 1] = finalWater >= 128 ? waterTypeCode : 0;
-        // Pack macro bathymetry depth prior (only when loaded) into B channel;
-        // coastal 0..25 m shoaling is derived continuously from the 30 m EDT SDF.
-        let depthM = 40.0;
-        if (tensor && finalWater >= 128 && waterTypeCode === 1) {
-          const sampledDepth = sampleBathymetryDepthFast(tensor, lon, lat);
-          if (Number.isFinite(sampledDepth)) {
-            depthM = Math.max(2.0, sampledDepth);
-          }
-        } else if (finalWater < 128) {
-          depthM = 0.0;
+        rgba[o + 1] =
+          finalWater >= 128 ? waterTypeCode | (fetchNibble << 4) : 0;
+        // Pack macro bathymetry sqrt-depth prior directly (zero Math.sqrt).
+        let depthByte = DEFAULT_OCEAN_NORM_BYTE;
+        if (finalWater < 128) {
+          depthByte = 0;
+        } else if (tensor && waterTypeCode === 1) {
+          const sampledByte = sampleBathymetryNormByteFast(tensor, lon, lat);
+          depthByte =
+            sampledByte > BATHY_MIN_NORM_BYTE
+              ? sampledByte
+              : BATHY_MIN_NORM_BYTE;
         }
-        rgba[o + 2] = Math.round(
-          Math.max(0.0, Math.min(1.0, Math.sqrt(depthM / 11000.0))) * 255.0,
-        );
+        rgba[o + 2] = depthByte;
         rgba[o + 3] = opticalByte;
+      }
+    }
+
+    // Sub-rect-independent, non-dilating world-space marine corner-shaver
+    // (code === 1 only, size >= 24, regional/coastal tiles spanLat < 0.25).
+    // Queries `this._sortedTiles` directly at fixed 14 m world steps so full rings,
+    // pan L-strips, and tile invalidations produce identical bytes with ZERO tile
+    // cutout seams and ZERO dry-side inland dilation (dry sand always stays 0).
+    if (size >= 24 && spanLat < 0.25 && candidates.length > 0) {
+      const sortedAll = this._sortedTiles;
+      const sampleWorldRaw = (qLon: number, qLat: number): number => {
+        for (let k = 0; k < sortedAll.length; k++) {
+          const t = sortedAll[k];
+          if (
+            qLat >= t.south &&
+            qLat <= t.north &&
+            qLon >= t.west &&
+            qLon <= t.east
+          ) {
+            return sampleTileMask(t, qLon, qLat);
+          }
+        }
+        return -1;
+      };
+      const stepLat = 14.0 / 6378137.0;
+      for (let row = 0; row < size; row++) {
+        const lat = rectangle.north - ((row + 0.5) / size) * spanLat;
+        const stepLon = stepLat / Math.max(Math.cos(lat), 0.15);
+        const rowOff = row * size;
+        for (let col = 0; col < size; col++) {
+          const idx = rowOff + col;
+          const o = idx * 4;
+          const val = rgba[o];
+          if (val < 128 || (rgba[o + 1] & 15) !== 1) {
+            continue;
+          }
+          // Only inspect cells near a dry neighbor in the baked buffer to stay O(perimeter).
+          const hasLocalDry =
+            (col > 0 && rgba[o - 4] < 128) ||
+            (col + 1 < size && rgba[o + 4] < 128) ||
+            (row > 0 && rgba[o - size * 4] < 128) ||
+            (row + 1 < size && rgba[o + size * 4] < 128) ||
+            col === 0 ||
+            col === size - 1 ||
+            row === 0 ||
+            row === size - 1;
+          if (!hasLocalDry) {
+            continue;
+          }
+          const lon = rectangle.west + ((col + 0.5) / size) * spanLon;
+          const nE = sampleWorldRaw(lon + stepLon, lat);
+          const nW = sampleWorldRaw(lon - stepLon, lat);
+          const nN = sampleWorldRaw(lon, lat + stepLat);
+          const nS = sampleWorldRaw(lon, lat - stepLat);
+          if (nE < 0 || nW < 0 || nN < 0 || nS < 0) {
+            continue;
+          }
+          // Shave isolated protruding 90-deg wet corners jutting onto dry beach sand
+          // (>=3 of 4 orthogonal 14 m neighbors dry) while NEVER promoting dry sand.
+          const avg = (4 * val + nE + nW + nN + nS) >> 3;
+          if (avg < 128) {
+            mask[idx] = 0;
+            rgba[o] = 0;
+            rgba[o + 1] = 0;
+            rgba[o + 2] = 0;
+          }
+        }
       }
     }
 
@@ -549,6 +739,8 @@ export class WorldTerrainWaterMaskProvider implements WaterClassificationProvide
     this._tilesByKey.clear();
     this._sortedTiles.length = 0;
     this._dirtySort = false;
+    this._pendingInvalidations.length = 0;
+    this._lastInvalidationMs = -Infinity;
   }
 }
 

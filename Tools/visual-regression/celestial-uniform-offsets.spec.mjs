@@ -279,8 +279,10 @@ test("CubeMapPanorama: every JS pack index equals its WGSL byte offset / 4", () 
 
 const STAR_STRUCT = "Uniforms";
 
+// `pointSize` is written from `halfX`/`halfY`, which start as the angular
+// radius scaled by the projection and may be raised to a minimum sprite size.
 const STAR_FIELD_EXPRESSIONS = {
-  pointSize: "angularRadius * Math.abs(proj[0])",
+  pointSize: "halfX",
   intensityScale: "effectiveIntensityScale",
   minPointSize: "starField._minPointSize",
   zenithTransmittance: "zenithT.x",
@@ -309,6 +311,17 @@ test("StarField: every TS pack index equals its WGSL byte offset / 4", () => {
       `${field}: packer writes a different index than the WGSL offset`,
     );
   }
+
+  // `pointSize` is a vec2: its second float is the Y half-extent.
+  assert.equal(
+    packIndexOf(starRenderer, "uniformData", "halfY"),
+    offsets.pointSize / 4 + 1,
+  );
+  assert.match(
+    starRenderer,
+    /let halfX = angularRadius \* Math\.abs\(proj\[0\]\);\s*let halfY = angularRadius \* Math\.abs\(proj\[5\]\);/,
+    "the half-extents must start from the angular radius and the projection",
+  );
 
   // The two explicit vec3 pads exist ONLY to make the vec3 alignment rule
   // visible in the source. If they are removed the layout does not change

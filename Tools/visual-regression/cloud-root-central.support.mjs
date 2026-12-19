@@ -11,7 +11,7 @@ export async function loadCentral(mutate = (text) => text) {
   const result = await build({
     stdin: {
       contents:
-        'export {GraphicsContext} from "../GraphicsContext.js";export {WebGPUContext} from "./WebGPUContext.js";export {registerWebGPUFeatureRenderers} from "./WebGPUFeatureRenderers.js";export {WebGPUDevicePool} from "./WebGPUDevicePool.js";export {default as FeatureRendererKey} from "../FeatureRendererKey.js";export {cloudMarchDefines} from "./WebGPUCloudMarchRecipe.js";export {cloudMarchActiveFeatures,cloudMarchFeatureDefinesExt} from "./WebGPUCloudMarchFeatures.js";export {bridgeState} from "./WebGPUCloudSpatialProxyRootBridge.js";export {ensureCloudCache,beginCloudFrameAttempt,prepareCloudFrameAndEncodeMask,completePreparedCloudMask,executePreparedCloudFrame,cancelPreparedCloudFrame,setCloudTransmittanceCapture,destroyCloudContextResources,destroyProceduralCloudResources} from "./WebGPUProceduralCloudRenderer.js";',
+        'export {GraphicsContext} from "../GraphicsContext.js";export {WebGPUContext} from "./WebGPUContext.js";export {registerWebGPUFeatureRenderers} from "./WebGPUFeatureRenderers.js";export {WebGPUDevicePool} from "./WebGPUDevicePool.js";export {default as FeatureRendererKey} from "../FeatureRendererKey.js";export {cloudMarchDefines} from "./WebGPUCloudMarchRecipe.js";export {cloudMarchActiveFeatures,cloudMarchFeatureDefinesExt} from "./WebGPUCloudMarchFeatures.js";export {bridgeState} from "./WebGPUCloudSpatialProxyRootBridge.js";export {ShaderDefineExt2} from "./WebGPUShaderDefines.js";export {WebGPUDeviceInvalidationBus} from "./WebGPUDeviceInvalidationBus.js";export {WebGPUCloudToroidalClipmap} from "./WebGPUCloudToroidalClipmap.js";export {releaseCloudViewResources,ensureCloudCache,beginCloudFrameAttempt,prepareCloudFrameAndEncodeMask,completePreparedCloudMask,executePreparedCloudFrame,cancelPreparedCloudFrame,setCloudTransmittanceCapture,destroyCloudContextResources,destroyProceduralCloudResources} from "./WebGPUProceduralCloudRenderer.js";',
       resolveDir: directory,
       loader: "ts",
     },
@@ -78,6 +78,18 @@ export async function loadCentral(mutate = (text) => text) {
 }
 export function fixture(engine, enabled = true) {
   const f = makeCleanupFixture(engine);
+  // A real context's invalidation bus, so the context's own `asyncResources`
+  // getter builds the real monitor the cloud shadow pass registers with.
+  f.context._deviceInvalidationBus = new engine.WebGPUDeviceInvalidationBus(
+    () => f.context.id,
+  );
+  // A browser device compiles render pipelines asynchronously; each request
+  // waits here until `settleRenderPipelines` resolves it.
+  f.pipelineRequests = [];
+  f.device.createRenderPipelineAsync = (descriptor) =>
+    new Promise((resolve, reject) => {
+      f.pipelineRequests.push({ descriptor, resolve, reject });
+    });
   const c = engine.ensureCloudCache(f.context);
   engine.setCloudTransmittanceCapture(f.context, true);
   c.noiseBaked = true;
@@ -120,6 +132,19 @@ export function late(engine, f, outcome) {
     f.output,
     outcome,
   );
+}
+/**
+ * Resolves every pending asynchronous render-pipeline request with the
+ * recording device's pipeline for the same descriptor, then lets the
+ * resolution callbacks run. Returns the settled requests.
+ */
+export async function settleRenderPipelines(f) {
+  const requests = f.pipelineRequests.splice(0);
+  for (const request of requests) {
+    request.resolve(f.device.createRenderPipeline(request.descriptor));
+  }
+  await new Promise((done) => setImmediate(done));
+  return requests;
 }
 export const pipeline = (pass) =>
   pass.calls?.find((call) => call.op === "pipeline")?.pipeline;

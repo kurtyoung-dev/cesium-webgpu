@@ -498,8 +498,8 @@ test("inertness: an unreachable composition stage turns the hazed-once assertion
   const mutated = await loadChain(
     (text) =>
       text.replace(
-        "apEffect?.enabled === true && apEncoder && ppSampler",
-        "false && apEffect?.enabled === true && apEncoder && ppSampler",
+        "            apEffect?.enabled === true &&\n            apEncoder &&\n            ppSampler\n",
+        "            false &&\n            apEffect?.enabled === true &&\n            apEncoder &&\n            ppSampler\n",
       ),
     "unreachable composition stage",
   );
@@ -512,7 +512,13 @@ test("inertness: an unreachable composition stage turns the hazed-once assertion
 
 test("inertness: without the per-frame reset the next-frame assertion goes red", async () => {
   const mutated = await loadChain(
-    (text) => text.replace("    apEffect.setSkipPostProcessOnce(false);\n", ""),
+    // The reset writes whether the camera is under water; a page that sets
+    // nothing is above it, so the reset clears the skip.
+    (text) =>
+      text.replace(
+        "    apEffect.setSkipPostProcessOnce(cameraSubmerged);\n",
+        "",
+      ),
     "per-frame reset removed",
   );
   const second = await runSkipOutlivesFrame(mutated);

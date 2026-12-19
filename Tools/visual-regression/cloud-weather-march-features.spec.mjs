@@ -34,9 +34,15 @@ const RENDERER_PATH = path.resolve(
   here,
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
 );
-const { ShaderDefineHi, ShaderDefineExt, ShaderSourceId } = shaderDefines;
+const { ShaderDefineHi, ShaderDefineExt, ShaderDefineExt2, ShaderSourceId } =
+  shaderDefines;
 const { cloudMarchActiveFeatures, cloudMarchFeatureDefines } = featuresModule;
-const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+const {
+  CLOUD_QF_NOISE_BAKED,
+  CLOUD_QF_MULTI_DECK,
+  CLOUD_QF_HIGH_PRECISION,
+  CLOUD_QF_PLANET_DENSITY,
+} =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 const WEBGPU = path.dirname(RENDERER_PATH);
 
@@ -131,7 +137,11 @@ function renderer() {
 
 async function buildRequest({ mutateRecipe } = {}) {
   const source = renderer();
-  const begin = source.indexOf("function requestCloudMarchPipeline(");
+  // The renderer binds its march request to the request owner in the pipeline
+  // module, `requestCloudMarchVariant`, which runs here from its own source.
+  const begin = source.indexOf(
+    "const requestCloudMarchPipeline = requestCloudMarchVariant.bind(",
+  );
   const end = source.indexOf("function initializeCloudPipeline(", begin);
   assert(begin >= 0 && end > begin, "march request not found in the renderer");
   const helpers = [
@@ -145,6 +155,12 @@ async function buildRequest({ mutateRecipe } = {}) {
       "cloudMarchDefinesExt",
       mutateRecipe,
     ),
+    actualHelper(
+      "WebGPUCloudMarchRecipe.ts",
+      "cloudMarchDefinesExt2",
+      mutateRecipe,
+    ),
+    actualHelper("WebGPUCloudMarchPipelines.ts", "requestCloudMarchVariant"),
     actualHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
   ].join("\n");
   const { code } = await transform(helpers + "\n" + source.slice(begin, end), {
@@ -162,9 +178,12 @@ async function buildRequest({ mutateRecipe } = {}) {
     performance: globalThis.performance,
     ShaderDefineHi,
     ShaderDefineExt,
+    ShaderDefineExt2,
     ShaderSourceId,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
+    CLOUD_QF_HIGH_PRECISION,
+    CLOUD_QF_PLANET_DENSITY,
     CLOUD_MARCH_EMIT_DEFINES_HI: ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
     PROCEDURAL_CLOUDS_SOURCE: "fixture",

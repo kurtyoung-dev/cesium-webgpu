@@ -287,9 +287,10 @@ const scratchLocalUp = new Cartesian3();
  * left untouched; the derived values live only on the private frame-state
  * light and sky-irradiance fields.
  *
- * The sun direction comes from `uniformState`, which the scene has not
- * updated yet when this runs, so it lags by one frame — indistinguishable at
- * any realistic simulation rate.
+ * The frame sample supplies the same world-space solar position used by
+ * the direction uniforms. The optical-depth calculation normalizes it.
+ * Private frames and legacy transforms without a published sample retain
+ * their context direction.
  *
  * Backends opt in by calling this; it is never invoked from shared scene
  * code, so a backend that does not call it sees `frameState.light` exactly as
@@ -313,7 +314,9 @@ function applySceneAtmosphereDerivedLighting(scene, frameState) {
   if (!(light instanceof SunLight)) {
     return false;
   }
-  const sunDirectionWC = scene._context?.uniformState?.sunDirectionWC;
+  const sunDirectionWC =
+    frameState.celestialEphemerisSample?.sunPositionWC ??
+    scene._context?.uniformState?.sunDirectionWC;
   const cameraPositionWC = scene.camera?.positionWC;
   if (
     !defined(sunDirectionWC) ||

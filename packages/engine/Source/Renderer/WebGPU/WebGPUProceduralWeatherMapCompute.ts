@@ -28,8 +28,9 @@ import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { gpuData } from "./webgpuTypeHelpers.js";
 
-// Match polar low-pass onset (~59 deg latitude -> 1.03 rad).
-const POLAR_LAT_THRESHOLD_RAD = 1.03;
+// Polar low-pass onset (~73.3 deg latitude -> 1.28 rad) so mid-latitude North
+// Atlantic / UK / Iceland cyclones retain full zonal sharpness.
+const POLAR_LAT_THRESHOLD_RAD = 1.28;
 const SYNOPTIC_MIN_SIM_DELTA_MS = 120000.0; // 2 simulated minutes
 const SYNOPTIC_MIN_WALL_INTERVAL_MS = 280.0; // <= ~3.5 Hz under 600x-3600x clocks
 
@@ -41,8 +42,12 @@ export interface ProceduralWeatherGpuDispatchOptions {
   readonly seed?: string | number;
   readonly timeScale?: number;
   readonly evolutionEnabled?: boolean;
+  readonly needsUpload?: boolean;
   readonly encoder?: GPUCommandEncoder | null;
   readonly frameNumber?: number;
+  readonly withComputePassTimestamps?: (
+    desc: GPUComputePassDescriptor,
+  ) => GPUComputePassDescriptor;
 }
 
 export class WebGPUProceduralWeatherMapCompute {
@@ -59,6 +64,7 @@ export class WebGPUProceduralWeatherMapCompute {
   private readonly _uniformScratch = new ArrayBuffer(SYNOPTIC_UNIFORM_BYTES);
   private readonly _uniformF32 = new Float32Array(this._uniformScratch);
   private readonly _uniformU32 = new Uint32Array(this._uniformScratch);
+  private readonly _uniformU8 = new Uint8Array(this._uniformScratch);
 
   private _intermediateTex: GPUTexture | null = null;
   private _intermediateView: GPUTextureView | null = null;
@@ -108,12 +114,16 @@ export class WebGPUProceduralWeatherMapCompute {
 
     this._pass1Bgl = makeBindGroupLayout(device, "ProceduralWeatherPass1-BGL", [
       uniformBuffer(0, Stage.COMPUTE),
-      storageTexture(1, Stage.COMPUTE, "rgba8unorm", { viewDimension: "2d" }),
+      storageTexture(1, Stage.COMPUTE, "rgba8unorm", {
+        viewDimension: "2d-array",
+      }),
     ]);
     this._pass2Bgl = makeBindGroupLayout(device, "ProceduralWeatherPass2-BGL", [
       uniformBuffer(0, Stage.COMPUTE),
-      textureEntry(2, Stage.COMPUTE),
-      storageTexture(3, Stage.COMPUTE, "rgba8unorm", { viewDimension: "2d" }),
+      textureEntry(2, Stage.COMPUTE, { viewDimension: "2d-array" }),
+      storageTexture(3, Stage.COMPUTE, "rgba8unorm", {
+        viewDimension: "2d-array",
+      }),
     ]);
     this._paramsBuffer = device.createBuffer({
       label: "ProceduralWeatherMap-Uniforms (1024B)",
@@ -178,13 +188,15 @@ export class WebGPUProceduralWeatherMapCompute {
       this._intermediateTex?.destroy();
       this._intermediateTex = device.createTexture({
         label: "ProceduralWeatherMap-RawIntermediate",
-        size: { width, height, depthOrArrayLayers: 1 },
+        size: { width, height, depthOrArrayLayers: 3 },
         format: "rgba8unorm",
         usage:
           GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
       });
       this._intermediateView = this._intermediateTex.createView({
-        dimension: "2d",
+        dimension: "2d-array",
+        baseArrayLayer: 0,
+        arrayLayerCount: 3,
       });
       this._intermediateWidth = width;
       this._intermediateHeight = height;
@@ -199,10 +211,14 @@ export class WebGPUProceduralWeatherMapCompute {
       this._pass2Bg = null;
     }
     if (!this._pass2Bg || this._cachedTargetTexture !== targetTexture) {
+      const targetLayers = Math.max(
+        1,
+        Math.min(3, targetTexture.depthOrArrayLayers ?? 1),
+      );
       const targetView = targetTexture.createView({
-        dimension: "2d",
+        dimension: "2d-array",
         baseArrayLayer: 0,
-        arrayLayerCount: 1,
+        arrayLayerCount: targetLayers,
       });
       this._pass2Bg = device.createBindGroup({
         label: "ProceduralWeatherMap-Pass2-BG",
@@ -249,7 +265,8 @@ export class WebGPUProceduralWeatherMapCompute {
       typeof performance !== "undefined" ? performance.now() : Date.now();
 
     const targetChanged = this._cachedTargetTexture !== targetTexture;
-    const staticChanged = staticKey !== this._lastBakedKey;
+    const staticChanged =
+      options?.needsUpload === true || staticKey !== this._lastBakedKey;
     const simDeltaMs = Number.isFinite(this._lastBakedUtcMs)
       ? Math.abs(utcMs - this._lastBakedUtcMs) * Math.max(0.0, timeScale)
       : Infinity;
@@ -275,7 +292,7 @@ export class WebGPUProceduralWeatherMapCompute {
     this._device.queue.writeBuffer(
       this._paramsBuffer!,
       0,
-      gpuData(new Uint8Array(this._uniformScratch)),
+      gpuData(this._uniformU8),
     );
 
     const externalEncoder = options?.encoder ?? null;
@@ -284,17 +301,24 @@ export class WebGPUProceduralWeatherMapCompute {
       this._device.createCommandEncoder({
         label: "ProceduralWeatherMap-Compute",
       });
-    const pass1 = enc.beginComputePass({
+    const wrapTs =
+      externalEncoder !== null &&
+      typeof options?.withComputePassTimestamps === "function"
+        ? options.withComputePassTimestamps
+        : null;
+    const pass1Desc: GPUComputePassDescriptor = {
       label: "ProceduralWeatherMap-Generate",
-    });
+    };
+    const pass1 = enc.beginComputePass(wrapTs ? wrapTs(pass1Desc) : pass1Desc);
     pass1.setPipeline(this._pass1Pipeline!);
     pass1.setBindGroup(0, this._pass1Bg!);
     pass1.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
     pass1.end();
 
-    const pass2 = enc.beginComputePass({
+    const pass2Desc: GPUComputePassDescriptor = {
       label: "ProceduralWeatherMap-PolarLowPass",
-    });
+    };
+    const pass2 = enc.beginComputePass(wrapTs ? wrapTs(pass2Desc) : pass2Desc);
     pass2.setPipeline(this._pass2Pipeline!);
     pass2.setBindGroup(0, this._pass2Bg!);
     pass2.dispatchWorkgroups(Math.ceil(width / 64), height, 1);

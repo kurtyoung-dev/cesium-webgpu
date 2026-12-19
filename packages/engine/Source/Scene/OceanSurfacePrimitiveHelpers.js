@@ -208,4 +208,66 @@ export function computeSeaLevelOffset(
   return height;
 }
 
+const ENHANCED_OCEAN_HANDOVER_FADE_START_M = 4600.0;
+const ENHANCED_OCEAN_HANDOVER_SLEEP_M = 6000.0;
+const scratchHandoverState = { fadeOut: 0.0, sleep: false };
+
+/**
+ * Resolve Phase-2 high-altitude FFT-to-GlobeTerrain handover state when
+ * `globe.enableEnhancedOcean === true` (zero allocations when `result` is
+ * supplied; mutates and returns `result` on every branch).
+ *
+ * Phase 1 tapers `fftOceanCoreRadiusMeters` 11,500 -> 0 over 3,500..4,500 m
+ * (`WebGPUGlobeSurfaceWaterUB.ts`) strictly before Phase 2 cross-fades
+ * `OceanSurface` alpha 1.0 -> 0.0 over 4,600..6,000 m and sleeps compute + draw
+ * at `>= 6,000 m`. Known non-default limitations: extreme `verticalExaggeration != 1.0`
+ * over deep geoid lows and planar (non-CDLOD) trough Z-fighting between 3.5..6.0 km
+ * when `enableEnhancedOcean === true` (flagship scenes use `wholeEarthCdlod = true`
+ * with `flightClear = 3.0 m`).
+ */
+export function resolveEnhancedOceanHandoverState(
+  globe,
+  heightAboveSeaM,
+  result,
+) {
+  const out = result ?? { fadeOut: 0.0, sleep: false };
+  if (
+    globe?.enableEnhancedOcean !== true ||
+    typeof heightAboveSeaM !== "number" ||
+    !Number.isFinite(heightAboveSeaM) ||
+    heightAboveSeaM <= ENHANCED_OCEAN_HANDOVER_FADE_START_M
+  ) {
+    out.fadeOut = 0.0;
+    out.sleep = false;
+    return out;
+  }
+  if (heightAboveSeaM >= ENHANCED_OCEAN_HANDOVER_SLEEP_M) {
+    out.fadeOut = 1.0;
+    out.sleep = true;
+    return out;
+  }
+  const t = Math.max(
+    0.0,
+    Math.min(
+      1.0,
+      (heightAboveSeaM - ENHANCED_OCEAN_HANDOVER_FADE_START_M) /
+        (ENHANCED_OCEAN_HANDOVER_SLEEP_M -
+          ENHANCED_OCEAN_HANDOVER_FADE_START_M),
+    ),
+  );
+  out.fadeOut = t * t * (3.0 - 2.0 * t);
+  out.sleep = false;
+  return out;
+}
+
+export function applyEnhancedOceanHandover(primitive, heightAboveSeaM) {
+  const state = resolveEnhancedOceanHandoverState(
+    primitive?._globe,
+    heightAboveSeaM,
+    scratchHandoverState,
+  );
+  primitive._enhancedHandoverFadeOut = state.fadeOut;
+  return state.sleep;
+}
+
 export default computeSeaLevelOffset;

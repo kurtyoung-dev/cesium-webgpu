@@ -330,7 +330,9 @@ function buildWorldPhaseEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
   );
   const subHarmonicSlice = sliceExactlyOnce(
     wgslSrc,
-    "let stochasticWave = evaluateStochasticWaveField(worldGroupRep, t);",
+    // The call's arguments are left to the behaviour checks (MB1 and
+    // MX-group-cross-phase mutate them).
+    "let stochasticWave = evaluateOceanWaveGroup(",
     "let gradAx =",
   );
   const microSlice = sliceExactlyOnce(
@@ -352,12 +354,12 @@ function buildWorldPhaseEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
   ).replace("reefShoalPattern =", "let outReefShoalPattern =");
   const mesoSlice = sliceExactlyOnce(
     wgslSrc,
-    "let mesoStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock * 0.35);",
+    "let mesoStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock * 0.35, vec2<f32>(0.0));",
     "  }\n\n  let coastalSwellBand =",
   ).replace("mesoSurfaceMod =", "let outMesoSurfaceMod =");
   const swellSlice = sliceExactlyOnce(
     wgslSrc,
-    "let swellStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock);",
+    "let swellStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock, vec2<f32>(0.0));",
     "  }\n\n  let coastalHomogenizeGate =",
   ).replace("coastalSwellTrain =", "let outCoastalSwellTrain =");
   const causticPhaseSlice = sliceExactlyOnce(
@@ -406,6 +408,13 @@ function buildWorldPhaseEvaluator(wgslSrc = ENHANCED_UW_WGSL) {
   globals.__functions.evaluateStochasticWaveField = compileWgslFn(
     wgslSrc,
     "evaluateStochasticWaveField",
+    globals,
+  );
+  // The surface call goes through the group wrapper, which adds the
+  // seabed-lattice cross phase (camera.waterWaveGroupControl.zw).
+  globals.__functions.evaluateOceanWaveGroup = compileWgslFn(
+    wgslSrc,
+    "evaluateOceanWaveGroup",
     globals,
   );
   globals.__functions.ellipsoidMeanRadius = compileWgslFn(
@@ -539,8 +548,9 @@ fn __evalWorldLockedSites(uv: vec2<f32>, t: f32, enuFromEye: vec2<f32>) -> vec4<
       packed.oceanWavePhaseB,
       SHADER_CONSTS.OCEAN_OCTAVE_REPEATS_3,
     );
-    const stochastic = globals.__functions.evaluateStochasticWaveField(
+    const stochastic = globals.__functions.evaluateOceanWaveGroup(
       worldGroupRep,
+      euvLocal,
       t,
     );
     const sites = evalSites(V2(u, v), t, enuFromEye);
@@ -634,28 +644,55 @@ test("cross-tile and ±180° antimeridian seam continuity: adjacent quadtree til
   );
 });
 
-test("coarse wave-group anti-tiling (W4A-F7): 150 m equatorial step breaks periodicity while 1 / 33396 (~1.2 km) turn repeats cleanly", () => {
-  assert.equal(OCEAN_GROUP_REPEATS, 33396.0);
-  assert.equal(SHADER_CONSTS.OCEAN_GROUP_REPEATS, 33396.0);
-  const evalAt = buildWorldPhaseEvaluator();
+// East-west shifts of the surface wave-group field at the equator. The field
+// reads two integer lattices, the group lattice (OCEAN_GROUP_REPEATS) and the
+// seabed lattice that gives each surface direction its cross phase
+// (OCEAN_SEABED_REPEATS). It repeats exactly only where both wrap together:
+// 33396 and 1000 share the factor 4, so a quarter turn is the shortest exact
+// east-west repeat, and one group cell (1 / 33396 turn, ~1.2 km) no longer is.
+function groupTilingDeltas(evalAt) {
   const rect = Rectangle.fromDegrees(-140.0, -0.5, -139.0, 0.5);
   const baseLon = -139.5;
   const at0 = evalAt(rect, baseLon, 0.0);
-  const at150m = evalAt(
-    rect,
-    baseLon + 360.0 / SHADER_CONSTS.OCEAN_OCTAVE_REPEATS_1,
-    0.0,
-  );
-  const envDelta = Math.abs(at0.stochastic.z - at150m.stochastic.z);
-  const warpDelta =
-    Math.abs(at0.stochastic.x - at150m.stochastic.x) +
-    Math.abs(at0.stochastic.y - at150m.stochastic.y);
+  // A long shift is read in the tile that holds it, as a render would: the
+  // tile span is packed as f32, so extrapolating one tile by a quarter turn
+  // would measure the packing error instead of the field.
+  const delta = (turns, ownTile = false) => {
+    const lon = baseLon + 360.0 * turns;
+    const at = ownTile
+      ? evalAt(Rectangle.fromDegrees(lon - 0.5, -0.5, lon + 0.5, 0.5), lon, 0.0)
+      : evalAt(rect, lon, 0.0);
+    return {
+      env: Math.abs(at0.stochastic.z - at.stochastic.z),
+      warp:
+        Math.abs(at0.stochastic.x - at.stochastic.x) +
+        Math.abs(at0.stochastic.y - at.stochastic.y),
+    };
+  };
+  return {
+    step150m: delta(1 / SHADER_CONSTS.OCEAN_OCTAVE_REPEATS_1),
+    groupCell: delta(1 / OCEAN_GROUP_REPEATS),
+    quarterTurn: delta(0.25, true),
+  };
+}
+
+test("coarse wave-group anti-tiling (W4A-F7): 150 m and 1 / 33396 (~1.2 km) equatorial steps break periodicity while a quarter turn repeats cleanly", () => {
+  assert.equal(OCEAN_GROUP_REPEATS, 33396.0);
+  assert.equal(SHADER_CONSTS.OCEAN_GROUP_REPEATS, 33396.0);
+  assert.equal(SHADER_CONSTS.OCEAN_SEABED_REPEATS, 1000.0);
+  const d = groupTilingDeltas(buildWorldPhaseEvaluator());
   assert.ok(
-    envDelta > 1e-3 && warpDelta > 1e-3,
-    `150 m shift must not tile: ${envDelta}`,
+    d.step150m.env > 1e-3 && d.step150m.warp > 1e-3,
+    `150 m shift must not tile: ${JSON.stringify(d.step150m)}`,
   );
-  const at1200m = evalAt(rect, baseLon + 360.0 / OCEAN_GROUP_REPEATS, 0.0);
-  assert.ok(Math.abs(at0.stochastic.z - at1200m.stochastic.z) < 5e-5);
+  assert.ok(
+    d.groupCell.env > 1e-3 && d.groupCell.warp > 1e-3,
+    `one group cell (~1.2 km) must not tile: ${JSON.stringify(d.groupCell)}`,
+  );
+  assert.ok(
+    d.quarterTurn.env < 5e-5 && d.quarterTurn.warp < 5e-5,
+    `a quarter turn must repeat cleanly: ${JSON.stringify(d.quarterTurn)}`,
+  );
 });
 
 // Top-level comma split of a WGSL argument or parameter list.
@@ -1478,13 +1515,45 @@ test("INERTNESS MUTANTS — MB1, MB2/MX1, MX2, M_GROUP, MB6, M_OCHRE_RIVER, and 
     "let seabedRep = camera.waterWaveGroupControl.zw + euvLocal * OCEAN_SEABED_REPEATS;",
     "let seabedRep = camera.waterWaveGroupControl.zw + euvLocal * OCEAN_SEABED_REPEATS + enuFromEye * 0.0005;",
   );
+  // The group wrapper's second argument sets the seabed-lattice cross phase.
+  assertPanMutantFails(
+    "MX-group-cross-phase",
+    "let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal, t);",
+    "let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal + enuFromEye * 1.3e-6, t);",
+  );
 
-  // M_GROUP (W4A-F7): driving worldGroupRep at OCEAN_OCTAVE_REPEATS_1 restores exact 150 m grid repetition.
+  // M_GROUP (W4A-F7): driving both lattices of the group field at
+  // OCEAN_OCTAVE_REPEATS_1 restores exact 150 m grid repetition.
   const mGroupWgsl = ENHANCED_UW_WGSL.replace(
     "let worldGroupRep = camera.waterWaveGroupControl.xy + euvLocal * OCEAN_GROUP_REPEATS;",
     "let worldGroupRep = tile.oceanWavePhaseA.xy + euvLocal * OCEAN_OCTAVE_REPEATS_1;",
+  ).replace(
+    "let region = camera.waterWaveGroupControl.zw + euvLocal * OCEAN_SEABED_REPEATS;",
+    "let region = tile.oceanWavePhaseA.xy + euvLocal * OCEAN_OCTAVE_REPEATS_1;",
   );
   assert.notEqual(mGroupWgsl, ENHANCED_UW_WGSL);
+  assert.equal(
+    mGroupWgsl.includes("let region = tile.oceanWavePhaseA.xy"),
+    true,
+  );
+  // M_CROSS: without the cross phase and the bend, one group cell
+  // (1 / 33396 turn) repeats exactly again.
+  const mCrossWgsl = ENHANCED_UW_WGSL.replace(
+    "let crossPhase = vec2<f32>(-region.y, region.x);",
+    "let crossPhase = vec2<f32>(0.0);",
+  ).replace(
+    "let bend = (tri * tri * (3.0 - 2.0 * tri) - 0.5) * 0.30;",
+    "let bend = (tri * tri * (3.0 - 2.0 * tri) - 0.5) * 0.0;",
+  );
+  assert.equal(mCrossWgsl.includes("let crossPhase = vec2<f32>(0.0);"), true);
+  assert.equal(mCrossWgsl.includes("- 0.5) * 0.0;"), true);
+  assert.throws(
+    () => {
+      const d = groupTilingDeltas(buildWorldPhaseEvaluator(mCrossWgsl));
+      assert.ok(d.groupCell.env > 1e-3 && d.groupCell.warp > 1e-3);
+    },
+    { code: "ERR_ASSERTION" },
+  );
   const evalMGroup = buildWorldPhaseEvaluator(mGroupWgsl);
   assert.throws(
     () => {

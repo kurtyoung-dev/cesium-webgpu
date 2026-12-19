@@ -18,14 +18,9 @@ import {
 } from "../../Scene/CloudStormRegistry.js";
 import {
   CLOUD_MAX_STORM_STAMPS,
-  CLOUD_STORM_STAMP_BUFFER_BYTES,
   CLOUD_STORM_STAMP_FLOATS,
   type WebGPUCloudToroidalClipmap,
 } from "./WebGPUCloudToroidalClipmap.js";
-
-const packedBytes = new ArrayBuffer(CLOUD_STORM_STAMP_BUFFER_BYTES);
-const packedU32 = new Uint32Array(packedBytes);
-const packedF32 = new Float32Array(packedBytes);
 
 export interface PackedStormStampsSummary {
   readonly activeCount: number;
@@ -86,14 +81,11 @@ export function packAndUploadCloudStormStamps(
   cameraZ: number,
   timeSeconds: number,
 ): PackedStormStampsSummary {
-  if (!registry) {
-    clipmap.setActiveStormCount(0);
-    return EMPTY_SUMMARY;
-  }
-
-  registry.tickLiveFeed(timeSeconds);
-  const storms = registry.values;
-  if (storms.length === 0) {
+  const packedF32 = clipmap.stormData;
+  const packedU32 = new Uint32Array(packedF32.buffer);
+  registry?.tickLiveFeed(timeSeconds);
+  const storms = registry?.values;
+  if (!storms?.length) {
     if (packedU32[0] !== 0) {
       packedU32[0] = 0;
       packedU32[1] = 0;
@@ -194,8 +186,12 @@ export function packAndUploadCloudStormStamps(
       if (s.topAltitude > maxStormTopM) {
         maxStormTopM = s.topAltitude;
       }
-      if (s.baseAltitude < minStormBaseM) {
-        minStormBaseM = s.baseAltitude;
+      const effBaseM =
+        s.type === CloudStormType.SUPERCELL_CB && s.rainIntensity > 0.01
+          ? 0
+          : s.baseAltitude;
+      if (effBaseM < minStormBaseM) {
+        minStormBaseM = effBaseM;
       }
     }
   }
@@ -222,6 +218,7 @@ function uploadStormBytes(
   clipmap: WebGPUCloudToroidalClipmap,
   byteLen: number,
 ): void {
+  const packedBytes = clipmap.stormData.buffer;
   const stageCtx = context as CesiumGraphicsContext & {
     stageFrameBufferWrite?: (
       dst: GPUBuffer,

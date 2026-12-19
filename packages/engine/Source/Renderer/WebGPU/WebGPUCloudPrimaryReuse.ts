@@ -1,5 +1,14 @@
 /// <reference types="@webgpu/types" />
 import Composite from "../../Shaders/WebGPU/Environment/CloudPrimaryComposite.js";
+import {
+  resolveCloudInverseCurrentVpRte,
+  type CloudCache,
+  type CloudPreparationLease,
+} from "./WebGPUCloudCacheTypes.js";
+import {
+  cloudReconstructionVariantReady,
+  ensureCloudAttachmentResources,
+} from "./WebGPUCloudTemporalAndAttachments.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 
@@ -110,4 +119,94 @@ export class CloudPrimaryReuseResources {
     this.pipelineLayout = null;
     this.layout = null;
   }
+}
+
+export interface PrimaryCloudReuseRuntime {
+  readonly reuseEmitDepth: boolean;
+  readonly reuseMarchPipeline: GPURenderPipeline | null;
+  readonly reuseOwner: CloudPrimaryReuseResources | null;
+  readonly reuseCompositePipeline: GPURenderPipeline | null;
+  readonly reuseReady: boolean;
+  reusedPrimary: boolean;
+  reusedPrimaryDepth: boolean;
+  primaryColorView: GPUTextureView | null;
+}
+
+export function resolveCloudPrimaryReuseEligibility(
+  device: GPUDevice,
+  frameState: CesiumFrameState,
+  context: CesiumGraphicsContext,
+  cache: CloudCache,
+  config: CloudVolumetricsConfig,
+  lease: CloudPreparationLease,
+  captureRequested: boolean,
+  halfResActive: boolean,
+  temporalReprojectionSupported: boolean,
+): { readonly reuseRequested: boolean; readonly reuseEmitDepth: boolean } {
+  const us = frameState.context?.uniformState ?? context.uniformState;
+  const primaryReuseRequested =
+    captureRequested &&
+    config.cloudReusePrimaryIntegral === true &&
+    cache.executeSerial > 0 &&
+    !cache.usingStartupPreview;
+  let reuseEmitDepth = false;
+  if (
+    primaryReuseRequested &&
+    halfResActive &&
+    cache.reconstructionEnabled &&
+    cache.attachmentsEnabled &&
+    cache.halfView
+  ) {
+    const targetsReady =
+      resolveCloudInverseCurrentVpRte(
+        temporalReprojectionSupported,
+        us?.inverseProjection,
+        us?.inverseView,
+      ) &&
+      ensureCloudAttachmentResources(
+        device,
+        cache,
+        cache.halfWidth,
+        cache.halfHeight,
+        cache.halfView,
+        lease,
+      );
+    reuseEmitDepth = targetsReady && cloudReconstructionVariantReady(cache);
+  }
+  const reuseRequested =
+    primaryReuseRequested && (!cache.reconstructionEnabled || reuseEmitDepth);
+  return { reuseRequested, reuseEmitDepth };
+}
+
+export function finalizeCloudPrimaryReuse(
+  context: CesiumGraphicsContext,
+  device: GPUDevice,
+  cache: CloudCache,
+  halfResActive: boolean,
+  reuseRequested: boolean,
+  reuseEmitDepth: boolean,
+  reuseMarchPipeline: GPURenderPipeline | null,
+  outputFormat?: GPUTextureFormat,
+): PrimaryCloudReuseRuntime {
+  const reuseOwner =
+    reuseRequested && !halfResActive
+      ? (cache.primaryReuse ??= new CloudPrimaryReuseResources(device))
+      : null;
+  const reuseCompositePipeline =
+    reuseOwner?.getPipeline(
+      context,
+      outputFormat ?? (context._canvasFormat || "bgra8unorm"),
+    ) ?? null;
+  const reuseReady =
+    !!reuseMarchPipeline && (halfResActive || !!reuseCompositePipeline);
+  return {
+    reuseEmitDepth,
+    reuseMarchPipeline,
+    reuseOwner,
+    reuseCompositePipeline,
+    reuseReady,
+    reusedPrimary: false,
+    reusedPrimaryDepth: false,
+    primaryColorView: null,
+  };
 }

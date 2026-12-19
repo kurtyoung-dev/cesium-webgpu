@@ -54,7 +54,12 @@ const featuresModule =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts");
 const { WebGPUPipelineRequestGuard } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUPipelineRequestGuard.ts");
-const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+const {
+  CLOUD_QF_NOISE_BAKED,
+  CLOUD_QF_MULTI_DECK,
+  CLOUD_QF_HIGH_PRECISION,
+  CLOUD_QF_PLANET_DENSITY,
+} =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -97,8 +102,15 @@ function replaceOnce(source, anchor, replacement) {
   return source.replace(anchor, () => replacement);
 }
 
-function sliceMarchFunctions(renderer) {
-  const begin = renderer.indexOf("function requestCloudMarchPipeline(");
+// The worktree renderer binds its march request to the shared request owner,
+// `requestCloudMarchVariant` in the pipeline owner; the base revision declared
+// the request inline. Each slice starts at its own revision's declaration.
+const WORKTREE_MARCH_BEGIN =
+  "const requestCloudMarchPipeline = requestCloudMarchVariant.bind(";
+const BASE_MARCH_BEGIN = "function requestCloudMarchPipeline(";
+
+function sliceMarchFunctions(renderer, beginAnchor = WORKTREE_MARCH_BEGIN) {
+  const begin = renderer.indexOf(beginAnchor);
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert(
     begin >= 0 && end > begin,
@@ -234,6 +246,12 @@ async function buildHarness(marchSource, features, helperSources = {}) {
     ? [
         currentHelper(RECIPE_PATH, "cloudMarchDefines", helperSources),
         currentHelper(RECIPE_PATH, "cloudMarchDefinesExt", helperSources),
+        currentHelper(RECIPE_PATH, "cloudMarchDefinesExt2", helperSources),
+        currentHelper(
+          PIPELINES_PATH,
+          "requestCloudMarchVariant",
+          helperSources,
+        ),
       ].join("\n")
     : "";
   const { code } = await transform(helpers + "\n" + marchSource, {
@@ -255,6 +273,8 @@ async function buildHarness(marchSource, features, helperSources = {}) {
     ShaderSourceId,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
+    CLOUD_QF_HIGH_PRECISION,
+    CLOUD_QF_PLANET_DENSITY,
     CLOUD_MARCH_EMIT_DEFINES_HI: ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
     PROCEDURAL_CLOUDS_SOURCE: "fixture",
@@ -666,7 +686,33 @@ function readFixture() {
     fs.existsSync(FIXTURE),
     "fixture missing: run with CLOUD_MARCH_FEATURES_CAPTURE=1 to capture it from the base revision",
   );
-  return JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
+  const fixture = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
+  return {
+    ...fixture,
+    observations: fixture.observations.map(shadowKeptObservation),
+  };
+}
+
+// The base dropped the shadow pipeline together with the mask pipeline when the
+// selected march module changed. The current request drops only the mask: the
+// shadow keeps drawing its last pipeline until the new module's compile
+// resolves (requestCloudShadowPipeline, pinned in the selected-emission traces
+// below). Every base snapshot therefore pairs the two resets, and the current
+// answer is the base's with the shadow never reset by the march request.
+function shadowKeptObservation(text) {
+  const observation = JSON.parse(text);
+  const snapshots = observation.steps
+    ? observation.steps.map((step) => step.cache)
+    : [observation.cache];
+  for (const snapshot of snapshots) {
+    assert.equal(
+      snapshot.shadowPipelineReset,
+      snapshot.maskPipelineReset,
+      "the base resets the shadow pipeline exactly when it resets the mask",
+    );
+    snapshot.shadowPipelineReset = false;
+  }
+  return JSON.stringify(observation);
 }
 
 function mismatches(fixture, observations) {
@@ -884,7 +930,10 @@ function requestedVariants(observation) {
 if (CAPTURE) {
   test("capture the base revision's march requests into the fixture", async () => {
     const { source, blob } = baseRenderer();
-    const fns = await buildHarness(sliceMarchFunctions(source), undefined);
+    const fns = await buildHarness(
+      sliceMarchFunctions(source, BASE_MARCH_BEGIN),
+      undefined,
+    );
     const { cases, observations } = await observeAll(fns, positionalCall);
     const { table, outcomes } = packObservations(observations);
     fs.writeFileSync(
@@ -1032,11 +1081,13 @@ const REQUEST_MUTANTS = [
     "the primary-reuse request",
     "const primaryReuse = features.primaryReuseDefinesHi !== undefined;",
     "const primaryReuse = false && features.primaryReuseDefinesHi !== undefined;",
+    PIPELINES_PATH,
   ],
   [
     "the emit defines",
     "  const definesHi = cloudMarchDefines(\n    cache.uniformData,\n    features,\n    cache.geographicWindRequested,\n    emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );",
     "  const definesHi = cloudMarchDefines(\n    cache.uniformData,\n    features,\n    cache.geographicWindRequested,\n    false && emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );",
+    PIPELINES_PATH,
   ],
   [
     "the moments-off fallback of the progressive ladder",
@@ -1551,22 +1602,32 @@ async function selectedEmissionHarness(
     selectedEmissionBlock(renderer, "function bindCloudClipmapGroup1("),
     currentHelper(CHECKERBOARD_PATH, "buildCloudMarchColorAttachments", {}),
   ].join("\n");
-  // The engine builds the mask and shadow pipelines only while they are
-  // absent, so the slices keep those guards: a pipeline survives later frames
-  // until the march selection invalidates it.
+  // The engine builds the mask pipeline only while it is absent, so the slice
+  // keeps that guard: it survives later frames until the march selection
+  // invalidates it. The shadow pipeline is requested asynchronously for the
+  // selected module, through the real request call and its owner, and the
+  // last good one keeps drawing until the rig's device settles the compile.
   const maskBlock = selectedEmissionBlock(
     renderer,
     "  if (\n    requireMaskPipeline &&\n    !cache.maskPipeline &&",
   );
-  const shadowBlock = selectedEmissionBlock(
+  const shadowRequest = selectedEmissionStatement(
     renderer,
-    "  if (!cache.shadowPipeline) {",
+    "  requestCloudShadowPipeline(\n    device,\n    cache,",
   );
+  const shadowOwner = [
+    "function cloudShadowClipmapLayout(",
+    "function requestCloudShadowPipeline(",
+  ].map((marker) => {
+    const begin = renderer.indexOf("export " + marker);
+    const end = renderer.indexOf("\n}", begin);
+    assert(begin >= 0 && end > begin, marker);
+    return renderer.slice(begin + "export ".length, end + 2);
+  });
   assert(
     maskBlock.includes("cache.maskPipeline = device.createRenderPipeline(") &&
-      shadowBlock.includes(
-        "cache.shadowPipeline = device.createRenderPipeline(",
-      ),
+      shadowRequest.includes('entryPoint: "cloudShadowMain"') &&
+      shadowOwner[1].includes("cache.shadowPipeline = pipeline;"),
   );
   const constants = ["CLOUD_HALF_FORMAT", "CLOUD_SHADOW_FORMAT"]
     .map((name) => {
@@ -1586,7 +1647,13 @@ async function selectedEmissionHarness(
     ) +
     "\n" +
     drawHelpers +
+    "\nlet cloudShadowRequestSerial = 0;\n" +
+    shadowOwner.join("\n") +
     String.raw`
+const shadowCompiles = [];
+const createRenderPipelinePreferAsync = (_device, descriptor, onResolved, onRejected) => {
+  shadowCompiles.push({ descriptor, onResolved, onRejected });
+};
 const Stage = { FRAGMENT: 2 };
 const makeBindGroupLayout = () => ({});
 const uniformBuffer = () => ({});
@@ -1612,7 +1679,8 @@ requestCloudMarchPipeline.frameCalls = {
     ${draw}
     return emitReconstruction;
   },
-  nonColor(cache,device,requireMaskPipeline) { ${maskBlock} ${shadowBlock} return {mask:cache.maskPipeline,shadow:cache.shadowPipeline}; },
+  nonColor(cache,device,requireMaskPipeline) { const monitor = undefined; ${maskBlock} ${shadowRequest} return {mask:cache.maskPipeline,shadow:cache.shadowPipeline,requested:shadowCompiles.map((c) => c.descriptor)}; },
+  settleShadow() { for (const c of shadowCompiles.splice(0)) c.onResolved({ descriptor: c.descriptor }); },
   primary(context,cache,reuseRequested,reuseEmitDepth) { const hdrDefine = 0; ${selectedEmissionStatement(renderer, "    const reuseMarchPipeline =")} return reuseMarchPipeline; },
 };`;
   const fns = await buildHarness(
@@ -1684,6 +1752,10 @@ async function selectedEmissionFixture({
     attachmentEmitBindGroup: {},
     attachmentViews: [{}],
     halfView: {},
+    // The shadow bind group layout the shadow preparation made earlier in the
+    // frame, and the device the shadow compile belongs to.
+    shadowBindGroupLayout: {},
+    device: context._device,
   });
   const config = { cloudProgressiveStartup: progressive };
   function release(hi) {
@@ -1692,7 +1764,10 @@ async function selectedEmissionFixture({
     gates.delete(hi);
     resolve({ id: hi });
   }
+  const shadowModuleOf = (pipeline) =>
+    pipeline?.descriptor.fragment.module ?? null;
   function frame(half = true, reusedPrimary = false) {
+    const shadowBefore = shadowModuleOf(cache.shadowPipeline);
     const ordinary = fns.frame.prepare(context, cache, half, config),
       calls = [],
       drawCalls = [],
@@ -1712,6 +1787,12 @@ async function selectedEmissionFixture({
       },
     };
     const nonColor = fns.frame.nonColor(cache, context._device, true);
+    const shadowWhilePending = shadowModuleOf(nonColor.shadow);
+    const shadowRequests = Array.from(nonColor.requested, (d) => ({
+      module: d.fragment.module,
+      entry: d.fragment.entryPoint,
+    }));
+    fns.frame.settleShadow();
     const emitted =
       half && ordinary
         ? fns.frame.draw(context, cache, true, reusedPrimary, encoder, {})
@@ -1728,7 +1809,10 @@ async function selectedEmissionFixture({
       targets: passes[0]?.colorAttachments.length ?? 0,
       halfEmit: cache.halfEmitPipeline?.id ?? null,
       maskModule: nonColor.mask.descriptor.fragment.module,
-      shadowModule: nonColor.shadow.descriptor.fragment.module,
+      shadowBefore,
+      shadowWhilePending,
+      shadowRequests,
+      shadowModule: shadowModuleOf(cache.shadowPipeline),
       selectedModule: state.modules.get(selected),
       requestedStillActive: cache.deepShadowActive,
       retainedStillRequested:
@@ -1814,6 +1898,22 @@ function assertSelectedEmissionFamily(row, emit) {
     row.maskModule,
     row.selectedModule,
     "mask module follows ordinary selection",
+  );
+  // The shadow pipeline is compiled asynchronously: a selected module the
+  // shadow does not draw yet is requested once, with the shadow entry point;
+  // the last good shadow pipeline keeps drawing while that compile is pending;
+  // the rig's device then settles it and the shadow follows the selection.
+  assert.deepEqual(
+    row.shadowRequests,
+    row.shadowBefore === row.selectedModule
+      ? []
+      : [{ module: row.selectedModule, entry: "cloudShadowMain" }],
+    "shadow requests the selected module once",
+  );
+  assert.equal(
+    row.shadowWhilePending,
+    row.shadowBefore,
+    "shadow keeps its last pipeline while the new module compiles",
   );
   assert.equal(
     row.shadowModule,
@@ -2272,36 +2372,65 @@ test("selected emission mask and shadow invalidation made unreachable loses the 
   const healthy = await selectedEmissionTrace(true, undefined, true);
   assertSelectedEmissionFamily(healthy.upgraded, healthy.emit);
   const renderer = worktreeRenderer();
+  const pipelines = lf(
+    fs.readFileSync(path.join(root, PIPELINES_PATH), "utf8"),
+  );
+  // The march request publishes the selected module and drops the mask
+  // pipeline; the shadow pipeline is replaced by its own request, once per
+  // module, and installed only when that compile resolves.
   const kept = "    cache.maskShaderModule = module;\n";
-  const nulls =
-    "    cache.maskPipeline = null;\n    cache.shadowPipeline = null;\n";
+  const maskNull = "    cache.maskPipeline = null;\n";
   const mutants = [
     {
-      name: "both invalidations unreachable",
-      source: replaceOnce(renderer, kept + nulls, kept + "    return ready;\n"),
+      name: "the invalidation after the module publish unreachable",
+      helpers: {
+        [PIPELINES_PATH]: replaceOnce(
+          pipelines,
+          kept + maskNull,
+          kept + "    return ready;\n",
+        ),
+      },
       message: /mask module follows ordinary selection/,
     },
     {
       name: "mask invalidation dropped",
-      source: replaceOnce(
-        renderer,
-        kept + nulls,
-        kept + "    cache.shadowPipeline = null;\n",
-      ),
+      helpers: {
+        [PIPELINES_PATH]: replaceOnce(pipelines, kept + maskNull, kept),
+      },
       message: /mask module follows ordinary selection/,
     },
     {
-      name: "shadow invalidation dropped",
+      name: "the shadow's per-module request made unreachable",
       source: replaceOnce(
         renderer,
-        kept + nulls,
-        kept + "    cache.maskPipeline = null;\n",
+        "    (cache.shadowPipeline && cache.shadowPipelineModule === module) ||\n",
+        "    cache.shadowPipeline ||\n",
+      ),
+      message: /shadow requests the selected module once/,
+    },
+    {
+      name: "the shadow install made unreachable",
+      source: replaceOnce(
+        renderer,
+        "          cache.shadowPipeline = pipeline;\n",
+        "          if (false) cache.shadowPipeline = pipeline;\n",
       ),
       message: /shadow module follows ordinary selection/,
     },
+    {
+      name: "the shadow dropped with the mask while its compile is pending",
+      helpers: {
+        [PIPELINES_PATH]: replaceOnce(
+          pipelines,
+          kept + maskNull,
+          kept + maskNull + "    cache.shadowPipeline = null;\n",
+        ),
+      },
+      message: /shadow keeps its last pipeline while the new module compiles/,
+    },
   ];
-  for (const { name, source, message } of mutants) {
-    const trace = await selectedEmissionTrace(true, source, true);
+  for (const { name, source, helpers, message } of mutants) {
+    const trace = await selectedEmissionTrace(true, source, true, helpers);
     assert.throws(
       () => assertSelectedEmissionFamily(trace.upgraded, trace.emit),
       message,
@@ -2429,8 +2558,8 @@ test("mutant: Ext forwarding, cache key, material fallback and primary reuse mad
         helpers: {
           [PIPELINES_PATH]: replaceOnce(
             pipelines,
-            "    definesHi,\n    definesExt,\n    definesExt2,\n  );",
-            "    definesHi,\n    0,\n    definesExt2,\n  );",
+            "    moduleDefinesHi,\n    definesExt,\n    definesExt2,\n  );",
+            "    moduleDefinesHi,\n    0,\n    definesExt2,\n  );",
           ),
         },
       }),

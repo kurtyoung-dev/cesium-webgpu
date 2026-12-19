@@ -126,6 +126,11 @@ const CENSUS = {
     flagged: 0,
     why: "Pass.TRANSLUCENT",
   },
+  "Renderer/WebGPU/WebGPUOceanShoreRibbons.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT (the shore ribbon pipeline writes no depth either)",
+  },
   "Renderer/WebGPU/WebGPUHtmlBillboardRenderer.ts": {
     sites: 1,
     flagged: 0,

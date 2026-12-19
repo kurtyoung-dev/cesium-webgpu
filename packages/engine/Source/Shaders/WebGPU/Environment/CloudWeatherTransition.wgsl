@@ -157,14 +157,14 @@ fn cloudRegionalSectorCoord(lonLat: vec2<f32>, bounds: vec4<f32>, featherFrac: f
 @group(0) @binding(20) var regionalCondensateTex: texture_3d<f32>;
 //>>endif
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-fn cloudRegionalCoverageOverride(worldPos: vec3<f32>, baseCoverage: f32) -> f32 {
+fn cloudRegionalCoverageSample(worldPos: vec3<f32>) -> vec2<f32> {
   if (cloudCondensateFrame.coverageParams.x < 0.5) {
-    return baseCoverage;
+    return vec2<f32>(0.0);
   }
   let lonLat = cloudRegionalLonLat(worldPos, cloud.planetRadius, cloud.planetPolarRadius);
   let sector = cloudRegionalSectorCoord(lonLat, cloudCondensateFrame.coverageBounds, cloudCondensateFrame.columnCenterLow.w);
   if (sector.z <= 0.0) {
-    return baseCoverage;
+    return vec2<f32>(0.0);
   }
   let halfTexel = 0.5 * max(cloudCondensateFrame.coverageParams.zw, vec2<f32>(1e-4));
   let safeUV = clamp(sector.xy, halfTexel, vec2<f32>(1.0) - halfTexel);
@@ -180,11 +180,16 @@ fn cloudRegionalCoverageOverride(worldPos: vec3<f32>, baseCoverage: f32) -> f32 
   let s = mix(s0, s1, alpha);
   let validity = clamp(s.g, 0.0, 1.0);
   if (validity <= 1e-4 || cellSupport <= 1e-4) {
-    return baseCoverage;
+    return vec2<f32>(0.0);
   }
   let regCoverage = clamp(s.r / max(validity, 1e-4), 0.0, 1.0);
   let blend = clamp(validity * sector.z * cellSupport, 0.0, 1.0);
-  return mix(baseCoverage, regCoverage, blend);
+  return vec2<f32>(regCoverage, blend);
+}
+
+fn cloudRegionalCoverageOverride(worldPos: vec3<f32>, baseCoverage: f32) -> f32 {
+  let regional = cloudRegionalCoverageSample(worldPos);
+  return mix(baseCoverage, regional.x, regional.y);
 }
 //>>endif
 //>>ifdef CLOUD_REGIONAL_FORMATION_GUIDE

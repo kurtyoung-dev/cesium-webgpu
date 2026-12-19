@@ -62,6 +62,8 @@ import {
 } from "./ProceduralWeatherMap.js";
 import {
   DEFAULT_WEATHER_GRID_REGISTRATION,
+  isGlobalLatWindow,
+  isGlobalLonWindow,
   isGlobalWeatherWindow,
   isWeatherSampleObserved,
   PROCEDURAL_NO_DATA_FILL,
@@ -504,8 +506,6 @@ export async function packOwnedWeatherFieldDetailedAsync(
     return null;
   }
   let rowGroup = 0;
-  let remainingNativeGroups = 0;
-  let nativeDeadline = 0;
   let rowScheduler =
     typeof globalThis.scheduler?.yield === "function"
       ? globalThis.scheduler
@@ -534,11 +534,7 @@ export async function packOwnedWeatherFieldDetailedAsync(
         proceduralFillCache = { w: texW, h: texH, bytes };
         fill = bytes;
       }
-    } else if (
-      result.value === "rows" ||
-      --remainingNativeGroups <= 0 ||
-      performance.now() >= nativeDeadline
-    ) {
+    } else {
       // Scheduler continuations can outrun regular timers. Give timer work a
       // turn at the first boundary and after each three scheduler continuations.
       const timerTurn = rowGroup % 4 === 0;
@@ -553,12 +549,6 @@ export async function packOwnedWeatherFieldDetailedAsync(
       }
       if (timerTurn || !rowScheduler) {
         await new Promise((resolve) => setTimeout(resolve, 0));
-      }
-      if (result.value === "nativeRows") {
-        // Check cancellation every eight rows and return to the task queue
-        // after at most 64 cheap rows or the next 4 ms budget checkpoint.
-        remainingNativeGroups = 8;
-        nativeDeadline = performance.now() + 4;
       }
     }
     if (cancelled()) {
@@ -576,11 +566,7 @@ function* packWeatherFieldSteps(
   options?: WeatherPackOptions,
   observationSupport?: Uint8Array,
   materialOnly = false,
-): Generator<
-  "rows" | "nativeRows" | "fill",
-  WeatherPackResult,
-  Uint8Array | undefined
-> {
+): Generator<"rows" | "fill", WeatherPackResult, Uint8Array | undefined> {
   validateWeatherCloudLayers(field, options?.typedMaterials === true);
   const out = new Uint8Array(texW * texH * 4);
   const gw = field.gridWidth;
@@ -617,34 +603,6 @@ function* packWeatherFieldSteps(
   const fill =
     options?.noDataFill ?? field.noDataFill ?? PROCEDURAL_NO_DATA_FILL;
   const wrapX = weatherFieldWrapsLongitude(bounds, registration);
-  const nativeCoverage =
-    registration === "cell" &&
-    gw === texW &&
-    gh === texH &&
-    field.coverage.length === gw * gh &&
-    bounds.west === GLOBAL_WEATHER_BOUNDS.west &&
-    bounds.east === GLOBAL_WEATHER_BOUNDS.east &&
-    bounds.north === GLOBAL_WEATHER_BOUNDS.north &&
-    bounds.south === GLOBAL_WEATHER_BOUNDS.south &&
-    !options?.typedMaterials &&
-    !observationSupport &&
-    !materialOnly &&
-    !field.type &&
-    !field.densityBias &&
-    !field.baseMeters &&
-    !field.topMeters &&
-    !field.layers &&
-    !("material" in field) &&
-    !("opticalDepth" in field);
-  // The divide/multiply round trip can move a native center off its index.
-  // Only exact centers have a single contributing coverage tap.
-  const exactColumns = nativeCoverage ? new Uint8Array(texW) : undefined;
-  if (exactColumns) {
-    for (let x = 0; x < texW; x++) {
-      const fx = weatherFieldGridCoordinate((x + 0.5) / texW, gw, registration);
-      exactColumns[x] = Number(fx === x);
-    }
-  }
   const constantQuad = fill.kind === "constant" ? constantFillQuad(fill) : null;
   let fillMap: Uint8Array | null = null;
   // Which texels took the no-data fill. Allocated only when something is
@@ -693,6 +651,13 @@ function* packWeatherFieldSteps(
     filledMask = direct.filledMask;
     fillMap = direct.fillMap;
   } else {
+    // Multiply before dividing to identify coincident centers exactly. A
+    // rounding residue can otherwise turn a missing cell into an observation.
+    // Keep the original interpolation order between centers for byte stability.
+    const cellX =
+      registration === "cell" && gw > 1 && isGlobalLonWindow(bounds);
+    const cellY =
+      registration === "cell" && gh > 1 && isGlobalLatWindow(bounds);
     let sliceStartMs = performance.now();
     for (let ty = 0; ty < texH; ty++) {
       if (shouldYieldWeatherPackRow(texW, texH, ty, sliceStartMs)) {
@@ -706,12 +671,13 @@ function* packWeatherFieldSteps(
       // field up to half a texel off in longitude — exactly the pair of values
       // `addressModeU: "repeat"` blends across the antimeridian.
       const texelV = (ty + 0.5) / texH;
-      // Then place that texel inside the field's own window. For a
-      // global field this is the identity, so the expression below is still the
-      // plain `((ty + 0.5) / texH) * (gh - 1)`.
+      // Map the texture coordinate into the field's latitude window.
       const fv = weatherFieldV(texelV, bounds);
       const insideLat = fv >= 0 && fv <= 1;
-      const fy = weatherFieldGridCoordinate(fv, gh, registration);
+      const centerY = cellY ? ((ty + 0.5) * gh) / texH - 0.5 : NaN;
+      const fy = Number.isInteger(centerY)
+        ? centerY
+        : weatherFieldGridCoordinate(fv, gh, registration);
       for (let tx = 0; tx < texW; tx++) {
         const texelU = (tx + 0.5) / texW;
         const fu = weatherFieldU(texelU, bounds);
@@ -719,7 +685,10 @@ function* packWeatherFieldSteps(
 
         taps.valid = 0;
         if (insideLat && fu >= 0 && fu <= 1) {
-          const fx = weatherFieldGridCoordinate(fu, gw, registration);
+          const centerX = cellX ? ((tx + 0.5) * gw) / texW - 0.5 : NaN;
+          const fx = Number.isInteger(centerX)
+            ? centerX
+            : weatherFieldGridCoordinate(fu, gw, registration);
           resolveTaps(taps, field.coverage, gw, gh, fx, fy, wrapX, sentinel);
         }
 
@@ -889,7 +858,7 @@ function* packWeatherCloudLayerSteps(
   height: number,
   options?: WeatherPackOptions,
 ): Generator<
-  "rows" | "nativeRows" | "fill",
+  "rows" | "fill",
   PackedWeatherCloudLayers,
   Uint8Array | undefined
 > {

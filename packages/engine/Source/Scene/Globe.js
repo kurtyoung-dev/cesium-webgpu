@@ -44,6 +44,10 @@ import {
   parseBundledBathymetryTensor,
   setGlobalBundledBathymetryTensor,
 } from "./BathymetryTensorMap.js";
+import {
+  parseBundledOceanBasinTensor,
+  setGlobalBundledOceanBasinTensor,
+} from "./OceanBasinTensorMap.js";
 import GlobeSurfaceTileProvider, {
   resetGlobeWaterMirrors,
 } from "./GlobeSurfaceTileProvider.js";
@@ -426,10 +430,12 @@ class Globe {
     this._globalWaterMask = false;
     this._globalWaterClassificationProvider = undefined;
     this._globalWaterMaskLoadPending = false;
-    // The bundled bathymetry tensor rides along with the global coastline
-    // mask; it is process-wide once parsed (see setGlobalBundledBathymetryTensor).
+    // The bundled bathymetry and ocean/inland basin tensors ride lazily along
+    // with opt-in water masks and auto hydro clipmaps (never loaded on default-off).
     this._globalBathymetryTensor = undefined;
     this._globalBathymetryTensorLoadPending = false;
+    this._globalOceanBasinTensor = undefined;
+    this._globalOceanBasinTensorLoadPending = false;
     this._riverWaterMask = false;
     this._riverWaterClassificationProvider = undefined;
     this._riverWaterMaskLoadPending = false;
@@ -439,6 +445,7 @@ class Globe {
     this._pmtilesWaterClassificationProvider = undefined;
     this._toroidalHydroClipmap = undefined;
     this._flowAdvectionEnabled = false;
+    this._enableRiverFlowRaster = false;
     this._hydroFlowUrl = undefined;
     this._hydroFlowArchive = undefined;
     this._hydroFlowClipmap = undefined;
@@ -1140,6 +1147,7 @@ class Globe {
    * @private
    */
   _loadBathymetryTensor() {
+    this._loadOceanBasinTensor();
     if (
       defined(this._globalBathymetryTensor) ||
       this._globalBathymetryTensorLoadPending
@@ -1163,6 +1171,53 @@ class Globe {
         this._globalBathymetryTensorLoadPending = false;
         console.error(
           `[CesiumJS] Globe.globalWaterMask: failed to load the bundled bathymetry tensor (Assets/WaterMask/globalBathymetryTensor.bin): ${error}`,
+        );
+      });
+  }
+
+  /**
+   * Fetches and parses the bundled Public-Domain ocean/inland basin tensor
+   * (`OBT1`) once when opt-in water masks or toroidal hydro clipmap are active.
+   * Never fetched on the default-off path.
+   * @private
+   */
+  _loadOceanBasinTensor() {
+    if (
+      defined(this._globalOceanBasinTensor) ||
+      this._globalOceanBasinTensorLoadPending
+    ) {
+      return;
+    }
+    this._globalOceanBasinTensorLoadPending = true;
+    Resource.fetchArrayBuffer(
+      buildModuleUrl("Assets/WaterMask/globalOceanBasinTensor.bin"),
+    )
+      .then((basinBuffer) => {
+        const parsed = parseBundledOceanBasinTensor(basinBuffer);
+        this._globalOceanBasinTensor = parsed;
+        setGlobalBundledOceanBasinTensor(parsed);
+        this._globalOceanBasinTensorLoadPending = false;
+        if (this._worldTerrainWaterMaskProvider) {
+          this._worldTerrainWaterMaskProvider.setOceanBasinTensor(parsed);
+        }
+        if (this._toroidalHydroClipmap) {
+          this._toroidalHydroClipmap.resetAllRings();
+        }
+        if (this._hydroFlowClipmap) {
+          this._hydroFlowClipmap.markDirty();
+        }
+        if (
+          this._globalWaterMask ||
+          this._lakeWaterMask ||
+          this._riverWaterMask
+        ) {
+          this._surface.invalidateAllTiles();
+        }
+      })
+      .catch((error) => {
+        this._globalOceanBasinTensorLoadPending = false;
+        console.error(
+          `[CesiumJS] Globe: failed to load the bundled ocean basin tensor (Assets/WaterMask/globalOceanBasinTensor.bin): ${error}`,
         );
       });
   }
@@ -1386,6 +1441,25 @@ class Globe {
     }
     if (defined(this._hydroFlowClipmap)) {
       this._hydroFlowClipmap.enabled = next;
+    }
+  }
+
+  /**
+   * Enables high-resolution river flow rasterization in the inner ring of
+   * {@link HydroFlowClipmap} while flow advection and a river provider are active.
+   *
+   * @type {boolean}
+   * @default false
+   */
+  get enableRiverFlowRaster() {
+    return this._enableRiverFlowRaster;
+  }
+
+  set enableRiverFlowRaster(value) {
+    this._enableRiverFlowRaster = Boolean(value);
+    if (defined(this._hydroFlowClipmap)) {
+      this._hydroFlowClipmap.enableRiverFlowRaster =
+        this._enableRiverFlowRaster;
     }
   }
 
@@ -2107,6 +2181,7 @@ class Globe {
         let clipmapClassificationProvider =
           tileProvider.waterClassificationProvider ?? null;
         if (this._toroidalHydroClipmap.oceanOnly === true) {
+          this._loadOceanBasinTensor();
           if (!defined(this._worldTerrainWaterMaskProvider)) {
             this._worldTerrainWaterMaskProvider =
               new WorldTerrainWaterMaskProvider();
@@ -2116,6 +2191,9 @@ class Globe {
           );
           this._worldTerrainWaterMaskProvider.setBathymetryTensor(
             this._globalBathymetryTensor ?? null,
+          );
+          this._worldTerrainWaterMaskProvider.setOceanBasinTensor(
+            this._globalOceanBasinTensor ?? null,
           );
           this._worldTerrainWaterMaskProvider.syncFromQuadtree(
             surface,
@@ -2148,7 +2226,13 @@ class Globe {
       }
       if (defined(this._hydroFlowClipmap)) {
         this._hydroFlowClipmap.enabled = this._flowAdvectionEnabled;
+        this._hydroFlowClipmap.enableRiverFlowRaster =
+          this._enableRiverFlowRaster;
         if (this._flowAdvectionEnabled) {
+          if (defined(this._riverWaterClassificationProvider)) {
+            this._hydroFlowClipmap.riverProvider =
+              this._riverWaterClassificationProvider;
+          }
           const camCartoFlow = frameState?.camera?.positionCartographic;
           const tideAtlas =
             defined(this._water) && this._water.hasOcean

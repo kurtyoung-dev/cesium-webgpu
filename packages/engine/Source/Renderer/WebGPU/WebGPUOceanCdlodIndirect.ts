@@ -43,6 +43,10 @@ export interface OceanCdlodDrawOptions {
 const CDLOD_INDIRECT_ARGS_BYTES = 20;
 const CDLOD_CULL_UNIFORM_BYTES = 160;
 const CDLOD_INDIRECT_WORKGROUP_SIZE = 64;
+const cdlodCullScratchViews = new WeakMap<
+  ArrayBuffer,
+  { u32: Uint32Array; f32: Float32Array }
+>();
 const CDLOD_WAVE_MARGIN_METERS = 40.0;
 const CDLOD_MIN_WATER_OCCUPANCY = 0.05;
 const CDLOD_INDIRECT_PASS_DESCRIPTOR: Readonly<GPUComputePassDescriptor> =
@@ -297,8 +301,12 @@ export function recordOceanCdlodIndirectCull(
   }
 
   const scratch = cache.cdlodCullUniformScratch!;
-  const u32 = new Uint32Array(scratch);
-  const f32 = new Float32Array(scratch);
+  let views = cdlodCullScratchViews.get(scratch);
+  if (!views) {
+    views = { u32: new Uint32Array(scratch), f32: new Float32Array(scratch) };
+    cdlodCullScratchViews.set(scratch, views);
+  }
+  const { u32, f32 } = views;
   u32.fill(0);
   const fs = options.frameState as
     | {

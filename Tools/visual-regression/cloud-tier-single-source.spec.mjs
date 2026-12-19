@@ -679,6 +679,7 @@ const JS_KEYWORDS = new Set([
  * @returns {Set<string>}
  */
 function freeIdentifiers(body) {
+  body = body.replace(/"[^"]*"/g, "");
   const declaredHere = new Set();
   for (const m of body.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)/g)) {
     declaredHere.add(m[1]);
@@ -1477,6 +1478,7 @@ test("the aerial bit is folded into the flags float AFTER the main assembly", ()
       data[flagIndex] = block.qualityFlags;
       const scope = {
         data,
+        config: {},
         aerialLutOn: aerial,
         ambientLutOn: false,
         multiDeckOn: false,
@@ -1492,6 +1494,29 @@ test("the aerial bit is folded into the flags float AFTER the main assembly", ()
           `the fold now reads \`${name}\`, which this harness does not model — extend the scope rather than deleting the assertion`,
         );
       }
+      for (const [value, mode] of [
+        [undefined, 0],
+        [null, 0],
+        ["2", 0],
+        [-1, 0],
+        [NaN, 0],
+        [1, 1],
+        [2.75, 2],
+        [3, 3],
+        [4, 4],
+        [9, 4],
+      ]) {
+        scope.config = { cloudDebugWindTensor: value };
+        data[flagIndex] = block.qualityFlags;
+        runFold(...names.map((name) => scope[name]));
+        const flags =
+          block.qualityFlags |
+          (aerial ? live.CLOUD_QF_AERIAL_LUT : 0) |
+          (baked ? live.CLOUD_QF_PLANET_DENSITY : 0);
+        assert.equal(data[flagIndex], flags | (mode << 14));
+      }
+      data[flagIndex] = block.qualityFlags;
+      scope.config = {};
       runFold(...names.map((name) => scope[name]));
 
       const bakedBitSet =
@@ -2439,7 +2464,9 @@ async function loadStartupSelection(renderer) {
     pathToFileURL(path.join(root, WEBGPU_DIR, "WebGPUPipelineRequestGuard.ts"))
       .href
   );
-  const begin = renderer.indexOf("function requestCloudMarchPipeline(");
+  const begin = renderer.indexOf(
+    "const requestCloudMarchPipeline = requestCloudMarchVariant.bind(",
+  );
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert.ok(begin > 0 && end > begin, "the selection slice moved");
   // Execute the extracted production helpers in the same sandbox as the
@@ -2447,6 +2474,8 @@ async function loadStartupSelection(renderer) {
   const helpers = [
     ["WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"],
     ["WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"],
+    ["WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt2"],
+    ["WebGPUCloudMarchPipelines.ts", "requestCloudMarchVariant"],
     ["WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"],
   ]
     .map(([owner, name]) => {
@@ -2496,6 +2525,8 @@ async function loadStartupSelection(renderer) {
       ShaderSourceId: shaderDefines.ShaderSourceId,
       ShaderDefineExt: shaderDefines.ShaderDefineExt,
       ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
+      CLOUD_QF_HIGH_PRECISION: live.CLOUD_QF_HIGH_PRECISION,
+      CLOUD_QF_PLANET_DENSITY: live.CLOUD_QF_PLANET_DENSITY,
       CLOUD_QF_NOISE_BAKED,
       CLOUD_QF_MULTI_DECK,
       CLOUD_MARCH_EMIT_DEFINES_HI:

@@ -30,6 +30,7 @@ import type { EnvironmentalCloudFrameOutcome } from "./WebGPUSceneRendererEnviro
 import type { ClusteredLightingBuffers } from "./WebGPUSceneRendererClusteredLighting.js";
 import type { TileIndirectStatus } from "./WebGPUSceneRenderer3DTilePasses.js";
 import { isDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
+import { prepareGlobeClouds } from "./WebGPUSceneRendererPostFrustumChain.js";
 import { executeSceneCommands } from "./WebGPUSceneRendererExecuteCommands.js";
 import {
   ensureDepthPlane,
@@ -545,6 +546,11 @@ export class WebGPUSceneRenderer {
     context: WebGPUContext,
   ): void {
     warmSceneGlobePipelines(this, scene, context);
+  }
+
+  /** Publish receiver lighting before the globe captures camera and material bindings. */
+  prepareGlobe(scene: CesiumScene, context: WebGPUContext): void {
+    prepareGlobeClouds(this, scene, context);
   }
 
   /**

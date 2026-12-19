@@ -91,6 +91,7 @@ export const WEATHER_TEX_H = 721;
 export const CLOUD_SHADOW_UNIFORM_FLOATS = 20;
 export const CLOUD_SHADOW_UNIFORM_BYTES = CLOUD_SHADOW_UNIFORM_FLOATS * 4;
 export const CLOUD_SHADOW_SIZE = 512;
+export const CLOUD_PLANETARY_SHADOW_SIZE = 1024;
 export const CLOUD_SHADOW_FORMAT: GPUTextureFormat = "r16float";
 export const CLOUD_SHADOW_FOOTPRINT_M = 60000.0;
 export const CLOUD_SHADOW_LIGHT_STEPS = 16;
@@ -231,6 +232,7 @@ export interface CloudPreparationLease {
   readonly retiredMaskEpochs: Set<CloudMaskResourceEpoch>;
   cache: CloudCache | null;
   receipt: CloudMaskReceipt | null;
+  shadowPrepared?: boolean;
   godRayFutureOpen: boolean;
   lateVisibleFutureOpen: boolean;
   usable: boolean;
@@ -277,6 +279,20 @@ export interface CloudNonColorBindings {
   readonly lightingBudgetUniform: GPUBuffer;
 }
 
+/** Inputs from one successful visible march, consumed on the same encoder. */
+export interface CloudFogLayer {
+  readonly color: GPUTextureView;
+  readonly range: GPUTextureView;
+  /** Zero for a dense march, otherwise the 1-based checkerboard slot. */
+  readonly bayerSlot: number;
+  readonly encoder: GPUCommandEncoder;
+}
+
+/** Per-composition output. Never retained on the long-lived cloud cache. */
+export interface CloudFogCapture {
+  layer?: CloudFogLayer;
+}
+
 export interface PreparedCloudFrame {
   readonly brand: typeof preparedCloudFrameBrand;
   readonly plan: object;
@@ -294,6 +310,7 @@ export interface PreparedCloudFrame {
     depthView: GPUTextureView,
     outputView: GPUTextureView,
     encoder: GPUCommandEncoder,
+    fog?: CloudFogCapture,
   ) => boolean;
 }
 
@@ -401,6 +418,21 @@ export function cloudCameraPairIsFinite(
   );
 }
 
+/** One asynchronous cloud shadow pipeline request and the inputs it was made for. */
+export interface CloudShadowPipelineRequest {
+  readonly device: GPUDevice;
+  readonly module: GPUShaderModule;
+  readonly layout: GPUBindGroupLayout;
+  readonly clipmapLayout: GPUBindGroupLayout | null;
+}
+
+/** A rejected cloud shadow pipeline compile, reported once. */
+export interface CloudShadowPipelineFailure {
+  readonly module: GPUShaderModule;
+  readonly error: unknown;
+  reported: boolean;
+}
+
 export interface CloudCache {
   /**
    * The device every handle below was created on. The cache hangs off the
@@ -429,6 +461,8 @@ export interface CloudCache {
    */
   marchOptionDefinesExt2?: number;
   toroidalClipmap?: WebGPUCloudToroidalClipmap | null;
+  /** Installed only while enhanced globe water owns reflection views. */
+  releaseWaterReflection?: (view?: object) => void;
   marchPipelineLayoutClipmap?: GPUPipelineLayout | null;
   typedWeather: CloudTypedWeather | null;
   spatialRootBridge: CloudSpatialProxyRootBridge | null;
@@ -468,8 +502,17 @@ export interface CloudCache {
   mainBindGroupNextSlot: number;
   initialized: boolean;
   timeEpoch: number | null;
+  /** Current scalar material displacement in metres, shared by temporal history and fog. */
+  scalarWind?: {
+    frame: number | undefined;
+    east: number;
+    north: number;
+    hasDisplacement: boolean;
+  };
   weatherTexture: GPUTexture | null;
   weatherTextureLayers: number;
+  /** Only the latest producer can invalidate a proposed weather upload. */
+  weatherPendingEncoder?: GPUCommandEncoder;
   weatherVertical: PackedWeatherVertical | undefined;
   weatherVerticalRequested: boolean;
   weatherPopulations: PackedWeatherCloudLayers | undefined;
@@ -507,6 +550,8 @@ export interface CloudCache {
   halfHeight: number;
   quarterTexture?: GPUTexture | null;
   quarterView?: GPUTextureView | null;
+  quarterDepthTexture?: GPUTexture | null;
+  quarterDepthView?: GPUTextureView | null;
   quarterWidth?: number;
   quarterHeight?: number;
   checkerboardActive?: boolean;
@@ -552,7 +597,9 @@ export interface CloudCache {
   temporalHistoryResetReasons: number;
   temporalHistoryResetCount: number;
   temporalHistoryAcceptedFrames: number;
-  temporalPrevCloudTimeSeconds?: number;
+  /** Bulk displacement in the local east/north frame, in metres. */
+  temporalPrevWindEast?: number;
+  temporalPrevWindNorth?: number;
   lutPlaceholderTexture: GPUTexture | null;
   lutPlaceholderView: GPUTextureView | null;
   lutSampler: GPUSampler | null;
@@ -562,8 +609,14 @@ export interface CloudCache {
   shadowPlaceholderView: GPUTextureView | null;
   shadowSampler: GPUSampler | null;
   shadowPipeline: GPURenderPipeline | null;
-  shadowPipelinePending?: boolean;
-  shadowPipelineFailed?: boolean;
+  /** The shadow pipeline requests in flight, by march module. */
+  shadowPipelineRequests?: Map<GPUShaderModule, CloudShadowPipelineRequest>;
+  /** Failed shadow pipeline compiles, by march module; a failed module is not retried. */
+  shadowPipelineFailures?: Map<GPUShaderModule, CloudShadowPipelineFailure>;
+  /** The march module `shadowPipeline` was built from. */
+  shadowPipelineModule?: GPUShaderModule | null;
+  /** The clipmap group-1 layout in `shadowPipeline`'s layout, or null for none. */
+  shadowPipelineClipmapLayout?: GPUBindGroupLayout | null;
   shadowBindGroupLayout: GPUBindGroupLayout | null;
   shadowBindGroups: CloudShadowBindGroupCache;
   shadowUniformBuffer: GPUBuffer | null;
@@ -575,6 +628,9 @@ export interface CloudCache {
   /** Frame and logical view which produced the published shadow maps. */
   shadowPublicationFrame?: number;
   shadowPublicationView?: object | null;
+  /** Vertical extent of the published sun column above the ellipsoid. */
+  shadowBottomMeters?: number;
+  shadowTopMeters?: number;
   shadowPendingWrite?: {
     lease: CloudPreparationLease;
     encoder: GPUCommandEncoder;
@@ -599,6 +655,12 @@ export interface CloudCache {
   shadowLastRenderTimeMs?: number;
   shadowLastSnapSunDir?: [number, number, number];
   shadowSnapEpoch?: number;
+  planetaryShadowTexture?: GPUTexture | null;
+  planetaryShadowView?: GPUTextureView | null;
+  localShadowTexture?: GPUTexture | null;
+  localShadowView?: GPUTextureView | null;
+  orbitalCheckerboardBypassed?: boolean;
+  orbitalFullResActive?: boolean;
   weatherDispatchedFrame?: number;
   shadowRenderedFrame?: number;
   shadowCascadeInitialized?: boolean;

@@ -195,8 +195,8 @@ test("argument, guard, radiance and alpha mutants fail executable behavioral ora
     ],
     [
       "wrong alpha arithmetic",
-      "result.alpha += transmittance * deck.alpha;",
-      "result.alpha += transmittance * (1.0 - deck.alpha);",
+      "(*result).alpha += transmittance * deck.alpha;",
+      "(*result).alpha += transmittance * (1.0 - deck.alpha);",
     ],
   ];
   const samples = [

@@ -73,7 +73,11 @@ const readEngine = (p) =>
 
 import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 
-const cloudRenderer = readCloudRendererFamilySourceSync();
+// The globe-frame companion publishes the cloud shadow strength for the globe,
+// so it is read with the renderer family.
+const cloudRenderer = `${readCloudRendererFamilySourceSync()}\n${readEngine(
+  "Renderer/WebGPU/WebGPUCloudGlobeFrame.ts",
+)}`;
 const webgpuEnvManager = readEngine(
   "Renderer/WebGPU/WebGPUDynamicEnvironmentMapManager.ts",
 );
@@ -567,9 +571,29 @@ test("D1b the AERIAL TINT is an ADDEND and carries the factor too", () => {
   // The SHADER side of the claim: the tint is consumed as the second operand of
   // a `mix`, i.e. an addend. If this ever becomes a multiply the dim above is
   // the wrong correction and this test should fail rather than ride along.
+  // The tint is scaled by `airLight`, the lit fraction of the air column, a
+  // geometry term that reads no light uniform, so the factor applies once.
+  const deckResolve = readEngine(
+    "Shaders/WebGPU/Environment/CloudDeckResolve.wgsl",
+  );
+  pinWithMutant(
+    deckResolve,
+    /var hazed = mix\(toneMapped, cloud\.aerialColor \* airLight, aerial\);/,
+    (s) =>
+      s.replace(
+        "var hazed = mix(toneMapped, cloud.aerialColor * airLight, aerial);",
+        "var hazed = toneMapped * mix(vec3<f32>(1.0), cloud.aerialColor * airLight, aerial);",
+      ),
+    "the aerial tint is the addend of the deck's haze mix",
+  );
+  const aerialLight = deckResolve.match(
+    /fn cloudAerialLight\([\s\S]*?\n\}/,
+  )?.[0];
+  assert.ok(aerialLight, "cloudAerialLight is defined in the deck resolve");
+  assert.doesNotMatch(aerialLight, /cloud\./);
   assert.match(
-    readEngine("Shaders/WebGPU/Environment/CloudDeckResolve.wgsl"),
-    /var hazed = mix\(toneMapped, cloud\.aerialColor, aerial\);/,
+    aerialLight,
+    /return exp\(-shadowHeight \/ CLOUD_AIR_SCALE_HEIGHT_M\);/,
   );
 
   // The aerial STRENGTH is deliberately NOT dimmed: it is the haze FRACTION

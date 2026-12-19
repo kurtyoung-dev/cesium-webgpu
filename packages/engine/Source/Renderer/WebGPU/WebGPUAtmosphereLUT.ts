@@ -30,6 +30,7 @@
  * @module WebGPUAtmosphereLUT
  */
 
+import { MAX_COLD_START_SKY_RETRIES } from "./WebGPUSkyLutDirection.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -65,6 +66,11 @@ export interface AtmosphereLUTResources {
   bindGroupLayout: GPUBindGroupLayout | null;
   // Multiple scattering and irradiance are sun-only; the moon path retains
   // transmittance and single scattering.
+  /** Undefined until attempted, false while the first writer is pending. */
+  multipleScatterWritten?: boolean;
+  /** Sky-view cold-start retries: capped, and made only when `retrySkyView` is set. */
+  coldStartSkyViewRetries?: number;
+  multipleScatterRetries?: number;
   multipleScatter: GPUTexture;
   multipleScatterView: GPUTextureView;
   irradiance: GPUTexture;
@@ -91,12 +97,15 @@ export interface AtmosphereLUTResources {
   hillaireStaticKey: string | null;
   hillaireStaticReady: boolean;
   hillaireSkyViewActive: boolean;
+  /** Contents can change in place without replacing the sampled texture view. */
+  skyViewRevision: number;
   hillaireTransmittanceBgl: GPUBindGroupLayout | null;
   hillaireTransmittanceBg: GPUBindGroup | null;
   hillaireMsPsiBgl: GPUBindGroupLayout | null;
   hillaireMsPsiBg: GPUBindGroup | null;
   hillaireSkyViewBgl: GPUBindGroupLayout | null;
   hillaireSkyViewBg: GPUBindGroup | null;
+  hillaireMoonSkyViewBg?: GPUBindGroup;
   // Sampler + group-1 bind group for the extended passes (read single-scatter
   // + transmittance as sampled inputs, write multiple-scatter + irradiance).
   extendedSampler: GPUSampler | null;
@@ -200,6 +209,8 @@ export function shouldRebuildAtmosphereLUTResources(
  * The renderer exposes these members using its underscore-public convention.
  */
 export interface AtmosphereLUTHost {
+  /** Schedule a later attempt when the first sky view is still unwritten. */
+  invalidateAtmosphereLUT?(): void;
   _atmosphereLutResources: AtmosphereLUTResources | null;
   readonly _context: { supportsComputeShaders: boolean };
   /**
@@ -240,6 +251,8 @@ export function ensureAtmosphereLUTResources(
   // The multiple-scattering view is exposed for the sky fragment shader's
   // opt-in sampling path.
   multipleScatterView: GPUTextureView;
+  multipleScatterWritten?: boolean;
+  multipleScatterRetries?: number;
   // The separate sun-relative sky-view LUT is exposed for `useScatteringLut`;
   // the legacy inscatter view remains unchanged.
   skyViewView: GPUTextureView;
@@ -255,6 +268,8 @@ export function ensureAtmosphereLUTResources(
       moonTransmittanceView: cached!.moonTransmittanceView,
       moonInscatterView: cached!.moonInscatterView,
       multipleScatterView: cached!.multipleScatterView,
+      multipleScatterWritten: cached!.multipleScatterWritten,
+      multipleScatterRetries: cached!.multipleScatterRetries,
       skyViewView: cached!.skyViewView,
       transmittanceWarpedView: cached!.transmittanceWarpedView,
       multiScatterPsiView: cached!.multiScatterPsiView,
@@ -363,6 +378,9 @@ export function ensureAtmosphereLUTResources(
     moonBindGroup: null,
     bindGroupLayout: null,
     multipleScatter,
+    multipleScatterWritten: undefined,
+    coldStartSkyViewRetries: 0,
+    multipleScatterRetries: 0,
     multipleScatterView: multipleScatter.createView(),
     irradiance,
     irradianceView: irradiance.createView(),
@@ -375,6 +393,7 @@ export function ensureAtmosphereLUTResources(
     hillaireStaticKey: null,
     hillaireStaticReady: false,
     hillaireSkyViewActive: false,
+    skyViewRevision: 0,
     hillaireTransmittanceBgl: null,
     hillaireTransmittanceBg: null,
     hillaireMsPsiBgl: null,
@@ -615,6 +634,8 @@ export function dispatchAtmosphereLUT(
  * the kernels never touch group 0, their auto-derived layout contains one
  * group-1 bind group at index 1.
  *
+ * @param retrySkyView Whether a sky-view pass that has never been written
+ *        schedules another bake; false when nothing samples the sky view.
  * @returns True on success, or false when compute or resources are
  *          unavailable.
  */
@@ -622,6 +643,7 @@ export function dispatchAtmosphereExtendedLUT(
   host: AtmosphereLUTHost,
   encoder: GPUCommandEncoder,
   device: GPUDevice,
+  retrySkyView = true,
 ): boolean {
   if (!host._context.supportsComputeShaders) return false;
   if (!host._atmosphereLutResources) return false;
@@ -768,10 +790,35 @@ export function dispatchAtmosphereExtendedLUT(
     );
   }
 
+  // The two sky-view kernels write the same texture. Other extension passes
+  // may still be pending after the legacy sky-view pass has been encoded.
+  if (svOk) {
+    lut.hillaireSkyViewActive = false;
+    lut.skyViewRevision++;
+    lut.coldStartSkyViewRetries = 0;
+  } else if (
+    retrySkyView &&
+    lut.skyViewRevision === 0 &&
+    (lut.coldStartSkyViewRetries ?? 0) < MAX_COLD_START_SKY_RETRIES
+  ) {
+    // The base solar pass can complete while the sky pipeline is compiling.
+    // Until either sky writer has run, no prior texture can cover a miss.
+    lut.coldStartSkyViewRetries = (lut.coldStartSkyViewRetries ?? 0) + 1;
+    host.invalidateAtmosphereLUT?.();
+  }
+  // The sky view can finish while the separate scattering pipeline is
+  // still compiling. Later misses leave the last successful write available.
+  if (!lut.multipleScatterWritten) {
+    lut.multipleScatterWritten = msOk;
+    if (msOk) {
+      lut.multipleScatterRetries = 0;
+    }
+  }
   return msOk && irrOk && svOk;
 }
 
 export {
   dispatchAtmosphereHillaireLUT,
+  dispatchMoonSkyView,
   type AtmosphereHillaireLUTParams,
 } from "./WebGPUAtmosphereHillaireLUT.js";

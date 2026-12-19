@@ -21,8 +21,9 @@
 // a local or a workgroup-array element, unknown identifiers, calls outside the
 // builtin set (`f32/u32/i32` casts, `vecN<T>` including an element-wise
 // conversion from another `vecN`, `cos sin sqrt abs floor fract` on f32,
-// `exp` on f32 or an f32 vector, `pow`, `min`/`max` on scalars, `clamp`/`mix`/
-// `smoothstep` on f32 scalars, `dot`/`length` on f32 vectors, `select`,
+// `exp` on f32 or an f32 vector, `pow`, `min`/`max` on scalars or on two f32
+// vectors of one type, `clamp` on f32 scalars or on three f32 vectors of one
+// type, `mix`/`smoothstep` on f32 scalars, `dot`/`length` on f32 vectors, `select`,
 // `textureDimensions` (level 0), `textureLoad`, `textureStore`,
 // `workgroupBarrier`), type mismatches, non-bool conditions, workgroup arrays
 // of other element types, uniforms whose members are not scalars or vectors of
@@ -726,6 +727,21 @@ class Generator {
           throw new Error(`wgsl-compute-codegen: ${e.callee} arity`);
         }
         const vector = parts.find((p) => vecInfo(p.type));
+        if (vector && e.callee === "clamp") {
+          // WGSL clamp(e, low, high) on a float vector is min(max(e, low),
+          // high) per component; all three arguments share one vecN<f32> type.
+          const vi = vecInfo(vector.type);
+          if (vi.elem !== "f32" || parts.some((p) => p.type !== vector.type)) {
+            throw new Error(
+              `wgsl-compute-codegen: clamp on ${parts.map((p) => p.type).join(", ")}`,
+            );
+          }
+          const [x, lo, hi] = parts.map((p) => p.code);
+          return {
+            code: `((x, lo, hi) => x.map((v, i) => Math.min(Math.max(v, lo[i]), hi[i])))(${x}, ${lo}, ${hi})`,
+            type: vector.type,
+          };
+        }
         const type = vector
           ? vector.type
           : concretize(
@@ -785,7 +801,17 @@ class Generator {
       case "max": {
         const [a, b] = args();
         if (vecInfo(a.type) || vecInfo(b.type)) {
-          throw new Error(`wgsl-compute-codegen: ${e.callee} on vectors`);
+          // Component-wise on two vectors of one vecN<f32> type; the lanes
+          // are already f32, so the result needs no rounding.
+          if (a.type !== b.type || vecInfo(a.type).elem !== "f32") {
+            throw new Error(
+              `wgsl-compute-codegen: ${e.callee} on ${a.type}, ${b.type}`,
+            );
+          }
+          return {
+            code: `((a, b) => a.map((v, i) => Math.${e.callee}(v, b[i])))(${a.code}, ${b.code})`,
+            type: a.type,
+          };
         }
         const type = unify(a.type, b.type);
         if (!["f32", "u32", "i32", "AF", "AI"].includes(type)) {

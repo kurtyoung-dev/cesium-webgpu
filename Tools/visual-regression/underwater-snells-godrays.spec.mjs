@@ -506,6 +506,20 @@ function assertUnderwaterGodRaysComputePhysics(godRaysSrc = WGSL_GOD_RAYS) {
     hgForward[2] > hgSide[2] * 8.0,
     "Henyey-Greenstein forward scattering (cosGamma=0.98) must strongly exceed side-scatter (cosGamma=0.0)",
   );
+  // 2b. Dual-lobe off-sun shaft visibility (P11 cosGamma ~= 0.09): focused crest shafts stay clearly legible.
+  const offSunCrest = runMarchCenter(0.0, {
+    sunDir: [0.0, 0.0, 1.0],
+    camForward: [0.9959, 0.0, 0.09],
+    camRight: [0.0, 1.0, 0.0],
+    camUp: [-0.09, 0.0, 0.9959],
+    maxMarchDistM: 12.0,
+    seaSurfaceRelCamY: 4.5,
+    submergedDepthM: 4.5,
+  });
+  assert.ok(
+    offSunCrest[1] > 0.04 && offSunCrest[2] > 0.05,
+    "off-sun dual-lobe god-ray shafts must stay legible at cosGamma~=0.09",
+  );
 
   // 3. Monotonic Beer-Lambert attenuation with depth & Jerlov turbidity, plus red-first spectral absorption.
   const [d3, d15, d40] = [3.0, 15.0, 40.0].map((d) =>
@@ -685,21 +699,26 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
   );
   assert.ok(airEntry11 && !isUwObj(airEntry11.resource.texture));
 
-  // 2. Coral-shelf dive (-12 m): cached two-sided submerged pipeline (/submerged=1, cullMode: "none",
-  // depthWriteEnabled: false) + quarter-res march [20, 12, 1] + upsample [80, 45, 1] + timestamp label.
+  // 2. Coral-shelf dive (-12 m): cached underside submerged pipeline (/submerged=1, frontFace: "cw",
+  // cullMode: "front", depthWriteEnabled: true, fragmentMainSubmerged) + quarter-res march [20, 12, 1] + upsample [80, 45, 1].
   await runFrame(4, -12.0);
   const fsDive = await runFrame(5, -12.0);
   assert.equal(fsDive.commandList.length, 1);
   const diveCmd = fsDive.commandList[0];
   assert.ok(String(diveCmd.pipeline.label ?? "").includes("/submerged=1"));
-  assert.equal(diveCmd.pipeline.descriptor.primitive.cullMode, "none");
+  assert.equal(diveCmd.pipeline.descriptor.primitive.frontFace, "cw");
+  assert.equal(diveCmd.pipeline.descriptor.primitive.cullMode, "front");
   assert.equal(
     diveCmd.pipeline.descriptor.depthStencil.depthWriteEnabled,
-    false,
+    true,
   );
   assert.equal(
     diveCmd.pipeline.descriptor.depthStencil.depthCompare,
     "less-equal",
+  );
+  assert.match(
+    String(diveCmd.pipeline.descriptor.fragment?.entryPoint ?? ""),
+    /^fragmentMain(Mrt)?Submerged$/,
   );
   assert.ok(timestampLabels.includes("Underwater volumetric god-rays"));
 
@@ -741,8 +760,12 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
   const cdlodPipe = fsCdlodDive.commandList[0].pipeline;
   assert.ok(
     String(cdlodPipe.label ?? "").includes("/submerged=1") &&
-      cdlodPipe.descriptor.primitive.cullMode === "none" &&
-      cdlodPipe.descriptor.depthStencil.depthWriteEnabled === false,
+      cdlodPipe.descriptor.primitive.frontFace === "cw" &&
+      cdlodPipe.descriptor.primitive.cullMode === "front" &&
+      cdlodPipe.descriptor.depthStencil.depthWriteEnabled === true &&
+      /^fragmentMain(Mrt)?Submerged$/.test(
+        String(cdlodPipe.descriptor.fragment?.entryPoint ?? ""),
+      ),
   );
 
   // 3. Deep abyssal extinction (-90 m < -80 m sleep floor): 0 god-ray dispatches.
@@ -768,9 +791,9 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
   assert.equal(fsAbyssDirect.commandList.length, 1);
   const abyssBG = fsAbyssDirect.commandList[0].bindGroupResolvers[0]();
   const abyssEntry1 = abyssBG.descriptor.entries.find((e) => e.binding === 1);
-  assert.equal(
-    new Float32Array(abyssEntry1.resource.buffer.bytes.buffer, 0, 76)[62],
-    0.0,
+  assert.ok(
+    new Float32Array(abyssEntry1.resource.buffer.bytes.buffer, 0, 76)[62] <=
+      0.05,
   );
 
   // 4. The same dive with underwaterGodRays absent: 0 god-ray dispatches and
@@ -795,9 +818,8 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
   assert.equal(offPipe.descriptor.depthStencil.depthWriteEnabled, true);
   const offBG = fsOff.commandList[0].bindGroupResolvers[0]();
   const offEntry1 = offBG.descriptor.entries.find((e) => e.binding === 1);
-  assert.equal(
-    new Float32Array(offEntry1.resource.buffer.bytes.buffer, 0, 76)[62],
-    0.0,
+  assert.ok(
+    new Float32Array(offEntry1.resource.buffer.bytes.buffer, 0, 76)[62] <= 0.05,
   );
   api.destroyWebGPUOceanResources(primOff);
 

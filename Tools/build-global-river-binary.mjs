@@ -575,7 +575,7 @@ function buildRiverBinary(outPath = DEFAULT_OUT, rivers = [], options = {}) {
   return { outPath, riverCount: records.length, totalBytes };
 }
 
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const BRANCH_RE = /\b(branch|distributary|arm|delta)\b/i;
 
@@ -725,12 +725,375 @@ async function fetchNaturalEarthRivers() {
   );
 }
 
+/**
+ * Orients all polylines in an existing `NE1R` binary buffer strictly downhill
+ * (headwater -> downstream mouth) in place using a topological coast-mouth BFS
+ * over `globalOceanBasinTensor.bin` (`OBT1`) combined with the bundled
+ * `approximateTerrainHeights.json` level-6 DEM, preserving `MAGIC_NE1R`,
+ * `riverCount`, and exact byte length.
+ */
+function orientNe1rBufferDownhill(riverBuf, obtBuf, approxHeightsJson) {
+  const out = Buffer.from(riverBuf);
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  if (view.getUint32(0, true) !== MAGIC_NE1R) {
+    throw new Error("orientNe1rBufferDownhill: invalid NE1R magic");
+  }
+  const obtView = new DataView(
+    obtBuf.buffer,
+    obtBuf.byteOffset,
+    obtBuf.byteLength,
+  );
+  const obtW = obtView.getUint16(4, true);
+  const obtH = obtView.getUint16(6, true);
+  const obtBytes = new Uint8Array(
+    obtBuf.buffer,
+    obtBuf.byteOffset + 12,
+    obtW * obtH * 4,
+  );
+
+  // 1. Multi-source BFS grid distance to connected ocean / endorheic sink.
+  const gridDist = new Int32Array(obtW * obtH).fill(1e6);
+  const q = new Int32Array(obtW * obtH);
+  let qh = 0;
+  let qt = 0;
+  for (let y = 0; y < obtH; y++) {
+    for (let x = 0; x < obtW; x++) {
+      const idx = y * obtW + x;
+      if (obtBytes[idx * 4] >= 128) {
+        gridDist[idx] = 0;
+        q[qt++] = idx;
+      }
+    }
+  }
+  while (qh < qt) {
+    const cur = q[qh++];
+    const cy = Math.floor(cur / obtW);
+    const cx = cur - cy * obtW;
+    const nd = gridDist[cur] + 1;
+    const nb = [
+      cy * obtW + ((cx - 1 + obtW) % obtW),
+      cy * obtW + ((cx + 1) % obtW),
+      cy > 0 ? (cy - 1) * obtW + cx : -1,
+      cy + 1 < obtH ? (cy + 1) * obtW + cx : -1,
+    ];
+    for (let k = 0; k < 4; k++) {
+      const ni = nb[k];
+      if (ni >= 0 && nd < gridDist[ni]) {
+        gridDist[ni] = nd;
+        q[qt++] = ni;
+      }
+    }
+  }
+
+  const sampleCoastDist = (lonRad, latRad) => {
+    let u = (lonRad + Math.PI) / (2 * Math.PI);
+    u = u - Math.floor(u);
+    const v = Math.max(
+      0,
+      Math.min(1 - 1e-12, (Math.PI * 0.5 - latRad) / Math.PI),
+    );
+    const x = Math.min(obtW - 1, Math.floor(u * obtW));
+    const y = Math.min(obtH - 1, Math.floor(v * obtH));
+    return gridDist[y * obtW + x];
+  };
+
+  const sampleApproxElev = (lonRad, latRad) => {
+    let u = (lonRad + Math.PI) / (2 * Math.PI);
+    u = u - Math.floor(u);
+    const v = Math.max(
+      0,
+      Math.min(1 - 1e-12, (Math.PI * 0.5 - latRad) / Math.PI),
+    );
+    // Level 6 geographic tiling: 128 cols x 64 rows.
+    const tx = Math.min(127, Math.floor(u * 128));
+    const ty = Math.min(63, Math.floor(v * 64));
+    const rec = approxHeightsJson[`6-${tx}-${ty}`];
+    if (!Array.isArray(rec) || rec.length < 2) return 0;
+    const lo = Math.max(0, rec[0]);
+    const hi = Math.max(0, rec[1]);
+    return lo * 0.45 + hi * 0.55;
+  };
+
+  // 2. Parse record offsets, vertices & elevation profiles.
+  const riverCount = view.getUint32(4, true);
+  let off = 8;
+  const records = new Array(riverCount);
+  for (let r = 0; r < riverCount; r++) {
+    const west = view.getFloat64(off, true);
+    const south = view.getFloat64(off + 8, true);
+    const east = view.getFloat64(off + 16, true);
+    const north = view.getFloat64(off + 24, true);
+    const baseHalfWidthRad = view.getFloat32(off + 32, true);
+    const rawVc = view.getUint32(off + 36, true);
+    const vc = rawVc & 0x0fffffff;
+    const vertOff = off + 40;
+    const lonSpan = (east - west) / 65535.0;
+    const latSpan = (north - south) / 65535.0;
+    const pts = new Float64Array(vc * 2);
+    let arcLen = 0;
+    for (let i = 0; i < vc; i++) {
+      const lon = west + view.getUint16(vertOff + i * 6, true) * lonSpan;
+      const lat = south + view.getUint16(vertOff + i * 6 + 2, true) * latSpan;
+      pts[i * 2] = lon;
+      pts[i * 2 + 1] = lat;
+      if (i > 0) {
+        arcLen += Math.hypot(
+          (lon - pts[(i - 1) * 2]) * Math.max(0.2, Math.cos(lat)),
+          lat - pts[(i - 1) * 2 + 1],
+        );
+      }
+    }
+    const pStart = [pts[0], pts[1]];
+    const pEnd = [pts[(vc - 1) * 2], pts[(vc - 1) * 2 + 1]];
+    const kSpan = Math.max(1, Math.floor(vc * 0.2));
+    let zStart = 0;
+    let zEnd = 0;
+    for (let i = 0; i < kSpan; i++) {
+      zStart += sampleApproxElev(pts[i * 2], pts[i * 2 + 1]);
+      const j = vc - 1 - i;
+      zEnd += sampleApproxElev(pts[j * 2], pts[j * 2 + 1]);
+    }
+    zStart /= kSpan;
+    zEnd /= kSpan;
+    records[r] = {
+      vertOff,
+      vc,
+      pts,
+      arcLen: Math.max(0.002, arcLen),
+      baseHalfWidthRad,
+      pStart,
+      pEnd,
+      zStart,
+      zEnd,
+      dStart: sampleCoastDist(pStart[0], pStart[1]),
+      dEnd: sampleCoastDist(pEnd[0], pEnd[1]),
+    };
+    off = vertOff + vc * 6;
+  }
+
+  // 3. Build true hydrological connectivity graph across endpoints AND interior
+  //    T-junctions (where tributaries join a mainstem polyline at an interior vertex).
+  //    Vertices are indexed in 0.25-deg spatial buckets and checked across a 3x3
+  //    neighborhood so seam boundaries never break connectivity.
+  const BUCKET_RAD = (0.25 * Math.PI) / 180.0;
+  const SNAP_RAD = (0.18 * Math.PI) / 180.0;
+  const SNAP_SQ = SNAP_RAD * SNAP_RAD;
+  const vertBuckets = new Map();
+  const addVert = (r, vi, lon, lat) => {
+    const bx = Math.floor(lon / BUCKET_RAD);
+    const by = Math.floor(lat / BUCKET_RAD);
+    const key = `${bx},${by}`;
+    let list = vertBuckets.get(key);
+    if (!list) {
+      list = [];
+      vertBuckets.set(key, list);
+    }
+    list.push({ r, vi, lon, lat });
+  };
+  for (let r = 0; r < riverCount; r++) {
+    const rec = records[r];
+    const pts = rec.pts;
+    for (let i = 0; i < rec.vc; i++) {
+      addVert(r, i, pts[i * 2], pts[i * 2 + 1]);
+    }
+  }
+
+  // Graph nodes: 2*r = start endpoint, 2*r + 1 = end endpoint.
+  // Adjacency: edge to opposite endpoint of same river (weight = arcLen), plus
+  // 0-cost snap edges to matching endpoints of adjacent rivers, plus T-junction
+  // transfer edges from interior vertices of river B to its endpoints (partial arcLen).
+  const adj = Array.from({ length: riverCount * 2 }, () => []);
+  for (let r = 0; r < riverCount; r++) {
+    const rec = records[r];
+    adj[r * 2].push([r * 2 + 1, rec.arcLen]);
+    adj[r * 2 + 1].push([r * 2, rec.arcLen]);
+    // Precompute cumulative arc-length fractions for T-junction splits.
+    const cumLen = new Float64Array(rec.vc);
+    for (let i = 1; i < rec.vc; i++) {
+      cumLen[i] =
+        cumLen[i - 1] +
+        Math.hypot(
+          (rec.pts[i * 2] - rec.pts[(i - 1) * 2]) *
+            Math.max(0.2, Math.cos(rec.pts[i * 2 + 1])),
+          rec.pts[i * 2 + 1] - rec.pts[(i - 1) * 2 + 1],
+        );
+    }
+    rec.cumLen = cumLen;
+  }
+
+  for (let r = 0; r < riverCount; r++) {
+    const rec = records[r];
+    for (let endSlot = 0; endSlot < 2; endSlot++) {
+      const uNode = r * 2 + endSlot;
+      const pt = endSlot === 0 ? rec.pStart : rec.pEnd;
+      const bx = Math.floor(pt[0] / BUCKET_RAD);
+      const by = Math.floor(pt[1] / BUCKET_RAD);
+      const cosLat = Math.max(0.2, Math.cos(pt[1]));
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const list = vertBuckets.get(`${bx + dx},${by + dy}`);
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const v = list[k];
+            if (v.r === r) continue;
+            const dLon = (v.lon - pt[0]) * cosLat;
+            const dLat = v.lat - pt[1];
+            const d2 = dLon * dLon + dLat * dLat;
+            if (d2 > SNAP_SQ) continue;
+            const other = records[v.r];
+            // Prefer draining into wider mainstems over narrow watershed-divide bifurcations
+            // (e.g. Casiquiare canal linking Rio Negro to Orinoco).
+            const widthPenalty =
+              other.baseHalfWidthRad < rec.baseHalfWidthRad * 0.55 ? 0.35 : 0.0;
+            const snapCost = Math.sqrt(d2) * 0.25 + widthPenalty;
+            if (v.vi === 0) {
+              adj[v.r * 2].push([uNode, snapCost]);
+            } else if (v.vi === other.vc - 1) {
+              adj[v.r * 2 + 1].push([uNode, snapCost]);
+            } else {
+              // T-junction: tributary end connects into interior vertex of river `v.r`.
+              // Allow distance to propagate FROM mainstem endpoints TO this tributary end!
+              const dFromStart = other.cumLen[v.vi] + snapCost;
+              const dFromEnd =
+                Math.max(0, other.arcLen - other.cumLen[v.vi]) + snapCost;
+              adj[v.r * 2].push([uNode, dFromStart]);
+              adj[v.r * 2 + 1].push([uNode, dFromEnd]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Multi-source Dijkstra from low-elevation ocean mouths (dCoast <= 1 and z <= 220 m).
+  const topoDist = new Float64Array(riverCount * 2).fill(Infinity);
+  // Simple binary min-heap for exact shortest path along the river network.
+  const heapNodes = [];
+  const heapDists = [];
+  const heapPush = (node, dist) => {
+    let i = heapNodes.length;
+    heapNodes.push(node);
+    heapDists.push(dist);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapDists[p] <= heapDists[i]) break;
+      const tn = heapNodes[p];
+      const td = heapDists[p];
+      heapNodes[p] = heapNodes[i];
+      heapDists[p] = heapDists[i];
+      heapNodes[i] = tn;
+      heapDists[i] = td;
+      i = p;
+    }
+  };
+  const heapPop = () => {
+    const topNode = heapNodes[0];
+    const topDist = heapDists[0];
+    const lastNode = heapNodes.pop();
+    const lastDist = heapDists.pop();
+    if (heapNodes.length > 0) {
+      heapNodes[0] = lastNode;
+      heapDists[0] = lastDist;
+      let i = 0;
+      const n = heapNodes.length;
+      while (true) {
+        const l = i * 2 + 1;
+        const r2 = l + 1;
+        let s = i;
+        if (l < n && heapDists[l] < heapDists[s]) s = l;
+        if (r2 < n && heapDists[r2] < heapDists[s]) s = r2;
+        if (s === i) break;
+        const tn = heapNodes[i];
+        const td = heapDists[i];
+        heapNodes[i] = heapNodes[s];
+        heapDists[i] = heapDists[s];
+        heapNodes[s] = tn;
+        heapDists[s] = td;
+        i = s;
+      }
+    }
+    return [topNode, topDist];
+  };
+
+  for (let r = 0; r < riverCount; r++) {
+    const rec = records[r];
+    if (rec.dStart <= 1 && rec.zStart <= 250.0) {
+      const seedD = rec.dStart * 0.002 + Math.max(0, rec.zStart) * 1.0e-5;
+      if (seedD < topoDist[r * 2]) {
+        topoDist[r * 2] = seedD;
+        heapPush(r * 2, seedD);
+      }
+    }
+    if (rec.dEnd <= 1 && rec.zEnd <= 250.0) {
+      const seedD = rec.dEnd * 0.002 + Math.max(0, rec.zEnd) * 1.0e-5;
+      if (seedD < topoDist[r * 2 + 1]) {
+        topoDist[r * 2 + 1] = seedD;
+        heapPush(r * 2 + 1, seedD);
+      }
+    }
+  }
+
+  while (heapNodes.length > 0) {
+    const [u, d] = heapPop();
+    if (d > topoDist[u] + 1.0e-9) continue;
+    const edges = adj[u];
+    for (let i = 0; i < edges.length; i++) {
+      const v = edges[i][0];
+      const nd = d + edges[i][1];
+      if (nd < topoDist[v]) {
+        topoDist[v] = nd;
+        heapPush(v, nd);
+      }
+    }
+  }
+
+  // 5. Reverse any polyline pointing upstream in place (zero byte-length change).
+  let flipped = 0;
+  for (let r = 0; r < riverCount; r++) {
+    const rec = records[r];
+    const t0 = topoDist[r * 2];
+    const t1 = topoDist[r * 2 + 1];
+    let shouldFlip = false;
+    if (
+      Number.isFinite(t0) &&
+      Number.isFinite(t1) &&
+      Math.abs(t0 - t1) > 1e-4
+    ) {
+      // Strictly flow from larger topological mouth-distance to smaller (toward ocean mouth).
+      shouldFlip = t0 < t1;
+    } else if (Math.abs(rec.zStart - rec.zEnd) > 20.0) {
+      shouldFlip = rec.zStart < rec.zEnd;
+    } else if (rec.dStart !== rec.dEnd) {
+      shouldFlip = rec.dStart < rec.dEnd;
+    }
+    if (shouldFlip) {
+      flipped++;
+      for (let i = 0, j = rec.vc - 1; i < j; i++, j--) {
+        const a = rec.vertOff + i * 6;
+        const b = rec.vertOff + j * 6;
+        for (let k = 0; k < 6; k++) {
+          const tmp = out[a + k];
+          out[a + k] = out[b + k];
+          out[b + k] = tmp;
+        }
+      }
+    }
+  }
+  return { buffer: out, riverCount, flipped };
+}
+
 function parseArgs(argv) {
-  const args = { input: null, out: DEFAULT_OUT, fallbackCanonical: false };
+  const args = {
+    input: null,
+    out: DEFAULT_OUT,
+    fallbackCanonical: false,
+    orientDownhill: false,
+  };
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === "--input") args.input = argv[++i];
     else if (argv[i] === "--out") args.out = argv[++i];
     else if (argv[i] === "--fallback-canonical") args.fallbackCanonical = true;
+    else if (argv[i] === "--orient-downhill") args.orientDownhill = true;
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
   return args;
@@ -738,6 +1101,30 @@ function parseArgs(argv) {
 
 async function main(argv) {
   const args = parseArgs(argv);
+  if (args.orientDownhill) {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "..",
+    );
+    const obtPath = path.join(
+      repoRoot,
+      "packages/engine/Source/Assets/WaterMask/globalOceanBasinTensor.bin",
+    );
+    const heightsPath = path.join(
+      repoRoot,
+      "packages/engine/Source/Assets/approximateTerrainHeights.json",
+    );
+    const res = orientNe1rBufferDownhill(
+      fs.readFileSync(args.out),
+      fs.readFileSync(obtPath),
+      JSON.parse(fs.readFileSync(heightsPath, "utf8")),
+    );
+    fs.writeFileSync(args.out, res.buffer);
+    console.log(
+      `Oriented ${args.out} downhill (${res.riverCount} rivers, ${res.flipped} flipped, ${res.buffer.byteLength} bytes preserved)`,
+    );
+    return;
+  }
   let neRivers = [];
   if (args.fallbackCanonical) {
     console.warn(

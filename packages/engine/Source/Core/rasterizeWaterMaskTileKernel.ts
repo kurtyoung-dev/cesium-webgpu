@@ -86,31 +86,33 @@ export function rasterizeWaterMaskTile(
   const { baseRgbaHydro: bRgba, baseMask: bMask } = p;
   const hasRgba = bRgba !== undefined && bRgba.length >= nPx * 4;
   const hasMask = bMask !== undefined && bMask.length >= nPx;
+  const wetEdt = p.wetSideCoastEdt === true && (hasRgba || hasMask);
   for (let i = 0; i < nPx; i++) {
     const o = i * 4;
     if (hasRgba) {
       const [m, g] = [bRgba[o] / 255, bRgba[o + 1]];
       cov[i] = m;
-      const c1 = m > 0.01 ? g & 15 || defCode || 1 : 0;
+      const isWet = wetEdt ? m >= 0.5 || (g & 15) >= 2 : m > 0.01;
+      const c1 = isWet
+        ? wetEdt
+          ? (g & 0xf0) | (g & 15 || defCode || 1)
+          : g & 15 || defCode || 1
+        : 0;
       hydro.set(
         [
           bRgba[o],
           c1,
           (g & 15) === 9 ? bRgba[o + 2] : 128,
-          m > 0.01 ? ((g >>> 4) & 15) * 17 : 0,
+          isWet ? ((g >>> 4) & 15) * 17 : 0,
         ],
         o,
       );
     } else if (hasMask) {
       const m = bMask[i] / 255;
+      const isWet = wetEdt ? m >= 0.5 : m > 0.01;
       cov[i] = m;
       hydro.set(
-        [
-          bMask[i],
-          m > 0.01 ? defCode || 1 : 0,
-          128,
-          m > 0.01 ? defOpt || 38 : 0,
-        ],
+        [bMask[i], isWet ? defCode || 1 : 0, 128, isWet ? defOpt || 38 : 0],
         o,
       );
     } else {
@@ -154,7 +156,6 @@ export function rasterizeWaterMaskTile(
     }
   }
 
-  const wetEdt = p.wetSideCoastEdt === true && (hasRgba || hasMask);
   if ((!hasRgba && !hasMask) || polys.length > 0 || wetEdt) {
     const rad = clamp(p.sdfRadiusTexels ?? 2, 0, wetEdt ? 14 : 6) | 0;
     for (let y = 0; y < h; y++) {
@@ -275,7 +276,11 @@ export function rasterizeWaterMaskTile(
         const top = bd[iy * bw + ix] * (1 - tx) + bd[iy * bw + ix1] * tx;
         const bot = bd[iy1 * bw + ix] * (1 - tx) + bd[iy1 * bw + ix1] * tx;
         depths[idx] = Math.max(0, top * (1 - ty) + bot * ty);
-      } else if (hydro[idx * 4] > 0) {
+      } else if (
+        wetEdt
+          ? hydro[idx * 4] >= 128 || (hydro[idx * 4 + 1] & 15) >= 2
+          : hydro[idx * 4] > 0
+      ) {
         const s = hasRgba ? bRgba[idx * 4 + 2] / 255 : 0;
         depths[idx] =
           hasRgba && (hydro[idx * 4 + 1] & 15) === 9

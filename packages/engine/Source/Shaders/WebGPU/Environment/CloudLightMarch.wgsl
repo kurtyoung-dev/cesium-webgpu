@@ -1,4 +1,4 @@
-// Light march: optical depth toward the sun.
+// Optical depth toward the active directional source.
 // Dispatches to the cone path when QF_LIGHT_CONE is set, otherwise to the
 // straight N-step march below.
 fn lightMarch(
@@ -12,6 +12,8 @@ fn lightMarch(
   deckTop: f32,
   densityCoordinates: CloudDensityCoordinates,
   morphologyCoordinate: vec3<f32>,
+  sunDir: vec3<f32>,
+  marchSamplePhase: f32,
 ) -> f32 {
   //>>ifdef CLOUD_LIGHTING_PREVIEW
   // A vertical column estimate avoids secondary density evaluation at startup.
@@ -26,10 +28,9 @@ fn lightMarch(
 //>>else
 //>>endif
       pos, heightFraction, deckBottom, deckTop,
-      densityCoordinates, morphologyCoordinate
+      densityCoordinates, morphologyCoordinate, sunDir, marchSamplePhase,
     );
   }
-  let sunDir = normalize(cloud.sunDirection);
   // Scale the light-march step count by the tier's lightSampleScale: 1.0 leaves
   // it alone, and lower tiers march fewer, bigger steps for roughly the same
   // optical depth at lower cost. `lightSteps` multiplies the per-view-sample
@@ -71,13 +72,24 @@ fn lightMarch(
       (canonicalStep * CLOUD_DENSITY_DETAIL_RATIO);
   }
 
+  let secLight = cloudSecondaryLightPhase(marchSamplePhase);
+  let axialShift = select(0.0, (secLight.x - 0.5) * 0.85, (u32(cloud.qualityFlags) & QF_JITTER) != 0u);
   for (var i: i32 = 0; i < steps; i++) {
-    let stepMultiple = f32(i + 1);
+    let stepMultiple = f32(i + 1) + axialShift;
     let sampleDelta = sunDir * stepMultiple * stepSize;
     let samplePos = pos + sampleDelta;
     let hf = ellipsoidShellHeightFraction(
       samplePos, innerInverseAxes, outerInverseAxes
     );
+//>>ifdef CLOUD_WEATHER_VERTICAL
+//>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+//>>else
+    if (hf <= 0.0 || hf >= 1.0) {
+      continue;
+    }
+//>>endif
+//>>endif
     if (usePlanetDensity) {
       let sampleCoordinates = CloudDensityCoordinates(
         densityCoordinates.canonical + canonicalStep * stepMultiple,

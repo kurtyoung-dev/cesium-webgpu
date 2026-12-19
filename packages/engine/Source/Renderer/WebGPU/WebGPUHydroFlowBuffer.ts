@@ -33,6 +33,7 @@ interface DeviceHydroFlowState {
 // the 16-byte struct alignment of `array<vec4<f32>, 4>` = 80 B minimum binding
 // size required by WebGPU validation.
 const PLACEHOLDER_BYTES = 80;
+export { PLACEHOLDER_BYTES as HYDRO_FLOW_MIN_BINDING_BYTES };
 
 const deviceStateMap = new WeakMap<GPUDevice, DeviceHydroFlowState>();
 

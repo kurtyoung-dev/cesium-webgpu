@@ -68,12 +68,15 @@ export function createFullscreenPipeline(
  * when supported by the device, invoking `onResolved` once ready so callers can
  * pass through unmodified frames while compilation completes off the main thread.
  * Falls back synchronously to `device.createRenderPipeline` on minimal mock
- * devices that omit `createRenderPipelineAsync`.
+ * devices that omit `createRenderPipelineAsync`. A failed asynchronous compile
+ * is logged here, unless `onRejected` is given: then it receives the error and
+ * the caller reports the failure.
  */
 export function createRenderPipelinePreferAsync(
   device: GPUDevice,
   descriptor: GPURenderPipelineDescriptor,
   onResolved: (pipeline: GPURenderPipeline) => void,
+  onRejected?: (error: unknown) => void,
 ): GPURenderPipeline | null {
   if (typeof device.createRenderPipelineAsync === "function") {
     const pending = device.createRenderPipelineAsync(descriptor);
@@ -86,6 +89,10 @@ export function createRenderPipelinePreferAsync(
           onResolved(pipeline);
         })
         .catch((err) => {
+          if (onRejected) {
+            onRejected(err);
+            return;
+          }
           console.error(
             `[CesiumJS:PostProcess] Async pipeline '${descriptor.label ?? "unnamed"}' failed:`,
             err,

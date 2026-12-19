@@ -37,9 +37,9 @@ struct WeatherGenUniforms {
 };
 
 @group(0) @binding(0) var<uniform> params: WeatherGenUniforms;
-@group(0) @binding(1) var rawWeatherOut: texture_storage_2d<rgba8unorm, write>;
-@group(0) @binding(2) var rawWeatherIn: texture_2d<f32>;
-@group(0) @binding(3) var finalWeatherOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(1) var rawWeatherOut: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(2) var rawWeatherIn: texture_2d_array<f32>;
+@group(0) @binding(3) var finalWeatherOut: texture_storage_2d_array<rgba8unorm, write>;
 
 const PI: f32 = 3.141592653589793;
 const TWO_PI: f32 = 6.283185307179586;
@@ -86,20 +86,48 @@ fn fbm3D(p: vec3<f32>) -> f32 {
   return acc;
 }
 
-fn rodriguesRotate(v: vec3<f32>, axis: vec3<f32>, angle: f32) -> vec3<f32> {
-  let c = cos(angle);
-  let s = sin(angle);
-  return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0 - c));
+// Smooth 3D advected multi-scale synoptic noise (zero Rodrigues radial pinch
+// and zero coarse 187 km Voronoi blotches — crisp 22 km polygonal marine open-cell
+// honeycombs are synthesized at native screen resolution in ProceduralClouds.wgsl).
+fn weatherNoiseAtDrift(pUnit: vec3<f32>, seedOff: vec3<f32>, zonalDrift: f32) -> vec4<f32> {
+  let driftCos = cos(zonalDrift);
+  let driftSin = sin(zonalDrift);
+  let pAdv = vec3<f32>(
+    pUnit.x * driftCos - pUnit.y * driftSin,
+    pUnit.x * driftSin + pUnit.y * driftCos,
+    pUnit.z,
+  );
+  let macroN = fbm3D(pAdv * 3.6 + seedOff);
+  let mesoN = fbm3D(pAdv * 8.8 + seedOff * 1.7 + vec3<f32>(macroN * 1.05));
+  let fineN = valueNoise3D(pAdv * 20.0 + seedOff * 2.3 + vec3<f32>(mesoN * 1.25));
+  let marineRegime = fbm3D(pAdv * 6.8 + seedOff * 1.9 + vec3<f32>(macroN * 0.72, -mesoN * 0.58, fineN * 0.40));
+  return vec4<f32>(macroN, mesoN, fineN, marineRegime);
 }
 
-// Fast 3D unit-sphere cellular ridge/honeycomb field for open-cell marine
-// stratocumulus (zero 2D UV seam, cheaper than 27-tap Worley).
-fn openCellMarine3D(p: vec3<f32>) -> f32 {
-  let nA = valueNoise3D(p);
-  let nB = valueNoise3D(p * 1.93 + vec3<f32>(11.7, -8.3, 19.1));
-  let cellWall = 1.0 - abs(nA * 2.0 - 1.0);
-  let ring = smoothstep(0.46, 0.88, cellWall) * (0.45 + 0.55 * smoothstep(0.28, 0.78, nB));
-  return ring;
+// Mixing angular velocities before integrating from the epoch stretches noise
+// by thousands of turns. Blend the two moving samples only in the wind transition.
+// At the endpoints retain the original rate arithmetic and one noise evaluation.
+fn advectedWeatherNoise(
+  pUnit: vec3<f32>,
+  seedOff: vec3<f32>,
+  absLat: f32,
+  simHours: f32,
+) -> vec4<f32> {
+  let band = smoothstep(0.32, 0.68, absLat);
+  let firstRate = mix(-0.012, 0.022, floor(band));
+  let first = weatherNoiseAtDrift(pUnit, seedOff, firstRate * simHours);
+  if (floor(band) == ceil(band)) {
+    return first;
+  }
+  let secondRate = mix(-0.012, 0.022, ceil(band));
+  let second = weatherNoiseAtDrift(pUnit, seedOff, secondRate * simHours);
+  return mix(first, second, band);
+}
+
+// Smooth monotonic logarithmic frontal curvature without radial pinch cusps.
+fn frontalCurl(radius: f32, occlusion: f32, curvature: f32) -> f32 {
+  let bendRadius = sqrt(radius * radius + 0.018);
+  return log(bendRadius + 0.045) * (3.25 + 1.45 * occlusion) * curvature;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -127,52 +155,13 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
     params.globalParams.w * 41.0,
     (params.globalParams.z + params.globalParams.w) * 19.0,
   );
-  // Trade winds drift west in tropics, westerlies drift east in mid-latitudes.
-  let zonalDrift = mix(-0.012, 0.022, smoothstep(0.32, 0.68, absLat)) * simHours;
-  let driftCos = cos(zonalDrift);
-  let driftSin = sin(zonalDrift);
-  let pAdv = vec3<f32>(
-    p.x * driftCos - p.y * driftSin,
-    p.x * driftSin + p.y * driftCos,
-    p.z,
-  );
-
-  // 3D unit-sphere Rodrigues cyclone swirl pre-pass (single-pass before fbm3D,
-  // C1-zero envelope at r=0 and r>=1.5, zero polar seam or UV distortion).
   let sysCount = min(params.dimsAndCount.z, 20u);
-  var pSwirl = p;
-  for (var si: u32 = 0u; si < sysCount; si = si + 1u) {
-    let sPre = params.systems[si];
-    let sStr = sPre.eastAndStrength.w;
-    if (sStr <= 0.002 || sPre.frontMeta.z < 0.0) {
-      continue;
-    }
-    let sCenter = sPre.centerAndRadius.xyz;
-    let sRad = max(sPre.centerAndRadius.w, 0.06);
-    let sCos = clamp(dot(p, sCenter), -1.0, 1.0);
-    let sMaxAng = min(sRad * 1.75, 1.42);
-    if (sCos < cos(sMaxAng)) {
-      continue;
-    }
-    let sRNorm = acos(sCos) / sRad;
-    let swirlEnv = smoothstep(1.38, 0.16, sRNorm) * smoothstep(0.0, 0.06, sRNorm);
-    if (swirlEnv > 1.0e-4) {
-      let sHemi = sPre.frontMeta.x;
-      let sOcc = sPre.frontMeta.y;
-      let twistRad = sHemi * (1.60 + 1.05 * sOcc) * sStr * swirlEnv;
-      pSwirl = normalize(rodriguesRotate(pSwirl, sCenter, twistRad));
-    }
-  }
-  let pSwirlAdv = vec3<f32>(
-    pSwirl.x * driftCos - pSwirl.y * driftSin,
-    pSwirl.x * driftSin + pSwirl.y * driftCos,
-    pSwirl.z,
-  );
-  let macroN = fbm3D(pSwirlAdv * 3.8 + seedOff);
-  let mesoN = fbm3D(pSwirlAdv * 9.5 + seedOff * 1.7 + vec3<f32>(macroN * 1.15));
-  let fineN = valueNoise3D(pSwirlAdv * 22.0 + seedOff * 2.3 + vec3<f32>(mesoN * 1.4));
-  let openCellN = openCellMarine3D(pSwirlAdv * 28.0 + seedOff * 1.9 + vec3<f32>(mesoN * 0.9));
-  let warpScalar = (macroN - 0.5) * 0.28 + (mesoN - 0.5) * 0.14;
+  let weatherNoise = advectedWeatherNoise(p, seedOff, absLat, simHours);
+  let macroN = weatherNoise.x;
+  let mesoN = weatherNoise.y;
+  let fineN = weatherNoise.z;
+  let marineRegimeN = weatherNoise.w;
+  let warpScalar = (macroN - 0.5) * 0.24 + (mesoN - 0.5) * 0.12;
 
   // ── 1. Macro Planetary Climate Belts ──
   // Seasonal ITCZ convective clusters along equatorial convergence trough.
@@ -199,15 +188,15 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
   let polarBand = smoothstep(1.06, 1.38, absLat);
   let polarCov = polarBand * (0.28 + 0.40 * smoothstep(0.32, 0.74, macroN));
 
-  // Ambient fair-weather marine stratocumulus & trade cumulus (open-cell honeycomb
-  // patches over oceans so clear basins carry realistic broken marine texture).
-  let tradeCumulus = (1.0 - subtropDry * 0.62)
-    * (smoothstep(0.50, 0.82, mesoN * 0.58 + fineN * 0.42) * 0.24
-      + openCellN * smoothstep(0.30, 0.70, macroN) * 0.34);
+  // Ambient fair-weather marine stratocumulus & trade cumulus regime probability
+  // (smooth basin carrier — fine 22 km open-cell polygons carve in ProceduralClouds.wgsl).
+  let marinePatchGate = smoothstep(0.48, 0.80, macroN);
+  let tradeCumulus = (1.0 - subtropDry * 0.82) * marinePatchGate
+    * smoothstep(0.32, 0.78, marineRegimeN * 0.62 + mesoN * 0.38) * 0.40;
 
-  var cov = clamp(max(max(itczCov, rossbyCov), max(polarCov, tradeCumulus)), 0.0, 1.0);
-  // Subtle Hadley drying on non-ITCZ background.
-  cov *= (1.0 - subtropDry * 0.48 * (1.0 - itczBand));
+  var cov = clamp(max(max(itczCov, rossbyCov * 0.68), max(polarCov * 0.78, tradeCumulus)), 0.0, 1.0);
+  // Crisp Hadley subsidence drying across subtropical oceans.
+  cov *= (1.0 - subtropDry * 0.68 * (1.0 - itczBand));
 
   // Weighted channel accumulators (default cumulus neutral).
   var genusAccum = mix(0.48, 0.82, clamp(itczCov * 1.2, 0.0, 1.0));
@@ -216,12 +205,32 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
   var densityAccum = mix(0.46, 0.86, clamp(itczCov * 1.15, 0.0, 1.0));
   densityAccum = mix(densityAccum, 0.42, polarBand * 0.5);
 
-  // ── 2. 20 Live Morphing Norwegian-Model Frontal Systems ──
+  // ── 2. 20 Live Morphing Norwegian-Model Frontal Systems + 3-Layer Wind Tensor ──
   var drySlotSuppress: f32 = 0.0;
   var highSuppress: f32 = 0.0;
   var coldFrontPeak: f32 = 0.0;
   var warmFrontPeak: f32 = 0.0;
   var commaHeadPeak: f32 = 0.0;
+  var cirrusOutflowPeak: f32 = 0.0;
+  var topHeightAccum: f32 = clamp(0.14 + 0.16 * cov + 0.24 * itczCov, 0.0, 1.0);
+  // Planetary 850 hPa lower-troposphere wind (uLowE, vLowN), 250 hPa jet (uUppE, vUppN),
+  // vertical motion (wVert: +updraft / -downdraft), and cyclonic convergence (vortConv).
+  let tradeGate = smoothstep(0.62, 0.14, absLat);
+  let midLatJet = sin(absLat * 2.0) * sin(absLat * 2.0);
+  let polarEast = smoothstep(1.08, 1.32, absLat);
+  var uLowE: f32 = 0.28 * midLatJet - 0.34 * tradeGate - 0.22 * polarEast;
+  var vLowN: f32 =
+    0.09 * cos(lon * params.climateParams.w - jetPhase) -
+    0.16 * sign(lat - itczCenter) * tradeGate * smoothstep(0.02, 0.30, abs(lat - itczCenter));
+  var wVert: f32 = itczCov * 0.52 + rossbyCov * 0.16 - subtropDry * (1.0 - itczBand) * 0.40;
+  var vortConv: f32 = itczBand * 0.28 - subtropDry * (1.0 - itczBand) * 0.26;
+  let jetOffset = (absLat - rossbyLat) / 0.24;
+  let upperJetBand = exp(-jetOffset * jetOffset);
+  var uUppE: f32 = 0.64 * upperJetBand + 0.18 * midLatJet - 0.14 * tradeGate;
+  var vUppN: f32 = 0.32 * cos(lon * params.climateParams.w - jetPhase) * upperJetBand;
+  let pEast = vec3<f32>(-sin(lon), cos(lon), 0.0);
+  let pNorthRaw = cross(p, pEast);
+  let pNorth = select(vec3<f32>(0.0, 0.0, 1.0), pNorthRaw / max(length(pNorthRaw), 1.0e-5), length(pNorthRaw) > 1.0e-5);
 
   for (var i: u32 = 0u; i < sysCount; i = i + 1u) {
     let sys = params.systems[i];
@@ -256,86 +265,172 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ly = (dot(diff, north) * tangScale / angRadius) * hemi;
 
     if (kind < 0.0) {
-      // ── Subtropical / Polar Anticyclone: clear subsidence bowl + subtle marine rim ──
+      // ── Subtropical / Polar Anticyclone: outward spiral + core subsidence downdraft ──
       let bowl = smoothstep(1.12, 0.14, rNorm + warpScalar * 0.42) * strength;
       highSuppress = max(highSuppress, bowl * 0.78);
+      let antiScale = 1.0 / (0.28 + rNorm * rNorm);
+      let antiW = exp(-rNorm * rNorm * 0.55) * strength;
+      let aTanX = (ly * 0.86 + lx * 0.24) * antiScale;
+      let aTanY = ((-lx * 0.86 + ly * 0.24) * antiScale) * hemi;
+      let worldAnti = east * aTanX + north * aTanY;
+      uLowE += dot(worldAnti, pEast) * antiW * 0.62;
+      vLowN += dot(worldAnti, pNorth) * antiW * 0.62;
+      wVert -= bowl * 0.46;
+      vortConv -= bowl * 0.44;
       let rim = exp(-pow((rNorm - 1.15) / 0.24, 2.0))
-        * smoothstep(-0.18, 0.72, lx) * strength * (0.45 * smoothstep(0.36, 0.74, mesoN) + 0.55 * openCellN);
-      cov = max(cov, rim * 0.44);
+        * smoothstep(-0.18, 0.72, lx) * strength * (0.48 * smoothstep(0.34, 0.74, mesoN) + 0.52 * smoothstep(0.30, 0.74, marineRegimeN));
+      cov = max(cov, rim * 0.42);
       continue;
     }
 
-    // ── Extratropical Baroclinic Cyclone (Norwegian Frontal Model) ──
-    let theta = atan2(ly, lx); // 0=East, +PI/2=Poleward, -PI/2=Equatorward, +/-PI=West
-    let rWarp = rNorm + warpScalar * 0.34;
-
-    // (A) Coriolis Comma Head & Multi-Turn Logarithmic Spiral Arms wrapping into crisp vortex eye.
-    let logSpin = log(max(rNorm, 0.012) + 0.018) * (6.2 + 2.6 * occlusion) * curv;
-    let spiralPhase = theta + logSpin + warpScalar * 1.85;
-    let spiralArm1 = 0.5 + 0.5 * cos(spiralPhase - 0.45);
-    let spiralArm2 = 0.5 + 0.5 * cos(spiralPhase * 2.0 + mesoN * 1.15 - 1.1);
-    let armCarve = 0.008 + 0.76 * pow(spiralArm1, 3.4) + 0.24 * pow(spiralArm2, 3.0);
-    let eyeClear = smoothstep(0.014, 0.054, rNorm);
-    let coreRing = smoothstep(0.42, 0.06, rWarp) * eyeClear * (0.03 + 0.97 * pow(spiralArm1, 2.3));
-    let commaSector = smoothstep(-0.55, 0.28, ly + 0.28 - lx * 0.15);
-    let commaEnv = max(
-      smoothstep(1.52, 0.07, rWarp) * eyeClear * armCarve * (0.44 + 0.56 * commaSector),
-      coreRing * 0.98,
-    );
-    let commaNoise = smoothstep(0.18, 0.74, macroN * 0.42 + mesoN * 0.38 + fineN * 0.20);
-    let commaVal = clamp(commaEnv * (0.62 + 0.48 * commaNoise) * strength * 1.24, 0.0, 1.0);
+    // ── Extratropical Baroclinic Cyclone (Asymmetric Norwegian Comma + Clean Eye) ──
+    // Single asymmetric baroclinic comma head with FBM breakup (no concentric
+    // cosine rings and no radial pinch).
+    let theta = atan2(ly, select(lx, 1.0, rNorm < 1.0e-5));
+    let poleward = smoothstep(-0.34, 0.28, ly);
+    let moisture = (fineN - 0.5) * 0.44 + (mesoN - 0.5) * 0.56;
+    let rWarp = rNorm + warpScalar * 0.34 - poleward * moisture * 0.36;
+    let spiralPhase = theta + frontalCurl(rNorm, occlusion, curv)
+      + warpScalar * 1.35 + (mesoN - 0.5) * 1.15;
+    // Two integer-harmonic logarithmic spiral arms separated by clear dry lanes
+    // (strict 1x angular harmonic + radial pitch shift -> zero theta = +/-PI branch cut).
+    let arm1 = pow(smoothstep(0.06, 0.92, cos(spiralPhase - 0.25)), 1.65);
+    let arm2 = pow(
+      smoothstep(
+        0.18,
+        0.94,
+        cos(spiralPhase + 2.45 + 0.85 * log(rNorm + 0.25) + (macroN - 0.5) * 1.4),
+      ),
+      1.8,
+    ) * smoothstep(0.32, 0.72, rNorm)
+      * (1.0 - smoothstep(1.15, 1.55, rNorm))
+      * smoothstep(0.32, 0.74, mesoN);
+    let commaArm = max(arm1, arm2 * 0.82);
+    let eyeCoreClear = smoothstep(0.035, 0.125, rNorm + (macroN - 0.5) * 0.04);
+    let commaHeadMask = smoothstep(1.52, 0.14, rWarp) * smoothstep(-0.52, 0.32, ly + 0.34 - lx * 0.14);
+    let innerWrap = smoothstep(0.62, 0.08, rWarp) * (0.20 + 0.80 * commaArm) * eyeCoreClear;
+    let outerShield = commaHeadMask * mix(0.14 + 0.86 * commaArm, 0.22 + 0.78 * commaArm, poleward * 0.72);
+    let commaNoise = smoothstep(0.14, 0.78, macroN * 0.42 + mesoN * 0.38 + fineN * 0.20);
+    let commaVal = clamp(max(innerWrap, outerShield) * (0.28 + 0.82 * commaNoise) * strength * 1.12, 0.0, 1.0);
     commaHeadPeak = max(commaHeadPeak, commaVal);
 
-    // (B) Sharp Trailing Cold-Front Convective Squall Arc (SW / equatorward arc).
+    // 850 hPa inward cyclonic Rankine vortex spiral (no 1/rNorm cusp)
+    // + 250 hPa anticyclonic upper-level outflow divergence plume.
+    let rankineScale = 1.0 / (0.16 + rNorm * rNorm);
+    let swirlW = exp(-rNorm * rNorm * 0.42) * strength;
+    let tanX = (-ly * 0.88 - lx * 0.32) * rankineScale;
+    let tanY = ((lx * 0.88 - ly * 0.32) * rankineScale) * hemi;
+    let worldSwirl = east * tanX + north * tanY;
+    uLowE += dot(worldSwirl, pEast) * swirlW * 1.05;
+    vLowN += dot(worldSwirl, pNorth) * swirlW * 1.05;
+    let outW = smoothstep(1.95, 0.18, rNorm) * strength;
+    let outX = (ly * 0.38 + lx * 0.48 + 0.78) * outW;
+    let outY = ((-lx * 0.30 + ly * 0.42 + 0.30) * hemi) * outW;
+    let worldOut = east * outX + north * outY;
+    uUppE += dot(worldOut, pEast) * 0.85;
+    vUppN += dot(worldOut, pNorth) * 0.85;
+
+    // (B) Beaded Convective Cold-Front Squall Arc + Asymmetric Leeward Cirrus Blow-Off.
     let cfY = -ly; // > 0 equatorward of cyclone center
-    let cfMask = smoothstep(-0.22, 0.10, cfY) * smoothstep(2.25, 1.25, cfY);
-    let cfCurveX = -0.18 * cfY - 0.32 * curv * cfY * cfY + warpScalar * 0.32;
-    let cfDist = abs(lx - cfCurveX);
-    let cfWidth = mix(0.13, 0.21, clamp(cfY * 0.5, 0.0, 1.0));
-    let cfBand = exp(-(cfDist * cfDist) / (2.0 * cfWidth * cfWidth)) * cfMask;
-    let cfOutflow = exp(-(cfDist * cfDist) / (2.0 * (cfWidth * 3.0) * (cfWidth * 3.0))) * cfMask
-      * smoothstep(0.24, 0.76, macroN * 0.50 + mesoN * 0.32 + fineN * 0.18) * 0.48;
-    let cfConvective = smoothstep(0.20, 0.70, mesoN * 0.55 + fineN * 0.45);
-    let coldVal = clamp(max(cfBand * (0.78 + 0.34 * cfConvective) * 1.20, cfOutflow) * strength * eyeClear, 0.0, 1.0);
-    coldFrontPeak = max(coldFrontPeak, cfBand * (0.78 + 0.34 * cfConvective) * strength * 1.15 * eyeClear);
+    let cfYPos = max(cfY, 0.0);
+    let cfSweep = cfYPos * pow(max(cfYPos, 1.0e-5), 0.65);
+    let cfMask = smoothstep(-0.18, 0.08, cfY) * smoothstep(2.15, 1.15, cfY);
+    let cfCurveX = -0.26 * cfYPos - 0.52 * curv * cfSweep + warpScalar * 0.36;
+    let cfSignedX = lx - cfCurveX; // > 0 ahead/east (outflow), < 0 behind/west (sharp dry slot)
+    let cfDist = abs(cfSignedX);
+    let cfWidth = mix(0.066, 0.030, smoothstep(0.12, 1.65, cfYPos));
+    let cfBeadWave = 0.5 + 0.5 * sin(cfYPos * 18.0 + macroN * 5.2 + curv * 2.8);
+    let cfBeads = smoothstep(0.18, 0.82, mesoN * 0.48 + fineN * 0.32 + cfBeadWave * 0.24);
+    let cfWidthBeaded = cfWidth * (0.68 + 0.56 * cfBeads);
+    let cfBand = exp(-(cfDist * cfDist) / (2.0 * cfWidthBeaded * cfWidthBeaded)) * cfMask;
+    // Asymmetric fibrous cirrus outflow streaming strictly eastward/leeward off the front.
+    let leeDist = max(cfSignedX, 0.0);
+    let leeGate = smoothstep(-0.03, 0.05, cfSignedX);
+    let leeFibers = 0.58 + 0.42 * smoothstep(
+      0.22,
+      0.78,
+      0.5 + 0.5 * sin((cfYPos * 14.0 - leeDist * 22.0) + macroN * 4.5 + mesoN * 3.0),
+    );
+    let cfOutflow = exp(-(leeDist * leeDist) / (2.0 * 0.42 * 0.42)) * leeGate * cfMask
+      * smoothstep(0.18, 0.76, macroN * 0.42 + mesoN * 0.36 + fineN * 0.22)
+      * (0.35 + 0.65 * commaArm) * leeFibers * 0.72;
+    let coldCore = cfBand * (0.58 + 0.52 * cfBeads) * strength * 1.14;
+    let coldVal = clamp(max(coldCore, cfOutflow * strength * 0.68), 0.0, 1.0);
+    coldFrontPeak = max(coldFrontPeak, coldCore);
+    warmFrontPeak = max(warmFrontPeak, cfOutflow * strength * 0.85);
+    cirrusOutflowPeak = max(cirrusOutflowPeak, max(cfOutflow * strength * 1.18, commaVal * poleward * 0.88));
 
     // (C) Sloping Warm-Front Shield & Sweeping Outflow Cirrus Apron ahead/poleward-east.
     let wfX = lx;
-    let wfMask = smoothstep(-0.18, 0.20, wfX) * smoothstep(2.05, 0.88, wfX);
-    let wfCurveY = 0.22 - 0.24 * curv * wfX * wfX + warpScalar * 0.26;
+    let wfMask = smoothstep(-0.14, 0.22, wfX) * smoothstep(2.05, 0.82, wfX);
+    let wfCurveY = 0.22 - 0.24 * curv * wfX * wfX + warpScalar * 0.28;
     let wfAhead = ly - wfCurveY; // > 0 poleward/ahead of surface warm front
-    let wfBand = smoothstep(-0.20, 0.08, wfAhead) * smoothstep(1.16, 0.18, wfAhead) * wfMask;
-    let wfTex = 0.58 + 0.42 * smoothstep(0.20, 0.76, macroN * 0.54 + mesoN * 0.34 + fineN * 0.12);
-    let warmVal = clamp(wfBand * wfTex * strength * 0.96 * eyeClear, 0.0, 1.0);
+    let wfBand = smoothstep(-0.18, 0.08, wfAhead) * smoothstep(1.18, 0.16, wfAhead) * wfMask;
+    let wfTex = (0.46 + 0.54 * smoothstep(0.20, 0.76, macroN * 0.48 + mesoN * 0.34 + fineN * 0.18))
+      * (0.68 + 0.32 * commaArm);
+    let warmVal = clamp(wfBand * wfTex * strength * 0.86, 0.0, 1.0);
     warmFrontPeak = max(warmFrontPeak, warmVal);
+    cirrusOutflowPeak = max(cirrusOutflowPeak, warmVal * 0.94);
 
-    // (D) Iconic Satellite Dry-Slot Intrusion wedging behind the cold front toward the core + eye subsidence.
-    let dryX = lx - (cfCurveX - 0.34);
-    let drySlot = exp(-(dryX * dryX) / (2.0 * 0.19 * 0.19))
-      * smoothstep(-0.22, 0.10, cfY) * smoothstep(1.32, 0.25, cfY)
-      * smoothstep(1.20, 0.22, rNorm)
-      * (0.55 + 0.40 * occlusion) * strength;
-    drySlotSuppress = max(drySlotSuppress, max(drySlot * 0.975, (1.0 - eyeClear) * strength * 0.74));
+    // (D) ONE single dramatic curved dry-air slot behind the cold front curling into the eye.
+    let dryX = cfSignedX + 0.26;
+    let outerDrySlot = exp(-(dryX * dryX) / (2.0 * 0.16 * 0.16))
+      * smoothstep(-0.22, 0.06, cfY) * smoothstep(1.42, 0.22, cfY)
+      * smoothstep(1.24, 0.14, rNorm);
+    let eyeNotchAngle = atan2(ly + 0.06, lx + 0.08);
+    let notchOffset = eyeNotchAngle + 2.05 - (1.0 - clamp(rNorm * 1.6, 0.0, 1.0)) * 1.45;
+    let notchMask = exp(-(notchOffset * notchOffset) / 0.42)
+      * smoothstep(0.03, 0.14, rNorm) * smoothstep(0.52, 0.16, rNorm);
+    let drySlot = max(outerDrySlot, notchMask * 0.92)
+      * (0.64 + 0.34 * occlusion) * strength;
+    drySlotSuppress = max(drySlotSuppress, drySlot * 0.97);
 
-    // (E) Post-Frontal Open-Cell Marine Stratocumulus Honeycomb behind the cold front.
-    let postX = (cfCurveX - 0.30) - lx;
-    let postMask = smoothstep(0.0, 0.32, postX) * smoothstep(1.85, 0.48, postX)
-      * smoothstep(-0.24, 0.20, cfY) * smoothstep(2.05, 0.85, cfY);
-    let openCells = clamp(
-      pow(openCellN, 1.15) * 1.04 + smoothstep(0.46, 0.80, fineN * 0.62 + mesoN * 0.38) * 0.46,
-      0.0,
-      1.0,
-    );
-    let postVal = postMask * openCells * strength * 0.80;
+    // (E) Post-Frontal Cold-Air Outbreak Marine Open-Cell Regime Probability behind dry slot:
+    // Smooth regime carrier [0.22..0.52] + low genus/top-height triggers native-res
+    // 22 km polygonal open-cell marine Sc honeycombs in ProceduralClouds.wgsl Octave 5!
+    let postX = (cfCurveX - 0.24) - lx;
+    let postMask = smoothstep(0.0, 0.28, postX) * smoothstep(2.05, 0.48, postX)
+      * smoothstep(-0.36, 0.14, cfY) * smoothstep(2.15, 0.78, cfY);
+    let marineRegimeProb = smoothstep(0.24, 0.78, marineRegimeN * 0.56 + macroN * 0.44);
+    let postVal = postMask * (0.24 + 0.32 * marineRegimeProb) * strength;
 
-    // Combine frontal contributions cleanly.
+    // Combine frontal contributions cleanly + accumulate 3D vertical motion & shear.
+    let preFrontJetW = smoothstep(-0.08, 0.22, cfSignedX)
+      * exp(-pow(max(cfSignedX, 0.0) / 0.42, 2.0)) * cfMask * strength;
+    let worldPreFront = east * 0.32 + north * (0.86 * hemi);
+    uLowE += dot(worldPreFront, pEast) * preFrontJetW * 0.62;
+    vLowN += dot(worldPreFront, pNorth) * preFrontJetW * 0.62;
+    let postSurgeW = postMask * strength;
+    let worldPostSurge = east * 0.68 + north * (-0.64 * hemi);
+    uLowE += dot(worldPostSurge, pEast) * postSurgeW * 0.54;
+    vLowN += dot(worldPostSurge, pNorth) * postSurgeW * 0.54;
+    let cfUpperOutW = cfOutflow * strength;
+    let worldCfOut = east * 0.94 + north * (0.34 * hemi);
+    uUppE += dot(worldCfOut, pEast) * cfUpperOutW * 0.72;
+    vUppN += dot(worldCfOut, pNorth) * cfUpperOutW * 0.72;
+    let eyeDowndraft = (1.0 - eyeCoreClear) * exp(-rNorm * rNorm * 18.0) * strength * 0.58;
+    wVert += coldCore * 0.78 + commaVal * 0.54 + warmVal * 0.32 - drySlot * 0.72 - eyeDowndraft;
+    vortConv += swirlW * 0.66 + coldCore * 0.52 - drySlot * 0.36;
+
     let frontCov = max(max(commaVal, coldVal), max(warmVal, postVal));
     cov = max(cov, frontCov);
+    topHeightAccum = max(
+      topHeightAccum,
+      max(
+        max(commaVal * (0.54 + 0.24 * commaArm), warmVal * (0.42 + 0.22 * wfTex)),
+        max(coldCore * (0.78 + 0.20 * cfBeads), postVal * 0.26),
+      ),
+    );
+    if (postVal > max(commaVal, max(coldVal, warmVal)) * 0.85) {
+      genusAccum = mix(genusAccum, 0.28 + 0.10 * mesoN, clamp(postMask * 0.85, 0.0, 0.85));
+    }
   }
 
-  // Apply anticyclone clear bowls & cyclone dry slots (preserving active cold-front wall).
+  // Apply anticyclone clear bowls & cyclone dry slots (preserving active cold-front wall),
+  // then couple vertical motion (updraft boost / downdraft clearing) into Layer 0.
   let totalClear = max(highSuppress, drySlotSuppress) * (1.0 - coldFrontPeak * 0.85);
   cov = clamp(cov * (1.0 - totalClear), 0.0, 1.0);
+  cov = clamp(cov + max(wVert - 0.22, 0.0) * 0.16 - max(-wVert - 0.18, 0.0) * 0.22, 0.0, 1.0);
   cov = clamp(cov * params.globalParams.x, 0.0, 1.0);
 
   // Resolve physically meaningful G (genus), B (base shift), A (optical density) channels.
@@ -357,9 +452,11 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
   baseShiftAccum = mix(baseShiftAccum, 0.0, coldW);
   densityAccum = mix(densityAccum, 0.88 + 0.12 * coldW, coldW);
 
+  let coord = vec2<i32>(i32(gid.x), i32(gid.y));
   textureStore(
     rawWeatherOut,
-    vec2<i32>(i32(gid.x), i32(gid.y)),
+    coord,
+    0,
     vec4<f32>(
       clamp(cov, 0.0, 1.0),
       clamp(genusAccum, 0.05, 0.99),
@@ -367,10 +464,66 @@ fn generateProceduralWeather(@builtin(global_invocation_id) gid: vec3<u32>) {
       clamp(densityAccum, 0.20, 1.0),
     ),
   );
+  // Layers 1 and 2 of the three-layer wind tensor:
+  //   Layer 1 (850 hPa): R = u_low, G = v_low, B = w_vert (>0.5 updraft, <0.5 downdraft),
+  //                      A = vort_conv (>0.5 cyclonic convergence, <0.5 anticyclonic divergence).
+  //   Layer 2 (250 hPa): R = u_upper, G = v_upper, B = cloudTopHeight [0..16 km], A = cirrusApron.
+  // Backward-compatible 2-layer packing when target has only 2 layers.
+  let lowLen = length(vec2<f32>(uLowE, vLowN));
+  let lowNorm = vec2<f32>(uLowE, vLowN) / max(lowLen, 1.0);
+  let uppLen = length(vec2<f32>(uUppE, vUppN));
+  let uppNorm = vec2<f32>(uUppE, vUppN) / max(uppLen, 1.0);
+  let polarVecDamp = 1.0 - smoothstep(1.36, 1.48, absLat);
+  let packedLow = vec2<f32>(0.5) + lowNorm * (0.48 * polarVecDamp);
+  let packedUpp = vec2<f32>(0.5) + uppNorm * (0.48 * polarVecDamp);
+  let packedWVert = clamp(0.5 + clamp(wVert, -1.0, 1.0) * 0.48, 0.0, 1.0);
+  let packedVort = clamp(0.5 + clamp(vortConv, -1.0, 1.0) * 0.48, 0.0, 1.0);
+  let topHeightFinal = clamp(topHeightAccum * (1.0 - totalClear * 0.72), 0.0, 1.0);
+  let cirrusApronFinal = clamp(cirrusOutflowPeak * (1.0 - highSuppress * 0.82), 0.0, 1.0);
+  let outLayers = textureNumLayers(rawWeatherOut);
+  if (outLayers >= 3u) {
+    textureStore(
+      rawWeatherOut,
+      coord,
+      1,
+      vec4<f32>(packedLow.x, packedLow.y, packedWVert, packedVort),
+    );
+    textureStore(
+      rawWeatherOut,
+      coord,
+      2,
+      vec4<f32>(packedUpp.x, packedUpp.y, topHeightFinal, cirrusApronFinal),
+    );
+  } else if (outLayers >= 2u) {
+    textureStore(
+      rawWeatherOut,
+      coord,
+      1,
+      vec4<f32>(packedLow.x, packedLow.y, topHeightFinal, cirrusApronFinal),
+    );
+  }
 }
 
-// Pass 2: Full-span strided polar zonal low-pass eliminating polar pinch seams
-// across all high-latitude rows (including full-circumference polar cap average).
+// Bilinear periodic-X / clamped-Y fetch from rawWeatherIn for Pass-2 RK2 advection.
+fn sampleBilinearRaw(layer: i32, fx: f32, fy: f32, w: i32, h: i32) -> vec4<f32> {
+  let x0 = i32(floor(fx));
+  let y0 = clamp(i32(floor(fy)), 0, h - 1);
+  let x1 = x0 + 1;
+  let y1 = clamp(y0 + 1, 0, h - 1);
+  let tx = fx - floor(fx);
+  let ty = clamp(fy - floor(fy), 0.0, 1.0);
+  let wx0 = wrapIndex(x0, w);
+  let wx1 = wrapIndex(x1, w);
+  let c00 = textureLoad(rawWeatherIn, vec2<i32>(wx0, y0), layer, 0);
+  let c10 = textureLoad(rawWeatherIn, vec2<i32>(wx1, y0), layer, 0);
+  let c01 = textureLoad(rawWeatherIn, vec2<i32>(wx0, y1), layer, 0);
+  let c11 = textureLoad(rawWeatherIn, vec2<i32>(wx1, y1), layer, 0);
+  return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
+// Pass 2: 3-step RK2 semi-Lagrangian streamline advection on 3-layer wind tensor
+// (curving comma bands along 850 hPa spirals & cirrus outflow along 250 hPa jet
+// without smearing convective updrafts or dry slots) + full-span polar low-pass.
 @compute @workgroup_size(64, 1, 1)
 fn applyPolarLowPass(@builtin(global_invocation_id) gid: vec3<u32>) {
   let w = i32(params.dimsAndCount.x);
@@ -380,27 +533,131 @@ fn applyPolarLowPass(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (x >= w || y >= h) {
     return;
   }
+  let targetLayers = textureNumLayers(finalWeatherOut);
+  let srcLayers = textureNumLayers(rawWeatherIn);
+  let hasLayer1 = targetLayers >= 2u && srcLayers >= 2u;
+  let hasLayer2 = targetLayers >= 3u && srcLayers >= 3u;
   let vv = (f32(y) + 0.5) / f32(h);
   let latAbs = abs((0.5 - vv) * PI);
   let polarThreshold = params.timeAndPolar.x;
   let cosLat = max(cos(latAbs), 1.0e-4);
   var filterWidth = i32(floor(1.0 / cosLat + 0.5));
   if (latAbs < polarThreshold || filterWidth <= 1) {
-    let px = textureLoad(rawWeatherIn, vec2<i32>(x, y), 0);
-    textureStore(finalWeatherOut, vec2<i32>(x, y), px);
+    var px = textureLoad(rawWeatherIn, vec2<i32>(x, y), 0, 0);
+    if (hasLayer2) {
+      let px1 = textureLoad(rawWeatherIn, vec2<i32>(x, y), 1, 0);
+      var px2 = textureLoad(rawWeatherIn, vec2<i32>(x, y), 2, 0);
+      let polarAdvFade = 1.0 - smoothstep(polarThreshold - 0.18, polarThreshold, latAbs);
+      let vLowCenter = (px1.xy - vec2<f32>(0.5)) * 2.083;
+      let speedLow = length(vLowCenter);
+      let wVertCenter = (px1.z - 0.5) * 2.0;
+      let dryProtect = smoothstep(-0.06, -0.32, wVertCenter);
+      let speedGate = smoothstep(0.08, 0.35, speedLow);
+      let stepLow = 3.6 * polarAdvFade * (1.0 - dryProtect) * speedGate;
+      // 5-step polar-tapered RK2 upwind streamline backtrace along 850 hPa wind -(u_low, v_low).
+      // Recomputes local invCos(ay) at every step so trajectories curve smoothly with zero +/-73.3 deg seam.
+      var ax = f32(x);
+      var ay = f32(y);
+      if (stepLow > 0.01) {
+        for (var s: i32 = 0; s < 5; s = s + 1) {
+          let invCosA = 1.0 / max(cos((0.5 - (ay + 0.5) / f32(h)) * PI), 0.22);
+          let vA = (sampleBilinearRaw(1, ax, ay, w, h).xy - vec2<f32>(0.5)) * 2.083;
+          let mx = ax - vA.x * (0.5 * stepLow * invCosA);
+          let my = clamp(ay + vA.y * (0.5 * stepLow), 0.0, f32(h - 1));
+          let invCosM = 1.0 / max(cos((0.5 - (my + 0.5) / f32(h)) * PI), 0.22);
+          let vM = (sampleBilinearRaw(1, mx, my, w, h).xy - vec2<f32>(0.5)) * 2.083;
+          ax = ax - vM.x * (stepLow * invCosM);
+          ay = clamp(ay + vM.y * stepLow, 0.0, f32(h - 1));
+        }
+      }
+      let adv0 = sampleBilinearRaw(0, ax, ay, w, h);
+      let lowDir = select(vec2<f32>(1.0, 0.0), vLowCenter / max(speedLow, 1.0e-4), speedLow > 0.04);
+      let crossStep = vec2<f32>(lowDir.y, lowDir.x);
+      let advM = sampleBilinearRaw(0, ax - crossStep.x, clamp(ay - crossStep.y, 0.0, f32(h - 1)), w, h);
+      let advP = sampleBilinearRaw(0, ax + crossStep.x, clamp(ay + crossStep.y, 0.0, f32(h - 1)), w, h);
+      let advSharp = clamp(
+        adv0 + (adv0 - 0.5 * (advM + advP)) * 0.38,
+        min(adv0, min(advM, advP)),
+        max(adv0, max(advM, advP)),
+      );
+      let advBlend = clamp(
+        0.86 * speedGate * (1.0 - max(wVertCenter, 0.0) * 0.40) * (1.0 - dryProtect) * polarAdvFade,
+        0.0,
+        0.86,
+      );
+      px = vec4<f32>(
+        mix(px.x, advSharp.x, advBlend),
+        mix(px.y, advSharp.y, advBlend * 0.65),
+        mix(px.z, advSharp.z, advBlend * 0.65),
+        mix(px.w, advSharp.w, advBlend * 0.75),
+      );
+      // 5-step polar-tapered RK2 upwind backtrace along 250 hPa upper jet -(u_upper, v_upper).
+      let vUppCenter = (px2.xy - vec2<f32>(0.5)) * 2.083;
+      let speedUpp = length(vUppCenter);
+      let speedUppGate = smoothstep(0.06, 0.32, speedUpp);
+      let stepUpp = 4.8 * polarAdvFade * (1.0 - dryProtect * 0.65) * speedUppGate;
+      var ux = f32(x);
+      var uy = f32(y);
+      if (stepUpp > 0.01) {
+        for (var s: i32 = 0; s < 5; s = s + 1) {
+          let invCosA = 1.0 / max(cos((0.5 - (uy + 0.5) / f32(h)) * PI), 0.22);
+          let uA = (sampleBilinearRaw(2, ux, uy, w, h).xy - vec2<f32>(0.5)) * 2.083;
+          let mx = ux - uA.x * (0.5 * stepUpp * invCosA);
+          let my = clamp(uy + uA.y * (0.5 * stepUpp), 0.0, f32(h - 1));
+          let invCosM = 1.0 / max(cos((0.5 - (my + 0.5) / f32(h)) * PI), 0.22);
+          let uM = (sampleBilinearRaw(2, mx, my, w, h).xy - vec2<f32>(0.5)) * 2.083;
+          ux = ux - uM.x * (stepUpp * invCosM);
+          uy = clamp(uy + uM.y * stepUpp, 0.0, f32(h - 1));
+        }
+      }
+      let adv2 = sampleBilinearRaw(2, ux, uy, w, h);
+      let cirrusBlend = clamp(0.76 * speedUppGate * (1.0 - dryProtect * 0.65) * polarAdvFade, 0.0, 0.76);
+      px2 = vec4<f32>(
+        px2.x,
+        px2.y,
+        mix(px2.z, max(px2.z * 0.85, adv2.z), advBlend * 0.55),
+        mix(px2.w, max(px2.w * 0.78, adv2.w * 0.96), cirrusBlend),
+      );
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 0, px);
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 1, px1);
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 2, px2);
+      return;
+    }
+    textureStore(finalWeatherOut, vec2<i32>(x, y), 0, px);
+    if (hasLayer1) {
+      let px1 = textureLoad(rawWeatherIn, vec2<i32>(x, y), 1, 0);
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 1, px1);
+    }
     return;
   }
 
-  // Full-circumference reduction near poles (> ~84.8 deg) guarantees smooth cap.
+  // Full-circumference reduction near poles (> ~84.8 deg) guarantees smooth cap;
+  // Layer 1 & Layer 2 tangent wind vectors damp cleanly to neutral (0.5, 0.5).
   if (latAbs >= 1.48 || filterWidth >= w) {
     var capAccum = vec4<f32>(0.0);
+    var capAccum1 = vec4<f32>(0.0);
+    var capAccum2 = vec4<f32>(0.0);
     let taps = 64;
     let stepF = f32(w) / f32(taps);
     for (var k: i32 = 0; k < taps; k = k + 1) {
       let sx = wrapIndex(i32(floor(f32(k) * stepF)), w);
-      capAccum += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 0);
+      capAccum += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 0, 0);
+      if (hasLayer1) {
+        capAccum1 += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 1, 0);
+      }
+      if (hasLayer2) {
+        capAccum2 += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 2, 0);
+      }
     }
-    textureStore(finalWeatherOut, vec2<i32>(x, y), capAccum / f32(taps));
+    textureStore(finalWeatherOut, vec2<i32>(x, y), 0, capAccum / f32(taps));
+    if (hasLayer1) {
+      let avg1 = capAccum1 / f32(taps);
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 1, vec4<f32>(0.5, 0.5, avg1.z, avg1.w));
+    }
+    if (hasLayer2) {
+      let avg2 = capAccum2 / f32(taps);
+      textureStore(finalWeatherOut, vec2<i32>(x, y), 2, vec4<f32>(0.5, 0.5, avg2.z, avg2.w));
+    }
     return;
   }
 
@@ -408,11 +665,32 @@ fn applyPolarLowPass(@builtin(global_invocation_id) gid: vec3<u32>) {
   let halfSpan = f32(min(filterWidth, w)) * 0.5;
   let tapCount = min(filterWidth, 64);
   var accum = vec4<f32>(0.0);
+  var accum1 = vec4<f32>(0.0);
+  var accum2 = vec4<f32>(0.0);
   for (var k: i32 = 0; k < tapCount; k = k + 1) {
     let frac = (f32(k) + 0.5) / f32(tapCount) - 0.5;
     let dx = i32(round(frac * halfSpan * 2.0));
     let sx = wrapIndex(x + dx, w);
-    accum += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 0);
+    accum += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 0, 0);
+    if (hasLayer1) {
+      accum1 += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 1, 0);
+    }
+    if (hasLayer2) {
+      accum2 += textureLoad(rawWeatherIn, vec2<i32>(sx, y), 2, 0);
+    }
   }
-  textureStore(finalWeatherOut, vec2<i32>(x, y), accum / f32(max(tapCount, 1)));
+  textureStore(finalWeatherOut, vec2<i32>(x, y), 0, accum / f32(max(tapCount, 1)));
+  let vecKeep = 1.0 - smoothstep(1.36, 1.48, latAbs);
+  if (hasLayer1) {
+    let px1Raw = textureLoad(rawWeatherIn, vec2<i32>(x, y), 1, 0);
+    let avg1 = accum1 / f32(max(tapCount, 1));
+    let dampFlow = mix(vec2<f32>(0.5), px1Raw.xy, vecKeep);
+    textureStore(finalWeatherOut, vec2<i32>(x, y), 1, vec4<f32>(dampFlow.x, dampFlow.y, avg1.z, avg1.w));
+  }
+  if (hasLayer2) {
+    let px2Raw = textureLoad(rawWeatherIn, vec2<i32>(x, y), 2, 0);
+    let avg2 = accum2 / f32(max(tapCount, 1));
+    let dampUpp = mix(vec2<f32>(0.5), px2Raw.xy, vecKeep);
+    textureStore(finalWeatherOut, vec2<i32>(x, y), 2, vec4<f32>(dampUpp.x, dampUpp.y, avg2.z, avg2.w));
+  }
 }

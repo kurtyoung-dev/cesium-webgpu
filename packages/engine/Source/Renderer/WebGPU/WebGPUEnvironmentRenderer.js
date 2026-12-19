@@ -2361,6 +2361,14 @@ function _packMoonUniforms(
   // The shared packer leaves the .w slot of sunDirMC (offset 59) at zero.
   // The Moon shader uses that slot for the `onlySunLighting` flag.
   ud[59] = moon.onlySunLighting === false ? 0.0 : 1.0;
+  // The shared packer leaves the .w slot of sceneLightDirMC (offset 63, byte 252)
+  // at zero. In unified linear HDR, supply luminous lunar disc radiance gain so
+  // the full moon shines as a crisp silver-white HDR disc under AgX; 0.0 in SDR
+  // keeps the legacy display-referred output byte-identical.
+  ud[63] =
+    frameState.unifiedLinearHdr === true && frameState.highDynamicRange === true
+      ? 5.5
+      : 0.0;
 
   // Moon-specific uniforms, offsets 64..79.
   const moonDirWC = frameState.moonDirectionWC;

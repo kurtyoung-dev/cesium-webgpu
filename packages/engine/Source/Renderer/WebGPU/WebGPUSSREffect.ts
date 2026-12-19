@@ -32,6 +32,18 @@
  */
 import SSRShaderWGSL from "../../Shaders/WebGPU/PostProcess/ScreenSpaceReflections.js";
 import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+
+const ssrModuleCaches = new WeakMap<GPUDevice, WebGPUShaderModuleCache>();
+function getSsrModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+  let c = ssrModuleCaches.get(device);
+  if (!c) {
+    c = new WebGPUShaderModuleCache(device);
+    ssrModuleCaches.set(device, c);
+  }
+  return c;
+}
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -189,10 +201,13 @@ function initializeSSRPipeline(
   // the entire ray-march + reconstruction in f32 (precision-critical) and
   // only narrows the final color blend, so output stays f32-identical
   // within tolerance. Default path (useShaderF16 false) is byte-identical.
-  const shaderModule = device.createShaderModule({
-    label: useShaderF16 ? "SSR shader (f16)" : "SSR shader",
-    code: resolvePostProcessF16Source(SSRShaderWGSL, useShaderF16),
-  });
+  const shaderModule = getSsrModuleCache(device).getOrCreate(
+    ShaderSourceId.VOLUMETRIC_FOG_COMPOSITE,
+    resolvePostProcessF16Source(SSRShaderWGSL, useShaderF16),
+    0,
+    useShaderF16 ? "SSR shader (f16)" : "SSR shader",
+    useShaderF16 ? 0x53535231 : 0x53535230,
+  );
 
   const epoch = ++cache.pipelineEpoch;
   cache.pipeline = null;
@@ -502,9 +517,13 @@ export function executeSSR(
     context as unknown as { _currentCommandEncoder?: GPUCommandEncoder }
   )._currentCommandEncoder;
   const useMain = !!mainEncoder;
+  const timestampProvider =
+    useMain && typeof context.withRenderPassTimestamps === "function"
+      ? context
+      : undefined;
   const encoder =
     mainEncoder ?? device.createCommandEncoder({ label: "SSR (orphan)" });
-  const pass = encoder.beginRenderPass({
+  const ssrPassDesc: GPURenderPassDescriptor = {
     label: "SSR pass",
     colorAttachments: [
       {
@@ -514,7 +533,10 @@ export function executeSSR(
         storeOp: "store",
       },
     ],
-  });
+  };
+  const pass = encoder.beginRenderPass(
+    timestampProvider?.withRenderPassTimestamps?.(ssrPassDesc) ?? ssrPassDesc,
+  );
   pass.setPipeline(cache.pipeline!);
   pass.setBindGroup(0, bindGroup);
   pass.draw(3);
@@ -539,6 +561,7 @@ export function executeSSR(
       armLog ? encNF![1] : 0.0,
       halfRes ? colorTextureView : null,
       usTyped?.hasPreviousView === false,
+      timestampProvider,
     );
   }
   if (!useMain) {

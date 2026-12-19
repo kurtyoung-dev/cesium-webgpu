@@ -12,10 +12,36 @@ import {
   EncodedCartesian3,
   Matrix4,
 } from "@cesium/core";
+import {
+  consumeSolarBakeRequest,
+  isSolarBakePaced,
+  solarDirectionChanged,
+} from "./WebGPUSkyLutDirection.js";
 import Pass from "../Pass.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import SkyAtmosphereWGSL from "../../Shaders/WebGPU/Environment/SkyAtmosphere.js";
+import {
+  moonSkyViewCosine,
+  packSkyMoonlight,
+  resolveTopocentricMoonDirection,
+} from "./WebGPULunarLighting.js";
+const _scratchTopocentricMoonDir = new Cartesian3();
+function getSkyMoonDirection(frameState) {
+  const r = resolveTopocentricMoonDirection(
+    frameState,
+    _scratchTopocentricMoonDir,
+  );
+  return defined(r) &&
+    typeof r.x === "number" &&
+    Number.isFinite(r.x) &&
+    typeof r.y === "number" &&
+    Number.isFinite(r.y) &&
+    typeof r.z === "number" &&
+    Number.isFinite(r.z)
+    ? r
+    : frameState.moonDirectionWC;
+}
 import { resolveSkyDynamicLighting } from "./WebGPUAtmosphereUniforms.js";
 import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
 // Scene-framebuffer target helper.
@@ -311,6 +337,7 @@ function updateSkyViewObserver(
   sunDir,
   perfMgr,
   rebakePacing,
+  fastSky = false,
 ) {
   const position = frameState.camera?.positionWC;
   const magnitude = position
@@ -324,29 +351,56 @@ function updateSkyViewObserver(
         magnitude
       : sunDir.z;
   // The sky-view bake depends on observer-relative sun elevation, even when
-  // the world-space sun has not moved.
+  // the world-space sun has not moved. At twilight on the fast Hillaire sky,
+  // update whenever the local Sun moves by ~1/16 of its apparent radius.
+  const twilight =
+    fastSky &&
+    cache.hillaireIntegratedMs === true &&
+    Math.abs(sunCosZenith) < 0.15;
   if (rebakePacing) {
-    // Under `skyAtmosphere.lutRebakePacing` the threshold widens to 0.012
-    // (about 0.7 degrees) and warm tables re-bake at most once every 100 ms,
-    // so a fast clock does not re-bake every table on every frame.
+    const threshold = twilight ? 0.00465 / 16 : 0.012;
     const nowMs =
       typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dtSinceLast =
+      cache.lutReady === true && typeof cache.lastLutDispatchMs === "number"
+        ? nowMs - cache.lastLutDispatchMs
+        : Infinity;
+    const deltaZenith =
+      cache.lastSkyViewSunCosZenith === undefined
+        ? Infinity
+        : Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith);
+    // Single-step twilight tests remain immediate; only sustained fast-clock
+    // thrash (>= 3 consecutive < 50 ms twilight frames with small < 0.03 steps)
+    // engages the 100 ms pace floor.
+    if (
+      twilight &&
+      dtSinceLast < 50.0 &&
+      deltaZenith > threshold &&
+      deltaZenith < 0.03
+    ) {
+      cache._rapidTwilightFrames = (cache._rapidTwilightFrames ?? 0) + 1;
+    } else if (!twilight || dtSinceLast >= 120.0 || deltaZenith >= 0.03) {
+      cache._rapidTwilightFrames = 0;
+    }
+    const sustainedTwilightThrash =
+      twilight && (cache._rapidTwilightFrames ?? 0) >= 3 && deltaZenith < 0.03;
     const lutPacedReady =
+      (!twilight || sustainedTwilightThrash) &&
       cache.lutReady === true &&
       typeof cache.lastLutDispatchMs === "number" &&
       nowMs - cache.lastLutDispatchMs < 100.0;
     if (
       cache.lastSkyViewSunCosZenith === undefined ||
-      (!lutPacedReady &&
-        Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith) > 0.012)
+      (!lutPacedReady && deltaZenith > threshold)
     ) {
       perfMgr.invalidateAtmosphereLUT();
     }
     return sunCosZenith;
   }
+  const threshold = twilight ? 0.00465 / 16 : 0.002;
   if (
     cache.lastSkyViewSunCosZenith === undefined ||
-    Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith) > 0.002
+    Math.abs(cache.lastSkyViewSunCosZenith - sunCosZenith) > threshold
   ) {
     perfMgr.invalidateAtmosphereLUT();
   }
@@ -427,41 +481,40 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
   // particular tick source.
   const sunDir = defined(frameState.sunDirectionWC)
     ? frameState.sunDirectionWC
-    : new Cartesian3(0, 0, 1);
+    : Cartesian3.UNIT_Z;
   const cloudsActive = volumetricCloudsActive(context, frameState);
   // `skyAtmosphere.lutRebakePacing` selects the paced re-bake policy. Off, the
   // observer-relative invalidation applies only under a cloud deck, the sun and
   // moon thresholds are 0.9999 and no clock is read.
   const rebakePacing = skyAtmosphere.lutRebakePacing === true;
+  const hillaireModeNow =
+    skyAtmosphere.hillaireLut === true &&
+    skyAtmosphere.useScatteringLut === true &&
+    skyAtmosphere.multipleScattering === true &&
+    typeof perfMgr.dispatchAtmosphereHillaireLUT === "function";
   const skyViewObserverActive =
     cloudsActive ||
     (rebakePacing &&
       (frameState.oceanFftActive === true ||
         skyAtmosphere.useScatteringLut === true));
   const observerSunCosZenith = skyViewObserverActive
-    ? updateSkyViewObserver(cache, frameState, sunDir, perfMgr, rebakePacing)
+    ? updateSkyViewObserver(
+        cache,
+        frameState,
+        sunDir,
+        perfMgr,
+        rebakePacing,
+        hillaireModeNow,
+      )
     : undefined;
-  const last = cache.lastSunDirection;
-  let nowLutMs = 0.0;
-  let sunPaced = false;
-  if (rebakePacing) {
-    nowLutMs =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
-    sunPaced =
-      cache.lutReady === true &&
-      typeof cache.lastLutDispatchMs === "number" &&
-      nowLutMs - cache.lastLutDispatchMs < 100.0;
-  }
-  const sunDotThreshold = rebakePacing ? 0.9995 : 0.9999;
-  if (!last) {
-    cache.lastSunDirection = Cartesian3.clone(sunDir, new Cartesian3());
+  const nowLutMs = rebakePacing
+    ? typeof performance !== "undefined"
+      ? performance.now()
+      : Date.now()
+    : 0.0;
+  const sunPaced = rebakePacing && isSolarBakePaced(cache, nowLutMs);
+  if (solarDirectionChanged(cache, sunDir, sunPaced, rebakePacing)) {
     perfMgr.invalidateAtmosphereLUT();
-  } else if (!sunPaced) {
-    const dot = last.x * sunDir.x + last.y * sunDir.y + last.z * sunDir.z;
-    if (dot < sunDotThreshold) {
-      Cartesian3.clone(sunDir, last);
-      perfMgr.invalidateAtmosphereLUT();
-    }
   }
 
   // Track moon-direction changes with the same threshold as the sun. The moon
@@ -493,11 +546,6 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
   // The two table-bake switches are bake inputs too: a flip re-bakes.
   const followSkyNow = skyAtmosphere.lutFollowsAtmosphereCoefficients === true;
   const extendedBakeNow = skyAtmosphere.lutExtendedScattering === true;
-  const hillaireModeNow =
-    skyAtmosphere.hillaireLut === true &&
-    skyAtmosphere.useScatteringLut === true &&
-    skyAtmosphere.multipleScattering === true &&
-    typeof perfMgr.dispatchAtmosphereHillaireLUT === "function";
   const rShNow =
     skyAtmosphere.atmosphereRayleighScaleHeight ??
     DEFAULT_RAYLEIGH_SCALE_HEIGHT;
@@ -550,7 +598,30 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     }
   }
 
-  if (enableDualLight && defined(moonDir)) {
+  const moonViewMode =
+    hillaireModeNow && typeof perfMgr.dispatchMoonSkyView === "function";
+  const moonHeight = Math.max(
+    0,
+    frameState.camera?.positionCartographic?.height ?? 0,
+  );
+  const moonCosine = moonViewMode
+    ? moonSkyViewCosine(
+        frameState,
+        frameState.camera?.positionWC,
+        observerSunCosZenith,
+        moonHeight,
+        Cartesian3.minimumComponent(
+          (skyAtmosphere._ellipsoid || Ellipsoid.WGS84).radii,
+        ),
+      )
+    : undefined;
+  if (cache.moonViewMode !== moonViewMode) {
+    cache.moonViewMode = moonViewMode;
+    cache.moonViewTexture = undefined;
+    perfMgr.invalidateMoonAtmosphereLUT();
+  }
+
+  if (!moonViewMode && enableDualLight && defined(moonDir)) {
     const lastMoon = cache.lastMoonDirection;
     // Paced, the moon tables wait 250 ms between re-bakes and are left alone
     // in bright daylight; otherwise they follow the moon at the sun's
@@ -651,16 +722,40 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     cache.lutSkyViewView = skyViewView;
   }
 
-  // If the LUT is dirty (first frame, or sun direction moved), dispatch
-  // the compute pass on a one-shot encoder. We feed it the same scattering
-  // constants we'd otherwise use in the ray march so the LUT and the
-  // fallback path agree. Once `useLut` flips on, the fragment shader
-  // shortcuts to a single texture sample. If the enabled moon LUT is also
-  // dirty, use the same encoder to avoid another queue submission.
-  const sunDirty = perfMgr.shouldRecomputeAtmosphereLUT();
+  // Both light bakes share one encoder and one queue submission.
+  const sunDirty = consumeSolarBakeRequest(
+    perfMgr,
+    skyAtmosphere.multipleScattering === true && !hillaireModeNow,
+    res.multipleScatterWritten,
+    perfMgr._atmosphereLutResources ?? undefined,
+  );
+  const wantMoonView = defined(moonCosine);
+  if (wantMoonView) {
+    const zenithTolerance = Math.abs(moonCosine) < 0.15 ? 0.00465 / 16 : 0.002;
+    const dMoonZenith = Math.abs(moonCosine - cache.moonViewZenith);
+    const dMoonHeight = Math.abs(moonHeight - cache.moonViewHeight);
+    const moonViewImmediate =
+      sunDirty ||
+      res.moonInscatterView !== cache.moonViewTexture ||
+      !Number.isFinite(dMoonZenith) ||
+      dMoonZenith > 0.03 ||
+      dMoonHeight > 50;
+    const moonViewPaced =
+      rebakePacing &&
+      !moonViewImmediate &&
+      typeof cache.lastMoonDispatchMs === "number" &&
+      nowLutMs - cache.lastMoonDispatchMs < 180.0;
+    if (
+      moonViewImmediate ||
+      (!moonViewPaced && dMoonZenith > zenithTolerance)
+    ) {
+      perfMgr.invalidateMoonAtmosphereLUT();
+    }
+  } else {
+    cache.moonViewTexture = undefined;
+  }
   const moonDirty =
-    enableDualLight &&
-    defined(moonDir) &&
+    (moonViewMode ? wantMoonView : enableDualLight && defined(moonDir)) &&
     perfMgr.shouldRecomputeMoonAtmosphereLUT();
 
   if (sunDirty || moonDirty) {
@@ -837,7 +932,12 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
           sunOk &&
           typeof perfMgr.dispatchAtmosphereExtendedLUT === "function"
         ) {
-          extOk = perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
+          // Only a sampled sky view retries a cold-start miss.
+          extOk = perfMgr.dispatchAtmosphereExtendedLUT(
+            encoder,
+            device,
+            skyAtmosphere.useScatteringLut === true,
+          );
         }
       }
       // A failed bake is retried only while clouds are active; the base sky
@@ -848,36 +948,58 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     }
 
     if (moonDirty) {
-      // The moon dispatch reuses the same compute kernel; only the
-      // direction (and the per-light params buffer it writes into)
-      // differs. Rayleigh / Mie / scale heights stay identical because
-      // the scattering medium is the same atmosphere — only the source
-      // light direction changes.
-      const moonOk = perfMgr.dispatchAtmosphereLUT(
-        encoder,
-        device,
-        {
-          innerRadius,
-          outerRadius,
-          rayleighScaleHeight,
-          mieScaleHeight,
-          mieAnisotropy,
-          intensity,
-          rayleighCoefficient,
-          mieCoefficient,
-          sunDirection: [moonDir.x, moonDir.y, moonDir.z],
-          // Use the same ozone extinction for the moon LUT.
-          ozoneCoefficient,
-          observerAltitude,
-          groundAlbedo,
-          improvedMiePhase,
-          sphericalMultiScatter,
-          rayleighDepolarization,
-        },
-        "moon",
-      );
-      if (cloudsActive && !moonOk) {
-        perfMgr.invalidateMoonAtmosphereLUT?.();
+      let moonOk;
+      if (wantMoonView) {
+        const topo = getSkyMoonDirection(frameState);
+        moonOk =
+          sunOk &&
+          extOk &&
+          perfMgr.dispatchMoonSkyView(
+            encoder,
+            device,
+            [topo.x, topo.y, topo.z],
+            moonCosine,
+            moonHeight,
+          );
+        cache.moonViewTexture = moonOk ? res.moonInscatterView : undefined;
+        if (moonOk) {
+          cache.moonViewZenith = moonCosine;
+          cache.moonViewHeight = moonHeight;
+        }
+      } else {
+        moonOk = perfMgr.dispatchAtmosphereLUT(
+          encoder,
+          device,
+          {
+            innerRadius,
+            outerRadius,
+            rayleighScaleHeight,
+            mieScaleHeight,
+            mieAnisotropy,
+            intensity,
+            rayleighCoefficient,
+            mieCoefficient,
+            sunDirection: [moonDir.x, moonDir.y, moonDir.z],
+            // Use the same ozone extinction for the moon LUT.
+            ozoneCoefficient,
+            observerAltitude,
+            groundAlbedo,
+            improvedMiePhase,
+            sphericalMultiScatter,
+            rayleighDepolarization,
+          },
+          "moon",
+        );
+      }
+      if (!moonOk) {
+        // Retry a failed cloud or lunar sky view. The legacy sky alone
+        // waits for the next light change.
+        if (cloudsActive || wantMoonView) {
+          perfMgr.invalidateMoonAtmosphereLUT?.();
+        }
+      } else if (rebakePacing) {
+        cache.lastMoonDispatchMs =
+          typeof performance !== "undefined" ? performance.now() : Date.now();
       }
     }
 
@@ -900,12 +1022,19 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     // Without clouds the sun bake's own result publishes, as on the base path.
     if (cloudsActive ? sunDirty && sunComplete : sunOk) {
       cache.lutReady = true;
-      if (rebakePacing) {
-        cache.lastLutDispatchMs =
-          typeof performance !== "undefined" ? performance.now() : Date.now();
-      }
-      if (skyViewObserverActive) {
-        cache.lastSkyViewSunCosZenith = sunCosZenith;
+      // A Moon-only update leaves both the solar clock and its observer
+      // elevation at the last successful solar dispatch.
+      if (sunDirty) {
+        if (rebakePacing) {
+          // The observer can force a solar bake before the direction hold
+          // expires. Compare the next turn with the light actually baked.
+          Cartesian3.clone(sunDir, cache.lastSunDirection);
+          cache.lastLutDispatchMs =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+        }
+        if (skyViewObserverActive) {
+          cache.lastSkyViewSunCosZenith = sunCosZenith;
+        }
       }
     }
   }
@@ -928,6 +1057,10 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     useLut: cache.lutReady === true,
     msReady,
     skyViewReady,
+    moonSkyViewReady:
+      wantMoonView &&
+      defined(cache.moonViewTexture) &&
+      cache.moonViewTexture === res.moonInscatterView,
     hillaireIntegratedMs: cache.hillaireIntegratedMs === true,
   };
 }
@@ -946,6 +1079,7 @@ function packUniforms(
   improvedMiePhase = false,
   dualLightInline = false,
   ozoneEnabled = false,
+  moonSkyViewReady = false,
 ) {
   const camera = frameState.camera;
 
@@ -1058,7 +1192,7 @@ function packUniforms(
       ? sceneLightWC
       : defined(frameState.sunDirectionWC)
         ? frameState.sunDirectionWC
-        : new Cartesian3(0, 0, 1);
+        : Cartesian3.UNIT_Z;
   uniformData[28] = sunDir.x;
   uniformData[29] = sunDir.y;
   uniformData[30] = sunDir.z;
@@ -1175,7 +1309,7 @@ function packUniforms(
   // Use positive z before a moon update so the shader never reads
   // uninitialized vector data.
   const moonDir = defined(frameState.moonDirectionWC)
-    ? frameState.moonDirectionWC
+    ? (getSkyMoonDirection(frameState) ?? { x: 0, y: 0, z: 1 })
     : { x: 0, y: 0, z: 1 };
   uniformData[56] = moonDir.x;
   uniformData[57] = moonDir.y;
@@ -1260,37 +1394,17 @@ function packUniforms(
   uniformData[106] = ozoneCoef.z;
   uniformData[107] = rayleighDepolarization;
 
-  // moonLightDirWC @108 (+ pad @111). The moon direction for the inline
-  // dual-light march. Reuse the same frameState.moonDirectionWC the LUT
-  // dual-light path used; safe (0,0,1) placeholder before Moon.update ticks.
-  const moonDirInline = defined(frameState.moonDirectionWC)
-    ? frameState.moonDirectionWC
-    : { x: 0, y: 0, z: 1 };
-  uniformData[108] = moonDirInline.x;
-  uniformData[109] = moonDirInline.y;
-  uniformData[110] = moonDirInline.z;
+  packSkyMoonlight(
+    uniformData,
+    frameState,
+    useSkyViewLut && dynamicLighting === 2,
+    dualLightInline,
+    moonSkyViewReady,
+  );
   uniformData[111] =
     typeof skyAtmosphere.milkyWayIntensity === "number"
       ? skyAtmosphere.milkyWayIntensity
       : 0.0;
-
-  // `moonControl` at offset 112 packs phase fraction, intensity scale, and two
-  // reserved values. The inline gate ignores it when disabled. Since the moon
-  // march already uses full atmosphere light intensity, its scale is the
-  // fraction of daytime sky shown as moonglow. The 0.12 fallback remains
-  // visible after 8-bit output quantization and can be overridden by
-  // atmospheric lighting.
-  const acMoon =
-    frameState.atmosphericConditions &&
-    frameState.atmosphericConditions.lighting
-      ? frameState.atmosphericConditions.lighting
-      : undefined;
-  uniformData[112] = dualLightInline
-    ? (frameState.moonPhaseFraction ?? 1.0)
-    : 0.0;
-  uniformData[113] = acMoon?.moonIntensity ?? 0.12;
-  uniformData[114] = 0.0;
-  uniformData[115] = 0.0;
 
   // `eclipseControl` at offset 116 carries the horizon-twilight gain. Both
   // backends read the value refreshed by `SkyAtmosphere.update`; zero skips the
@@ -1555,6 +1669,7 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
     improvedMiePhase,
     dualLightInline,
     ozoneEnabled,
+    lutInfo.moonSkyViewReady,
   );
   device.queue.writeBuffer(
     cache.uniformBuffer.buffer,

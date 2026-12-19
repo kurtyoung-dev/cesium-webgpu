@@ -361,7 +361,7 @@ function assertRefractionAndBackdropOpacity(surfaceSrc = WGSL_SURFACE) {
   assert.equal(fallbackCenter.w, 1.0);
 }
 
-test("2. W3-ALPHA: Beer-Lambert seabed refraction, foreground silhouette rejection, and 0.28 fallbackAlpha floor on missing backdrop", () => {
+test("2. W3-ALPHA: Beer-Lambert seabed refraction, foreground silhouette rejection, and 0.16 fallbackAlpha floor on missing backdrop", () => {
   assertRefractionAndBackdropOpacity();
 });
 
@@ -1436,8 +1436,8 @@ test("9. W3-D8: BEHAVIOURAL MUTANTS fail with AssertionError (capture not scoped
   await rejectsAssert(() =>
     sceneScenarios(
       exactlyOnce(
-        "host._captureRefractionScene(config);\n      } finally {",
-        "host._captureRefractionScene(config);\n        host._captureRefractionScene(config);\n      } finally {",
+        "host._captureRefractionScene(config);\n        } finally {",
+        "host._captureRefractionScene(config);\n          host._captureRefractionScene(config);\n        } finally {",
       ),
     ),
   );
@@ -3358,7 +3358,11 @@ async function runSelectedGlobeFrame(
   });
   state.module = result.module;
   state.frameState = result.frameState;
-  return { ...result, drawn: drawn.map((command) => command.pipeline) };
+  return {
+    ...result,
+    commands: drawn,
+    drawn: drawn.map((command) => command.pipeline),
+  };
 }
 
 // A rewrite of a real engine file, as the bundler's override takes it; an anchor
@@ -3403,28 +3407,6 @@ const RECORD_MUTANTS = {
         text,
         '    entry.pipeline &&\n    GLOBE_SEA_LID_TOPOLOGIES.has(\n      entry.descriptor?.primitive?.topology ?? "triangle-list",\n    ) &&\n    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY &&\n',
         "    entry.pipeline &&\n",
-      ),
-  ),
-  // The depth-only front-face pre-pass dropped from the record.
-  P1: engineMutant(
-    "WebGPUGlobeWaterAndMaterialBindGroups.ts",
-    "P1 the front-face pre-pass note unreachable",
-    (text) =>
-      replaceOnce(
-        text,
-        "      if (host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
-        "      if (false && host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
-      ),
-  ),
-  // The depth-only back-face pre-pass dropped from the record.
-  P2: engineMutant(
-    "WebGPUGlobeWaterAndMaterialBindGroups.ts",
-    "P2 the back-face pre-pass note unreachable",
-    (text) =>
-      replaceOnce(
-        text,
-        "      if (host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
-        "      if (false && host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
       ),
   ),
   // The exclusion the first-pass record once carried: a translucent globe's
@@ -3638,133 +3620,115 @@ test("29. F1: through the real tile build, pipeline selection, stamp and mark, a
   );
 });
 
-async function assertTranslucentRecordFollowsPrePass(overrides = []) {
-  for (const backFaceTranslucent of [false, true]) {
-    const prePass = backFaceTranslucent
-      ? "depthOnlyBackFace"
-      : "depthOnlyFrontFace";
-    const side = backFaceTranslucent
-      ? "translucent back face"
-      : "opaque back face";
+function assertGlobeFaces(frame, translucent, backEnhanced, frontEnhanced) {
+  const { commands, drawn } = frame;
+  assert.equal(commands.length, backEnhanced === null ? 1 : 2);
+  assert.ok(drawn.every((p) => !p.label.includes("depthOnly")));
+  if (backEnhanced !== null) {
+    const back = commands[0];
+    assert.ok(
+      back.pipeline.label.includes(
+        translucent ? "translucentBackFace" : "opaqueBackFace",
+      ),
+    );
+    assert.equal(back.pipeline.label.includes("enhOcean"), backEnhanced);
+    assert.equal(back.pipeline.depthWriteEnabled, !translucent);
+    assert.equal(back.globeOpaqueBackFace === true, !translucent);
+    assert.equal(back.globeTranslucentOrder, translucent ? 0 : undefined);
+  }
+  const front = commands.at(-1);
+  assert.ok(front.pipeline.label.includes(", blend"));
+  assert.doesNotMatch(front.pipeline.label, /BackFace/);
+  assert.equal(front.pipeline.label.includes("enhOcean"), frontEnhanced);
+  assert.equal(front.pipeline.depthWriteEnabled, false);
+  assert.equal(front.globeTranslucentOrder, 1);
+}
+
+async function checkEmittedGlobeFaces(overrides = []) {
+  for (const translucent of [false, true]) {
+    const marker = translucent ? "translucentBackFace" : "opaqueBackFace";
     const setup = (fs) => {
       fs.globeTranslucencyState = {
         translucent: true,
-        _backFaceTranslucent: backFaceTranslucent,
+        _backFaceTranslucent: translucent,
       };
     };
-    const classicOnly = (name) => !name.includes("enhOcean");
-    const labels = (r) => r.drawn.map((p) => p.label);
-    const drawnWith = (r, marker) =>
-      labels(r).filter((label) => label.includes(marker));
-
-    // Frame 31: the enhanced ocean off; the classic pipelines compiled.
-    const state = { overrides, central: makeCentralPipelineCache(classicOnly) };
-    const f31 = await runSelectedGlobeFrame(state, 31, {
-      setup,
-      provider: CLASSIC_PROVIDER,
-      globe: { hasWaterMask: true },
-    });
+    const classic = (name) => !name.includes("enhOcean");
+    const warm = async (number) => {
+      const state = { overrides, central: makeCentralPipelineCache(classic) };
+      const frame = await runSelectedGlobeFrame(state, number, {
+        setup,
+        provider: CLASSIC_PROVIDER,
+        globe: { hasWaterMask: true },
+      });
+      assertGlobeFaces(frame, translucent, false, false);
+      return state;
+    };
+    const pendingBack = (name) => classic(name) || !name.includes(marker);
+    const state = await warm(31);
+    state.central.compiled = pendingBack;
+    const mixed = await runSelectedGlobeFrame(state, 32, { setup });
+    assertGlobeFaces(mixed, translucent, false, true);
     assert.equal(
-      drawnWith(f31, prePass).length,
-      1,
-      `${side} frame 31: the tile draws its classic pre-pass`,
+      mixed.oceanObservedDepth,
+      translucent ? "globe" : NO_SURFACE_STATE,
+      "pending " + marker + " with enhanced front",
     );
+    if (!translucent) assert.deepEqual(mixed.snapshotCopies, []);
 
-    // Frame 32: the provider turns the enhanced ocean on, so the real flip
-    // stashes the classic pipelines; the enhanced colour passes are compiled
-    // and the enhanced pre-pass still compiles.
-    state.central.compiled = (name) =>
-      classicOnly(name) || !name.includes(prePass);
-    const f32 = await runSelectedGlobeFrame(state, 32, { setup });
-    assert.deepEqual(
-      drawnWith(f32, prePass).map((label) => label.includes("enhOcean")),
-      [false],
-      `${side} frame 32: the pre-pass draws its stashed classic pipeline`,
-    );
-    assert.ok(
-      labels(f32).some((label) => label.includes("blend, enhOcean")),
-      `${side} frame 32: the blend colour pass draws its resolved enhanced pipeline`,
-    );
-    assert.equal(
-      f32.oceanObservedDepth,
-      NO_SURFACE_STATE,
-      `F2 ${side} frame 32, the depth-only pre-pass on its stashed classic pipeline after the flip: the no-surface target`,
-    );
-    assert.deepEqual(f32.snapshotCopies, [], `F2 ${side} frame 32: no copy`);
-
-    // Frame 33: the pre-pass resolved.
     state.central.compiled = () => true;
-    const f33 = await runSelectedGlobeFrame(state, 33, { setup });
-    assert.deepEqual(
-      drawnWith(f33, prePass).map((label) => label.includes("enhOcean")),
-      [true],
-      `${side} frame 33: the pre-pass draws its enhanced pipeline`,
-    );
-    assert.equal(
-      f33.oceanObservedDepth,
-      "globe",
-      `F2 ${side} frame 33, the pre-pass resolved: the accumulated globe-pass depth`,
-    );
+    const ready = await runSelectedGlobeFrame(state, 33, { setup });
+    assertGlobeFaces(ready, translucent, true, true);
+    assert.equal(ready.oceanObservedDepth, "globe");
 
-    // Frames 34 and 35, another scene: the enhanced pre-pass resolves first
-    // and the blend colour pass, which writes no depth but is the tile's first
-    // pass, still draws its stashed classic pipeline.
-    const other = { overrides, central: makeCentralPipelineCache(classicOnly) };
-    await runSelectedGlobeFrame(other, 34, {
-      setup,
-      provider: CLASSIC_PROVIDER,
-      globe: { hasWaterMask: true },
-    });
-    other.central.compiled = (name) =>
-      classicOnly(name) || name.includes(prePass);
-    const f35 = await runSelectedGlobeFrame(other, 35, { setup });
-    assert.deepEqual(
-      drawnWith(f35, prePass).map((label) => label.includes("enhOcean")),
-      [true],
-      `${side} frame 35: the pre-pass draws its enhanced pipeline`,
-    );
-    assert.ok(
-      labels(f35).some(
-        (label) =>
-          label.includes(", blend,") &&
-          !label.includes("enhOcean") &&
-          !label.includes("translucentBackFace"),
-      ),
-      `${side} frame 35: the blend colour pass draws its stashed classic pipeline`,
-    );
+    const other = await warm(34);
+    other.central.compiled = (name) => classic(name) || name.includes(marker);
+    const pending = await runSelectedGlobeFrame(other, 35, { setup });
+    assertGlobeFaces(pending, translucent, true, false);
     assert.equal(
-      f35.oceanObservedDepth,
+      pending.oceanObservedDepth,
       NO_SURFACE_STATE,
-      `F2 ${side} frame 35, the pre-pass resolved and the blend colour pass, the tile's first pass, still classic: the no-surface target`,
+      "pending front with " + marker,
     );
-    assert.deepEqual(f35.snapshotCopies, [], `F2 ${side} frame 35: no copy`);
+    assert.deepEqual(pending.snapshotCopies, []);
+
+    const cold = { overrides, central: makeCentralPipelineCache(pendingBack) };
+    const absent = await runSelectedGlobeFrame(cold, 36, { setup });
+    assertGlobeFaces(absent, translucent, null, true);
+    assert.equal(absent.oceanObservedDepth, "globe");
   }
 }
 
-test("30. F2: for a translucent globe the record follows its first pass and the depth-only pre-pass that writes its depth: after a runtime flip of enableEnhancedOcean, a pre-pass on its stashed classic pipeline hands the ocean the no-surface target although the blend colour pass resolved, a blend colour pass on its stashed classic pipeline does too although the pre-pass resolved, and the accumulated depth once both resolved; with an opaque and a translucent back face; the front-face note made unreachable (P1), the back-face note made unreachable (P2) and the blend pass left out of the record (E1) each fail on their own frame", async () => {
-  await assertTranslucentRecordFollowsPrePass();
-  await assert.rejects(
-    () => assertTranslucentRecordFollowsPrePass(RECORD_MUTANTS.P1),
-    {
+test("30. F2 refraction follows the emitted globe faces across a live ocean tier flip", async () => {
+  await checkEmittedGlobeFaces();
+  for (const [label, anchor, replacement, message] of [
+    [
+      "P1 omit the depth-writing opaque back",
+      "        if (host._enhancedOceanEnabled) {\n          noteGlobeDepthPipeline(frameState, commands[i].pipeline);",
+      "        if (false) {\n          noteGlobeDepthPipeline(frameState, commands[i].pipeline);",
+      /pending opaqueBackFace with enhanced front/,
+    ],
+    [
+      "P2 record a non-depth-writing translucent back",
+      "        commands[i].globeTranslucentOrder = 0;",
+      "        commands[i].globeTranslucentOrder = 0;\n        noteGlobeDepthPipeline(frameState, commands[i].pipeline);",
+      /pending translucentBackFace with enhanced front/,
+    ],
+  ]) {
+    const mutant = engineMutant(
+      "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+      label,
+      (source) => replaceOnce(source, anchor, replacement),
+    );
+    await assert.rejects(() => checkEmittedGlobeFaces(mutant), {
       code: "ERR_ASSERTION",
-      message: /F2 opaque back face frame 32, the depth-only pre-pass/,
-    },
-  );
-  await assert.rejects(
-    () => assertTranslucentRecordFollowsPrePass(RECORD_MUTANTS.P2),
-    {
-      code: "ERR_ASSERTION",
-      message: /F2 translucent back face frame 32, the depth-only pre-pass/,
-    },
-  );
-  await assert.rejects(
-    () => assertTranslucentRecordFollowsPrePass(RECORD_MUTANTS.E1),
-    {
-      code: "ERR_ASSERTION",
-      message:
-        /F2 opaque back face frame 35, the pre-pass resolved and the blend colour pass, the tile's first pass, still classic/,
-    },
-  );
+      message,
+    });
+  }
+  await assert.rejects(() => checkEmittedGlobeFaces(RECORD_MUTANTS.E1), {
+    code: "ERR_ASSERTION",
+    message: /pending front with opaqueBackFace/,
+  });
 });
 
 async function assertOverdrawPassIsNotRecorded(overrides = []) {
@@ -4105,79 +4069,55 @@ test("34. The scene's own wireframe overlay (debugShowGlobeWireframe), through t
   );
 });
 
-async function assertTranslucentDebugViewsKeepTheSea(overrides = []) {
-  for (const backFaceTranslucent of [false, true]) {
-    const side = backFaceTranslucent
-      ? "translucent back face"
-      : "opaque back face";
-    const prePass = backFaceTranslucent
-      ? "depthOnlyBackFace"
-      : "depthOnlyFrontFace";
-    const setupFor = (view) => (fs) => {
-      fs.globeTranslucencyState = {
-        translucent: true,
-        _backFaceTranslucent: backFaceTranslucent,
-      };
-      setDebugView(fs, view);
-    };
-    for (const [view, fragmentEntry] of TERRAIN_DEBUG_VIEWS) {
-      const state = {
-        overrides,
-        central: makeCentralPipelineCache(() => true),
-      };
-      // Frame 40: no debug view; the blend colour pass and the depth-only
-      // pre-pass both on their resolved enhanced pipelines.
-      const f40 = await runSelectedGlobeFrame(state, 40, {
-        setup: setupFor(null),
-      });
-      assert.equal(
-        f40.drawn.filter((p) => p.label.includes(prePass)).length,
-        1,
-        `${side} ${view} control, frame 40: the tile draws its depth-only pre-pass`,
-      );
-      assert.equal(
-        f40.oceanObservedDepth,
-        "globe",
-        `${side} ${view} control, frame 40 with no debug view: the accumulated globe-pass depth`,
-      );
+test("35. B2 terrain debug views keep the sea across both emitted globe faces and restore refraction", async () => {
+  async function verify(overrides) {
+    for (const translucent of [false, true]) {
+      for (const [view, entry] of TERRAIN_DEBUG_VIEWS) {
+        const state = {
+          overrides,
+          central: makeCentralPipelineCache(() => true),
+        };
+        const frame = (number, mode) =>
+          runSelectedGlobeFrame(state, number, {
+            setup: (fs) => {
+              fs.globeTranslucencyState = {
+                translucent: true,
+                _backFaceTranslucent: translucent,
+              };
+              setDebugView(fs, mode);
+            },
+          });
+        const initial = await frame(40, null);
+        assertGlobeFaces(initial, translucent, true, true);
+        assert.equal(initial.oceanObservedDepth, "globe");
 
-      // Frame 41: the view on.
-      const f41 = await runSelectedGlobeFrame(state, 41, {
-        setup: setupFor(view),
-      });
-      assert.deepEqual(
-        f41.drawn.map((p) => [
-          p.fragmentEntry,
-          p.fragmentModule,
-          p.depthWriteEnabled,
-        ]),
-        [[fragmentEntry, "debug-fragment module hi=ENHANCED_OCEAN", true]],
-        `${side} ${view}: the tile draws only its debug fragment pipeline, which writes depth (no pre-pass)`,
-      );
-      assert.equal(
-        f41.oceanObservedDepth,
-        NO_SURFACE_STATE,
-        `B2 ${side} ${view}: a terrain debug view on a translucent globe draws a fragment stage that never runs the lid: the no-surface target`,
-      );
-      assert.deepEqual(
-        f41.snapshotCopies,
-        [],
-        `B2 ${side} ${view}: no packed depth is copied`,
-      );
+        const debug = await frame(41, view);
+        assert.deepEqual(
+          debug.drawn.map((p) => [
+            p.fragmentEntry,
+            p.fragmentModule,
+            p.depthWriteEnabled,
+          ]),
+          [[entry, "debug-fragment module hi=ENHANCED_OCEAN", true]],
+        );
+        assert.equal(
+          debug.oceanObservedDepth,
+          NO_SURFACE_STATE,
+          "keep sea for " + view,
+        );
+        assert.deepEqual(debug.snapshotCopies, []);
+
+        const restored = await frame(42, null);
+        assertGlobeFaces(restored, translucent, true, true);
+        assert.equal(restored.oceanObservedDepth, "globe");
+      }
     }
   }
-}
-
-test("35. B2: through the real tile build, a frame drawn under each terrain debug view on a translucent globe, with an opaque and with a translucent back face, hands the ocean the no-surface target (the same globe with no view reads the accumulated depth); that frame left out of the record (the reviewer's S5) fails on the first view", async () => {
-  await assertTranslucentDebugViewsKeepTheSea();
-  await assert.rejects(
-    () => assertTranslucentDebugViewsKeepTheSea(RECORD_MUTANTS.S5),
-    {
-      code: "ERR_ASSERTION",
-      message:
-        /B2 opaque back face debugShowTriangulation: a terrain debug view/,
-    },
-  );
+  await verify([]);
+  await assert.rejects(() => verify(RECORD_MUTANTS.S5), {
+    code: "ERR_ASSERTION",
+    message: /keep sea for debugShowTriangulation/,
+  });
 });
 
 async function assertUnknownEntryPointKeepsTheSea(overrides = []) {

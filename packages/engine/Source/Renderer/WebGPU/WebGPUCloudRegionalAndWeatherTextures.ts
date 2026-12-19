@@ -117,6 +117,10 @@ export function publishCloudIblCoverage(
     return;
   }
   const cache = existingCache ?? ensureCloudCache(context);
+  // A skipped plan, including a second view of the same frame, has no material upload.
+  if (cache.scalarWind) {
+    cache.scalarWind.frame = undefined;
+  }
   const deckBottom = config?.cloudLayerBottom ?? 1500.0;
   const deckTop = config?.cloudLayerTop ?? 4000.0;
   const windX = config?.cloudWindDirection?.x ?? 0.7;
@@ -392,11 +396,11 @@ export function ensureWeatherView(
   if (
     providerBytes === null &&
     !providerPreparing &&
-    !cache.proceduralWeatherBytes &&
     synopticOptions !== undefined
   ) {
     // Only under `cloudSynopticEvolution`: the packer builds the synoptic
-    // options for that switch alone.
+    // options for that switch alone. Allow runtime false -> true transitions
+    // even if a CPU procedural weather texture was previously baked.
     const canTryGpuWeather =
       typeof tryGenerateProceduralWeatherGpu === "function" &&
       typeof GPUTextureUsage !== "undefined" &&
@@ -404,9 +408,10 @@ export function ensureWeatherView(
       typeof (device as unknown as { createComputePipeline?: unknown })
         .createComputePipeline === "function";
     if (canTryGpuWeather) {
-      // Fast GPU compute path: generate & evolve global synoptic weather fronts
-      // directly on GPU without stalling on CPU generation.
-      if (!cache.weatherTexture || cache.weatherTextureLayers !== 1) {
+      // Fast GPU compute path: generate & evolve 3-layer global synoptic wind tensor
+      // & weather atlas (Layer 0: coverage/genus/base/density; Layer 1: 850 hPa u/v/w/vort;
+      // Layer 2: 250 hPa upper jet u/v + topHeight + cirrusOutflowApron).
+      if (!cache.weatherTexture || cache.weatherTextureLayers !== 3) {
         if (cache.weatherTexture) {
           destroyCloudGpuResource(
             context,
@@ -418,7 +423,7 @@ export function ensureWeatherView(
           size: {
             width: WEATHER_TEX_W,
             height: WEATHER_TEX_H,
-            depthOrArrayLayers: 1,
+            depthOrArrayLayers: 3,
           },
           format: "rgba8unorm",
           usage:
@@ -429,10 +434,15 @@ export function ensureWeatherView(
           label: "WeatherMap",
         });
         cache.weatherTexture = tex;
-        cache.weatherTextureLayers = 1;
+        cache.weatherTextureLayers = 3;
+        cache.weatherPendingEncoder = undefined;
         cache.weatherVertical = undefined;
         cache.weatherPopulations = undefined;
-        cache.weatherView = tex.createView({ dimension: "2d-array" });
+        cache.weatherView = tex.createView({
+          dimension: "2d-array",
+          baseArrayLayer: 0,
+          arrayLayerCount: 3,
+        });
         cache.weatherProviderVersion = -2;
         cache.weatherContentVersion = -2;
         cache.weatherProviderBytes = null;
@@ -442,9 +452,18 @@ export function ensureWeatherView(
         cache.weatherTexture,
         WEATHER_TEX_W,
         WEATHER_TEX_H,
-        synopticOptions,
+        {
+          ...synopticOptions,
+          needsUpload: cache.weatherContentVersion === -2,
+          withComputePassTimestamps:
+            synopticOptions.encoder &&
+            typeof context.withComputePassTimestamps === "function"
+              ? (d) => context.withComputePassTimestamps!(d)
+              : undefined,
+        },
       );
       if (gpuStatus === "dispatched") {
+        cache.weatherPendingEncoder = synopticOptions.encoder ?? undefined;
         if (typeof synopticOptions?.frameNumber === "number") {
           cache.weatherDispatchedFrame = synopticOptions.frameNumber;
         }
@@ -468,14 +487,7 @@ export function ensureWeatherView(
           : cache.weatherFallbackView;
       }
     }
-    requestCloudWeatherPreparation(context, cache);
-    cache.observability.weatherLiveBytes = cache.weatherTexture
-      ? WEATHER_TEX_W * WEATHER_TEX_H * 4 * cache.weatherTextureLayers
-      : 0;
-    cache.observability.weatherCacheMisses++;
-    return cache.weatherContentVersion !== -2 && cache.weatherView
-      ? cache.weatherView
-      : cache.weatherFallbackView;
+    // Unsupported compute follows the ordinary CPU publication path below.
   }
   if (
     providerBytes === null &&
@@ -488,8 +500,11 @@ export function ensureWeatherView(
       ? WEATHER_TEX_W * WEATHER_TEX_H * 4 * cache.weatherTextureLayers
       : 0;
     cache.observability.weatherCacheMisses++;
-    return cache.weatherView ?? cache.weatherFallbackView;
+    return cache.weatherContentVersion === -2
+      ? cache.weatherFallbackView
+      : (cache.weatherView ?? cache.weatherFallbackView);
   }
+  cache.weatherPendingEncoder = undefined;
   const vertical = validPackedWeatherVertical(
     providerVertical,
     WEATHER_TEX_W,

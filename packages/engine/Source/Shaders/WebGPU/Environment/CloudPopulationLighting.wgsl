@@ -55,8 +55,9 @@ fn cloudPopulationShadowDepth(input: VertexOutput) -> f32 {
   let centerLow = -cloud.encodedCameraLow - column;
   let outer = rayEllipsoidIntersectRTE(direction, centerHigh, centerLow, cloudShellAxes(bounds.y));
   let inner = rayEllipsoidIntersectRTE(direction, centerHigh, centerLow, cloudShellAxes(bounds.x));
-  let start = max(outer.x, 0.0);
-  let end = select(outer.y, min(outer.y, inner.x), inner.x > start);
+  let span = cloudShadowSunwardInterval(outer, inner);
+  let start = span.x;
+  let end = span.y;
   if (end <= start) { return 0.0; }
   let steps = max(2, i32(cloudShadow.sunDirAndSteps.w));
   let distance = (end - start) / f32(steps);

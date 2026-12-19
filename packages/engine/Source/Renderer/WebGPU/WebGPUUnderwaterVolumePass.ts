@@ -43,7 +43,7 @@ export const UNDERWATER_GOD_RAYS_UNIFORM_BYTES = 192;
 
 const MAX_VOLUME_DIMENSION = 8192;
 const WORKGROUP_XY = 8;
-const DEFAULT_MAX_MARCH_DIST_M = 55.0;
+const DEFAULT_MAX_MARCH_DIST_M = 60.0;
 const DEFAULT_DEPTH_SIGMA_M = 0.25;
 const DEFAULT_HG_ANISOTROPY_G = 0.76;
 
@@ -54,6 +54,7 @@ interface ActiveUnderwaterCompositeEntry {
   active: boolean;
   device: GPUDevice;
   cache: OceanCache;
+  linearHdr?: boolean;
 }
 
 const activeCompositeByContext = new WeakMap<
@@ -63,58 +64,23 @@ const activeCompositeByContext = new WeakMap<
 
 export const UNDERWATER_VOLUME_COMPOSITE_WGSL = `
 struct UnderwaterGodRayParams {
-  quarterW: u32,
-  quarterH: u32,
-  fullW: u32,
-  fullH: u32,
-  slopeSize: u32,
-  depthTexW: u32,
-  depthTexH: u32,
-  depthMode: u32,
-  submergedDepthM: f32,
-  maxMarchDistM: f32,
-  fallbackSceneDepthM: f32,
-  cloudTransmittance: f32,
-  jerlovType: f32,
-  causticStrength: f32,
-  depthSigmaM: f32,
-  hgAnisotropyG: f32,
-  sunDirX: f32,
-  sunDirY: f32,
-  sunDirZ: f32,
-  sunIntensity: f32,
-  upX: f32,
-  upY: f32,
-  upZ: f32,
-  seaSurfaceRelCamY: f32,
-  eastX: f32,
-  eastY: f32,
-  eastZ: f32,
-  uvOffsetX: f32,
-  northX: f32,
-  northY: f32,
-  northZ: f32,
-  uvOffsetY: f32,
-  camForwardX: f32,
-  camForwardY: f32,
-  camForwardZ: f32,
-  tanHalfFovX: f32,
-  camRightX: f32,
-  camRightY: f32,
-  camRightZ: f32,
-  tanHalfFovY: f32,
-  camUpX: f32,
-  camUpY: f32,
-  camUpZ: f32,
-  cascadeL0: f32,
-  cascadeL1: f32,
-  cascadeL2: f32,
-  sliceNear: f32,
-  sliceFar: f32,
+  quarterW: u32, quarterH: u32, fullW: u32, fullH: u32,
+  slopeSize: u32, depthTexW: u32, depthTexH: u32, depthMode: u32,
+  submergedDepthM: f32, maxMarchDistM: f32, fallbackSceneDepthM: f32, cloudTransmittance: f32,
+  jerlovType: f32, causticStrength: f32, depthSigmaM: f32, hgAnisotropyG: f32,
+  sunDirX: f32, sunDirY: f32, sunDirZ: f32, sunIntensity: f32,
+  upX: f32, upY: f32, upZ: f32, seaSurfaceRelCamY: f32,
+  eastX: f32, eastY: f32, eastZ: f32, uvOffsetX: f32,
+  northX: f32, northY: f32, northZ: f32, uvOffsetY: f32,
+  camForwardX: f32, camForwardY: f32, camForwardZ: f32, tanHalfFovX: f32,
+  camRightX: f32, camRightY: f32, camRightZ: f32, tanHalfFovY: f32,
+  camUpX: f32, camUpY: f32, camUpZ: f32, cascadeL0: f32,
+  cascadeL1: f32, cascadeL2: f32, sliceNear: f32, sliceFar: f32,
 };
 
 @group(0) @binding(0) var<uniform> params: UnderwaterGodRayParams;
 @group(0) @binding(1) var GodRayUpsampledTex: texture_2d<f32>;
+override OVR_LINEAR_HDR: bool = false;
 
 struct UnderwaterCompositeVaryings {
   @builtin(position) position: vec4<f32>,
@@ -140,10 +106,74 @@ fn evaluateUnderwaterVolumeCompositeMask(
     return 1.0;
   }
   let ceilingDist = seaSurfaceRelCamY / rayUp;
-  let lo = ceilingDist * 0.88;
-  let hi = ceilingDist * 0.98;
+  let farBand = smoothstep(240.0, 380.0, ceilingDist);
+  let lo = ceilingDist * mix(0.88, 0.72, farBand);
+  let hi = ceilingDist * mix(0.98, 1.04, farBand);
   let t = clamp((zFull - lo) / max(hi - lo, 1.0e-4), 0.0, 1.0);
   return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+
+fn srgbToLinUw(c: vec3<f32>) -> vec3<f32> {
+  return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn evaluateUwJerlovSigma(jerlovType: f32) -> vec3<f32> {
+  let j = clamp(jerlovType, 0.0, 4.0) * 0.25;
+  return mix(vec3<f32>(0.24, 0.055, 0.032), vec3<f32>(0.42, 0.16, 0.22), j);
+}
+
+fn evaluateUwPelagicColor(
+  jerlovType: f32,
+  sunElev: f32,
+  dayWeight: f32,
+  cloudT: f32,
+  rayUp: f32,
+  submergedDepthM: f32,
+) -> vec3<f32> {
+  let j = clamp(jerlovType, 0.0, 4.0) * 0.25;
+  let zenithCol = mix(vec3<f32>(0.13, 0.68, 0.82), vec3<f32>(0.09, 0.48, 0.45), j);
+  let deepCol = mix(vec3<f32>(0.012, 0.075, 0.195), vec3<f32>(0.010, 0.058, 0.095), j);
+  let upT = clamp(0.50 + rayUp * 0.50, 0.0, 1.0);
+  let depthFade = exp(-clamp(submergedDepthM, 0.0, 80.0) * (0.018 + 0.014 * j));
+  let lightScale = (0.14 + 0.86 * dayWeight * (0.34 + 0.66 * cloudT)) * (0.64 + 0.36 * clamp(sunElev, 0.0, 1.0)) * depthFade;
+  let pelagicSrgb = mix(deepCol, zenithCol, upT * (0.58 + 0.42 * upT)) * lightScale;
+  return select(pelagicSrgb, srgbToLinUw(pelagicSrgb), OVR_LINEAR_HDR);
+}
+
+fn uwHash21(p: vec2<f32>) -> f32 {
+  let h = fract(p * vec2<f32>(123.34, 456.21));
+  let d = dot(h, h + vec2<f32>(45.32, 45.32));
+  return fract((h.x + d) * (h.y + d));
+}
+
+fn evalUwSnowLayer(uvFace: vec2<f32>, faceSeed: vec2<f32>, sc: f32, dLayer: f32, wLayer: f32, rMin: f32, rMax: f32, thresh: f32, drift: vec2<f32>, zFull: f32, ceilingDist: f32) -> f32 {
+  let gp = uvFace * sc + drift;
+  let cell = floor(gp);
+  let f = fract(gp) - vec2<f32>(0.5);
+  let rnd = uwHash21(cell + faceSeed);
+  let off = vec2<f32>(fract(rnd * 13.7) - 0.5, fract(rnd * 29.3) - 0.5) * 0.62;
+  let rad = mix(rMin, rMax, fract(rnd * 43.1));
+  let r2Max = rad * rad;
+  let d2 = dot(f - off, f - off);
+  let vis = smoothstep(dLayer * 0.35, dLayer * 1.65, min(zFull, ceilingDist)) * smoothstep(0.0, 2.0, zFull);
+  return smoothstep(r2Max, r2Max * 0.12, d2) * smoothstep(thresh, 0.999, rnd) * wLayer * vis;
+}
+
+fn evaluateMarineSnow(rayDir: vec3<f32>, eastDir: vec3<f32>, northDir: vec3<f32>, upDir: vec3<f32>, rayUp: f32, zFull: f32, ceilingDist: f32) -> f32 {
+  let rx = dot(rayDir, eastDir);
+  let ry = dot(rayDir, northDir);
+  let ax = abs(rx);
+  let ay = abs(ry);
+  let az = abs(rayUp);
+  let useX = ax >= ay && ax >= az;
+  let useY = !useX && ay >= az;
+  let uvFace = select(select(vec2<f32>(rx, ry) / max(az, 1.0e-5), vec2<f32>(rx, rayUp) / max(ay, 1.0e-5), useY), vec2<f32>(ry, rayUp) / max(ax, 1.0e-5), useX);
+  let faceId = select(select(select(5.0, 4.0, rayUp >= 0.0), select(3.0, 2.0, ry >= 0.0), useY), select(1.0, 0.0, rx >= 0.0), useX);
+  let fs = vec2<f32>(faceId * 41.1, faceId * 19.7);
+  let m0 = evalUwSnowLayer(uvFace, fs, 96.0, 3.0, 0.52, 0.055, 0.095, 0.955, vec2<f32>(params.uvOffsetX * 2.4, -params.uvOffsetY * 1.7), zFull, ceilingDist);
+  let m1 = evalUwSnowLayer(uvFace, fs + vec2<f32>(17.3, 31.7), 152.0, 8.0, 0.36, 0.070, 0.115, 0.968, vec2<f32>(params.uvOffsetX * 3.6, -params.uvOffsetY * 2.5), zFull, ceilingDist);
+  let m2 = evalUwSnowLayer(uvFace, fs + vec2<f32>(34.6, 63.4), 220.0, 16.0, 0.22, 0.085, 0.130, 0.980, vec2<f32>(params.uvOffsetX * 4.8, -params.uvOffsetY * 3.3), zFull, ceilingDist);
+  return clamp(m0 + m1 + m2, 0.0, 1.0);
 }
 
 fn evaluateUnderwaterCompositeColor(uv: vec2<f32>) -> vec4<f32> {
@@ -156,25 +186,43 @@ fn evaluateUnderwaterCompositeColor(uv: vec2<f32>) -> vec4<f32> {
   let camForward = vec3<f32>(params.camForwardX, params.camForwardY, params.camForwardZ);
   let camRight = vec3<f32>(params.camRightX, params.camRightY, params.camRightZ);
   let camUp = vec3<f32>(params.camUpX, params.camUpY, params.camUpZ);
-  let rawRay =
-    camForward +
-    camRight * (ndcX * params.tanHalfFovX) +
-    camUp * (ndcY * params.tanHalfFovY);
+  let rawRay = camForward + camRight * (ndcX * params.tanHalfFovX) + camUp * (ndcY * params.tanHalfFovY);
   let rayDir = rawRay / max(length(rawRay), 1.0e-6);
   let rawUp = vec3<f32>(params.upX, params.upY, params.upZ);
   let upDir = rawUp / max(length(rawUp), 1.0e-6);
+  let eastDir = normalize(vec3<f32>(params.eastX, params.eastY, params.eastZ));
+  let northDir = normalize(vec3<f32>(params.northX, params.northY, params.northZ));
+  let sunDir = normalize(vec3<f32>(params.sunDirX, params.sunDirY, params.sunDirZ));
   let rayUp = dot(rayDir, upDir);
-  let mask = evaluateUnderwaterVolumeCompositeMask(
-    rayUp,
-    params.seaSurfaceRelCamY,
-    sample.w
-  );
-  // Amphibious waterline meniscus shimmer band across [0.05..0.75] m dive crossing.
-  let meniscusProximity = (1.0 - smoothstep(0.08, 0.75, params.submergedDepthM)) * smoothstep(0.05, 0.14, params.submergedDepthM);
-  let meniscusBand = exp(-abs(rayUp - 0.04) * 28.0) * meniscusProximity;
-  let meniscusRipple = 0.72 + 0.28 * sin(uv.x * 46.0 + params.uvOffsetX * 18.0) * cos(uv.y * 28.0 - params.uvOffsetY * 14.0);
-  let meniscusGlow = vec3<f32>(0.16, 0.56, 0.66) * (meniscusBand * meniscusRipple * max(params.sunIntensity, 0.2) * params.cloudTransmittance * 0.42);
-  return vec4<f32>(max(sample.xyz * mask + meniscusGlow, vec3<f32>(0.0)), 0.0);
+  let zFull = max(sample.w, 0.0);
+  let mask = evaluateUnderwaterVolumeCompositeMask(rayUp, params.seaSurfaceRelCamY, zFull);
+  if (mask <= 1.0e-4 && params.submergedDepthM >= 0.75) { return vec4<f32>(0.0); }
+  let sunElev = dot(sunDir, upDir);
+  let dayWeight = smoothstep(-0.08, 0.14, sunElev);
+  let cloudT = clamp(params.cloudTransmittance, 0.0, 1.0);
+  let pelagicColor = evaluateUwPelagicColor(params.jerlovType, max(sunElev, 0.0), dayWeight, cloudT, rayUp, params.submergedDepthM);
+  let sigma = evaluateUwJerlovSigma(params.jerlovType);
+  let fogTrans = exp(-sigma * clamp(zFull, 0.0, 180.0));
+  let baseFog = clamp(1.0 - dot(fogTrans, vec3<f32>(0.22, 0.52, 0.26)), 0.0, 0.96);
+  let fogDensity = mix(baseFog, 1.0, smoothstep(120.0, 220.0, zFull));
+  let fogAlpha = fogDensity * mask;
+  let ceilingDist = select(400.0, params.seaSurfaceRelCamY / max(rayUp, 1.0e-4), rayUp > 1.0e-4 && params.seaSurfaceRelCamY > 0.0);
+  let snowMask = select(0.0, evaluateMarineSnow(rayDir, eastDir, northDir, upDir, rayUp, zFull, ceilingDist) * mask, mask > 1.0e-4);
+  let snowTintSrgb = vec3<f32>(0.68, 0.90, 0.96);
+  let snowCol = select(snowTintSrgb, srgbToLinUw(snowTintSrgb), OVR_LINEAR_HDR) * (snowMask * (0.20 + 0.80 * dayWeight) * (0.35 + 0.65 * cloudT) * 0.28);
+  let rayHorizonFade = mix(smoothstep(380.0, 280.0, zFull), 1.0, smoothstep(-0.12, -0.45, rayUp));
+  let rayRaw = max(sample.xyz, vec3<f32>(0.0)) * mask * rayHorizonFade * 1.35 * (0.28 + 0.72 * smoothstep(-0.05, 0.45, rayUp));
+  let godRays = rayRaw / (vec3<f32>(1.0) + rayRaw * select(1.10, 0.55, OVR_LINEAR_HDR));
+  var meniscusGlow = vec3<f32>(0.0);
+  if (params.submergedDepthM < 0.75 && params.submergedDepthM > 0.05) {
+    let meniscusProximity = (1.0 - smoothstep(0.08, 0.75, params.submergedDepthM)) * smoothstep(0.05, 0.14, params.submergedDepthM);
+    let meniscusBand = exp(-abs(rayUp - 0.04) * 28.0) * meniscusProximity;
+    let meniscusRipple = 0.72 + 0.28 * sin(uv.x * 46.0 + params.uvOffsetX * 18.0) * cos(uv.y * 28.0 - params.uvOffsetY * 14.0);
+    let menSrgb = vec3<f32>(0.16, 0.56, 0.66);
+    meniscusGlow = select(menSrgb, srgbToLinUw(menSrgb), OVR_LINEAR_HDR) * (meniscusBand * meniscusRipple * max(params.sunIntensity, 0.2) * cloudT * 0.42);
+  }
+  let outRgb = max(pelagicColor * fogAlpha + godRays + snowCol + meniscusGlow, vec3<f32>(0.0));
+  return vec4<f32>(outRgb, fogAlpha);
 }
 
 @fragment
@@ -590,12 +638,30 @@ export function dispatchUnderwaterVolumeGodRays(
     const us = wgpuContext.uniformState;
     const view = us?.view ? m4Values(us.view) : null;
     const proj = us?.projection ? m4Values(us.projection) : null;
+    const encodeNF =
+      (us as unknown as { _logDepthEncodeNearFar?: ArrayLike<number> })
+        ?._logDepthEncodeNearFar ??
+      (wgpuContext as unknown as { _logDepthEncodeNearFar?: ArrayLike<number> })
+        ._logDepthEncodeNearFar;
+    const useEncodeNF =
+      (depthMode === 2 || depthMode === 4) &&
+      Boolean(encodeNF && encodeNF.length >= 2);
     const sliceNF = wgpuContext._currentFrustumNearFar;
     const hasSliceNF = Boolean(sliceNF && sliceNF.length >= 2);
-    const sliceNear = hasSliceNF ? sliceNF![0] : (us?.currentFrustum?.x ?? 0.1);
-    const sliceFar = hasSliceNF
-      ? sliceNF![1]
-      : (us?.currentFrustum?.y ?? 1.0e6);
+    const sliceNear = useEncodeNF
+      ? encodeNF![0]!
+      : hasSliceNF
+        ? sliceNF![0]!
+        : (us?.currentFrustum?.x ?? 0.1);
+    const sliceFar = useEncodeNF
+      ? encodeNF![1]!
+      : hasSliceNF
+        ? sliceNF![1]!
+        : (us?.currentFrustum?.y ?? 1.0e6);
+    const fsState = us?.frameState as
+      { unifiedLinearHdr?: boolean; highDynamicRange?: boolean } | undefined;
+    const linearHdr =
+      fsState?.unifiedLinearHdr === true && fsState?.highDynamicRange === true;
 
     const sun = p._sunDirection ?? { x: 0.0, y: 0.0, z: 1.0 };
     const up = p._up ?? { x: 0.0, y: 0.0, z: 1.0 };
@@ -617,7 +683,7 @@ export function dispatchUnderwaterVolumeGodRays(
     f32[10] = bathyDepth > 1.0 ? Math.min(bathyDepth, 120.0) : 35.0;
     f32[11] = Math.max(0.0, Math.min(1.0, cloudT));
     f32[12] = p._bathymetryJerlovType ?? 0.0;
-    f32[13] = 1.65;
+    f32[13] = 2.15;
     f32[14] = DEFAULT_DEPTH_SIGMA_M;
     f32[15] = DEFAULT_HG_ANISOTROPY_G;
     f32[16] = sun.x;
@@ -703,6 +769,7 @@ export function dispatchUnderwaterVolumeGodRays(
         active: true,
         device,
         cache,
+        linearHdr,
       });
     }
     return cache.underwaterGodRaysView;
@@ -730,6 +797,7 @@ export function executeUnderwaterVolumeComposite(
     return false;
   }
   const { device, cache } = entry;
+  const linearHdr = entry.linearHdr === true;
   if (
     !cache._underwaterCompositeActive ||
     !cache.underwaterGodRaysActive ||
@@ -772,7 +840,7 @@ export function executeUnderwaterVolumeComposite(
   const pipelineMap =
     cache.underwaterCompositePipelines ??
     (cache.underwaterCompositePipelines = new Map<string, GPURenderPipeline>());
-  const pipeKey = `${colorFormat}|${sampleCount}|${mrtActive ? 1 : 0}|${depthFormat ?? "none"}`;
+  const pipeKey = `${colorFormat}|${sampleCount}|${mrtActive ? 1 : 0}|${depthFormat ?? "none"}|hdr=${linearHdr ? 1 : 0}`;
 
   let pipeline = pipelineMap.get(pipeKey);
   if (!pipeline) {
@@ -790,7 +858,11 @@ export function executeUnderwaterVolumeComposite(
       {
         format: colorFormat,
         blend: {
-          color: { srcFactor: "one", dstFactor: "one", operation: "add" },
+          color: {
+            srcFactor: "one",
+            dstFactor: "one-minus-src-alpha",
+            operation: "add",
+          },
           alpha: { srcFactor: "zero", dstFactor: "one", operation: "add" },
         },
       },
@@ -810,6 +882,7 @@ export function executeUnderwaterVolumeComposite(
         entryPoint: mrtActive
           ? "underwaterCompositeFragmentMrtMain"
           : "underwaterCompositeFragmentMain",
+        ...(linearHdr ? { constants: { OVR_LINEAR_HDR: 1 } } : {}),
         targets,
       },
       primitive: { topology: "triangle-list", cullMode: "none" },

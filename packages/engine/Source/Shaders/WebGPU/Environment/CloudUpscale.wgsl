@@ -33,6 +33,10 @@ struct UpscaleUniforms {
   nearPlane: f32,
   invLog2Span: f32,
   reverseZMode: f32,
+  orbitalSharpMode: f32,
+  _padUpscale1: f32,
+  _padUpscale2: f32,
+  _padUpscale3: f32,
 };
 
 @group(0) @binding(0) var cloudHalfTex: texture_2d<f32>; // premultiplied cloud (rgba16float)
@@ -91,40 +95,58 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let sceneColor = textureSampleLevel(sceneColorTex, linearSampler, uv, 0.0);
   let centerDepth = loadUpscaleSceneDepth(uv);
 
-  // Locate this full-res pixel within the half-res grid. Center a 3×3 tent
-  // joint-bilateral footprint on the nearest half-res texel so smooth cloud
-  // interiors filter without 2×2 clumping while depth discontinuities remain crisp.
-  let halfCoord = uv * u.halfResolution - vec2<f32>(0.5);
-  let centerTexel = round(halfCoord);
-  let subOffset = halfCoord - centerTexel;
-
-  var cloudAccum = vec4<f32>(0.0);
-  var weightAccum = 0.0;
-
-  for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
-    let wy = max(1.5 - abs(f32(dy) - subOffset.y), 0.0);
-    for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-      let wx = max(1.5 - abs(f32(dx) - subOffset.x), 0.0);
-      let texel = centerTexel + vec2<f32>(f32(dx), f32(dy));
-      let tapUV = clamp((texel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
-      let cloudTap = textureSampleLevel(cloudHalfTex, linearSampler, tapUV, 0.0);
-      let tapDepth = loadUpscaleSceneDepth(tapUV);
-      let w = wx * wy * depthWeight(centerDepth, tapDepth);
-      cloudAccum = cloudAccum + cloudTap * w;
-      weightAccum = weightAccum + w;
-    }
-  }
-
-  // Normalize. When every tap is rejected — a thin sliver with no
-  // depth-consistent neighbour — fall back to the nearest tap, so the division
-  // never runs against ~0 and the result is a slightly soft pixel rather than a
-  // NaN hole.
+  // Locate this full-res pixel within the half-res grid. Use a crisp 2x2
+  // joint-bilateral footprint in orbit (orbitalSharpMode -> 1) instead of the
+  // 3x3 tent filter (6x6 full-res PSF) so fine cyclone filaments stay razor-sharp.
   var cloud: vec4<f32>;
-  if (weightAccum > 1e-4) {
-    cloud = cloudAccum / weightAccum;
+  if (u.orbitalSharpMode > 0.5) {
+    let sharpLinear = textureSampleLevel(cloudHalfTex, linearSampler, uv, 0.0);
+    let halfCoord2 = uv * u.halfResolution - vec2<f32>(0.5);
+    let baseTexel = floor(halfCoord2);
+    let frac2 = halfCoord2 - baseTexel;
+    var acc2 = vec4<f32>(0.0);
+    var wAcc2 = 0.0;
+    for (var dy: i32 = 0; dy <= 1; dy = dy + 1) {
+      let wy = select(1.0 - frac2.y, frac2.y, dy == 1);
+      for (var dx: i32 = 0; dx <= 1; dx = dx + 1) {
+        let texel = baseTexel + vec2<f32>(f32(dx), f32(dy));
+        let tapUV = clamp((texel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
+        let tapCol = textureSampleLevel(cloudHalfTex, linearSampler, tapUV, 0.0);
+        let tapD = loadUpscaleSceneDepth(tapUV);
+        let w = select(1.0 - frac2.x, frac2.x, dx == 1) * wy * depthWeight(centerDepth, tapD);
+        acc2 = acc2 + tapCol * w;
+        wAcc2 = wAcc2 + w;
+      }
+    }
+    cloud = select(sharpLinear, acc2 / max(wAcc2, 1e-4), wAcc2 > 1e-4);
   } else {
-    let nearestUV = clamp((centerTexel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
-    cloud = textureSampleLevel(cloudHalfTex, linearSampler, nearestUV, 0.0);
+    let halfCoord = uv * u.halfResolution - vec2<f32>(0.5);
+    let centerTexel = round(halfCoord);
+    let subOffset = halfCoord - centerTexel;
+
+    var cloudAccum = vec4<f32>(0.0);
+    var weightAccum = 0.0;
+
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+      let wy = max(1.5 - abs(f32(dy) - subOffset.y), 0.0);
+      for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+        let wx = max(1.5 - abs(f32(dx) - subOffset.x), 0.0);
+        let texel = centerTexel + vec2<f32>(f32(dx), f32(dy));
+        let tapUV = clamp((texel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
+        let cloudTap = textureSampleLevel(cloudHalfTex, linearSampler, tapUV, 0.0);
+        let tapDepth = loadUpscaleSceneDepth(tapUV);
+        let w = wx * wy * depthWeight(centerDepth, tapDepth);
+        cloudAccum = cloudAccum + cloudTap * w;
+        weightAccum = weightAccum + w;
+      }
+    }
+
+    if (weightAccum > 1e-4) {
+      cloud = cloudAccum / weightAccum;
+    } else {
+      let nearestUV = clamp((centerTexel + vec2<f32>(0.5)) * u.invHalfResolution, vec2<f32>(0.0), vec2<f32>(1.0));
+      cloud = textureSampleLevel(cloudHalfTex, linearSampler, nearestUV, 0.0);
+    }
   }
 
   // Composite premultiplied cloud over scene: out = cloud.rgb + scene·(1-alpha).

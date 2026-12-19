@@ -292,6 +292,8 @@ describe("Wave 3 Linear-HDR Cohesion, Unwired Subsystems & Quality Presets", () 
       bounds: { west: -1.0, south: -0.5, east: 1.0, north: 0.5 },
       width: 2,
       height: 2,
+      // An RGBA8 page declares its encoding (RegionalCoverageDescriptor).
+      encoding: "observed-inferred-rgba8",
       bytes: new Uint8Array([
         128, 255, 0, 0, 64, 128, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0,
       ]),

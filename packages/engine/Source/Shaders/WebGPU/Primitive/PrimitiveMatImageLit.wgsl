@@ -47,15 +47,12 @@ struct CameraUniforms {
     // `UniformState._previousViewProjection`.
     previousViewProjection: mat4x4<f32>,
     inverseViewQuaternion: vec4<f32>,
-    //>>ifdef LOG_DEPTH
-    // Renderer-wide log-depth parameters:
+    // Renderer-wide log-depth parameters (always packed by
+    // WebGPUPrimitiveCommands.writeRTEUniformsLit; w = translucent diffuse clamp):
     //   x = frustum near, y = frustum far,
     //   z = oneOverLog2FarDepthFromNearPlusOne (the log-depth factor),
-    //   w = reserved. Packed by WebGPUPrimitiveCommands.writeRTEUniformsLit
-    // into the 16-byte tail appended after inverseViewQuaternion
-    // (LIT_CAMERA_BYTES 320 -> 336). See WebGPULogDepth.ts.
+    //   w = translucent flag. See WebGPULogDepth.ts.
     logDepth: vec4<f32>,
-    //>>endif
 }
 
 // MaterialUniforms field order must match Material.ImageType fabric
@@ -391,10 +388,10 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     }
 
     // `worldNormal` is already in eye space after `camera.normalMatrix`.
-    // The material uniform buffer carries no roughness, so slot 1 uses 0.5.
+    // Matte architectural/image surfaces emit 0.90 roughness so SSR skips them.
     var mrtOut: FragOutput;
     mrtOut.color = finalColor;
-    mrtOut.normalRoughness = vec4<f32>(normalize(input.worldNormal), 0.5);
+    mrtOut.normalRoughness = vec4<f32>(normalize(input.worldNormal), 0.90);
     //>>ifdef LOG_DEPTH
     // Write logarithmic frag depth. factor = camera.logDepth.z.
     mrtOut.depth = csm_writeLogDepth(g_fragLogDepth, camera.logDepth.z);

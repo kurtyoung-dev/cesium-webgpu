@@ -36,8 +36,8 @@ fn cloudLocalSunlight(worldPos: vec3<f32>, sunDir: vec3<f32>) -> vec3<f32> {
   // Multi-stop atmospheric solar scattering: deep ember-coral at the horizon,
   // warm golden-hour amber across 2..14 deg, and crisp luminous daylight above.
   let lowSun = smoothstep(-0.04, 0.14, mu);
-  let highSun = smoothstep(0.06, 0.38, mu);
-  let sunsetWarm = mix(vec3<f32>(1.0, 0.34, 0.14), vec3<f32>(1.0, 0.76, 0.48), lowSun);
+  let highSun = smoothstep(0.06, 0.36, mu);
+  let sunsetWarm = mix(vec3<f32>(1.0, 0.30, 0.09), vec3<f32>(1.0, 0.72, 0.38), lowSun);
   let sunCol = mix(sunsetWarm, vec3<f32>(1.0, 0.99, 0.96), highSun);
   return sunCol * cloudSunVisibility(worldPos, sunDir);
 }

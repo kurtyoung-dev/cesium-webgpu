@@ -174,9 +174,9 @@ struct Uniforms {
   // Per-metre RGB Chappuis-band absorption coefficient + King depolarization rhoN
   ozoneCoefficient: vec3<f32>,
   rayleighDepolarization: f32,
-  // Moon inputs for the inline dual-light path. `moonControl.x` is phase
-  // fraction, `moonControl.y` is intensity scale, and z/w are reserved. These
-  // fields are read only when `atmosControl.y > 0.5`.
+  // xy scale the inline lunar march by phase and intensity. The solar
+  // sky-view path uses z for the resolved, eclipse-adjusted strength
+  // and w to identify a completed Moon-relative view at binding 4.
   moonLightDirWC: vec3<f32>,
   milkyWayIntensity: f32,
   moonControl: vec4<f32>,
@@ -504,36 +504,68 @@ fn computeBeltOfVenusAndEarthShadow(
   return vec4<f32>(beltRgb, shadowMul);
 }
 
-// Orbital upper-atmosphere O I 557.7 nm / 630.0 nm atomic oxygen limb airglow.
+// Orbital upper-atmosphere OH 87 km / O I 557.7 nm (95 km) / O I 630.0 nm (240 km)
+// limb airglow and subtle nightside Earthshine horizon tint (WGS84 ellipsoidal altitude).
 fn computeLimbAirglow(
   rayOrigin: vec3<f32>,
   rayDir: vec3<f32>,
   sunDir: vec3<f32>,
   innerRadius: f32,
+  ellipsoidInvRadiiSq: vec3<f32>,
   intensity: f32,
+  linearHdrMode: bool,
 ) -> vec3<f32> {
+  if (intensity <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let camLen = length(rayOrigin);
+  let camUnit = rayOrigin / max(camLen, 1.0);
+  let camInvR2 = dot(camUnit * camUnit, ellipsoidInvRadiiSq);
+  let camSurfRadius = select(innerRadius, inverseSqrt(camInvR2), camInvR2 > 1.0e-18);
+  let camAlt = camLen - camSurfRadius;
+  let orbitalW = smoothstep(60000.0, 160000.0, camAlt);
+
   let b = dot(rayOrigin, rayDir);
   let closest = select(rayOrigin, rayOrigin - rayDir * b, b < 0.0);
   let closestLen = length(closest);
-  let tangentAlt = closestLen - innerRadius;
-  if (tangentAlt < 40000.0 || tangentAlt > 420000.0) {
+  let limbNorm = closest / max(closestLen, 1.0);
+  let invR2 = dot(limbNorm * limbNorm, ellipsoidInvRadiiSq);
+  let localSurfRadius = select(innerRadius, inverseSqrt(invR2), invR2 > 1.0e-18);
+  let tangentAlt = closestLen - localSurfRadius;
+  if ((orbitalW <= 1.0e-4 && tangentAlt < 40000.0) || tangentAlt < -5000.0 || tangentAlt > 420000.0) {
     return vec3<f32>(0.0);
   }
-  let dzG = (tangentAlt - 95000.0) / 9000.0;
-  let dzR = (tangentAlt - 240000.0) / 35000.0;
-  let wGreen = exp(-0.5 * dzG * dzG);
-  let wRed = exp(-0.5 * dzR * dzR);
-  let limbNorm = normalize(closest);
-  let nightGate = smoothstep(0.18, -0.25, dot(limbNorm, sunDir));
-  let limbFactor = select(
-    0.5 * exp(-max(b / max(length(rayOrigin), 1.0), 0.0) * 10.0),
-    0.5 + 0.5 * smoothstep(0.0, -250000.0, b),
+  let nightGate = 1.0 - smoothstep(-0.22, -0.02, dot(limbNorm, sunDir));
+  if (nightGate <= 1.0e-4) {
+    return vec3<f32>(0.0);
+  }
+  let limbSlant = select(
+    0.45 * exp(-max(b / max(camLen, 1.0), 0.0) * 12.0),
+    0.45 + 0.55 * smoothstep(0.0, 220000.0, -b),
     b < 0.0,
   );
+  // 1) Orbital-only 0-36 km nightside Earthshine with smooth Gaussian topside (dark mesospheric gap 40-74 km).
+  let dzE = max(tangentAlt - 12000.0, 0.0) / 7500.0;
+  let wEarthshine = orbitalW * smoothstep(-2000.0, 4000.0, tangentAlt) * exp(-0.5 * dzE * dzE);
+  // 2) Pure-Gaussian asymmetric 87 km OH Meinel golden-amber underside rim.
+  let ohSigma = select(5800.0, 3400.0, tangentAlt < 87000.0);
+  let dzOh = (tangentAlt - 87000.0) / ohSigma;
+  let wOhGold = exp(-0.5 * dzOh * dzOh);
+  // 3) Pure-Gaussian detached 95 km O I 557.7 nm emerald-green Chapman-like arc.
+  let gSigma = select(8800.0, 4200.0, tangentAlt < 95000.0);
+  let dzG = (tangentAlt - 95000.0) / gSigma;
+  let wGreen = exp(-0.5 * dzG * dzG);
+  // 4) Delicate 240 km O I 630.0 nm ruby-crimson thermospheric veil (gamma-calibrated for PBR Neutral).
+  let dzR = (tangentAlt - 240000.0) / 35000.0;
+  let wRed = exp(-0.5 * dzR * dzR) * smoothstep(130000.0, 180000.0, tangentAlt);
+
   let emission =
-    vec3<f32>(0.28, 0.95, 0.38) * (wGreen * 0.18) +
-    vec3<f32>(0.92, 0.22, 0.16) * (wRed * 0.08);
-  return emission * (intensity * nightGate * limbFactor);
+    vec3<f32>(0.16, 0.28, 0.56) * (wEarthshine * 0.24) +
+    vec3<f32>(0.96, 0.68, 0.22) * (wOhGold * 0.34) +
+    vec3<f32>(0.24, 0.96, 0.42) * (wGreen * 0.56) +
+    vec3<f32>(0.95, 0.08, 0.09) * (wRed * 0.0050);
+  let hdrComp = select(1.0, 1.0 / SKY_LINEAR_HDR_EXPOSURE_SCALE, linearHdrMode);
+  return emission * (intensity * nightGate * limbSlant * hdrComp);
 }
 
 // Photometric night-sky zodiacal cone & antisolar Gegenschein.
@@ -862,11 +894,11 @@ fn sampleScatteringLut(
 // Mirror symmetry about the sun meridian lets [0, PI] cover all azimuths. The
 // Hillaire warp concentrates texels around the horizon. The baked Rayleigh and
 // Mie result already includes intensity.
-fn sampleSkyViewLut(
+fn skyViewUv(
   up: vec3<f32>,
   rayDir: vec3<f32>,
-  sunDir: vec3<f32>,
-) -> vec3<f32> {
+  lightDir: vec3<f32>,
+) -> vec2<f32> {
   let cosViewZenith = clamp(dot(rayDir, up), -1.0, 1.0);
   // Hillaire horizon warp (forward map matching the bake's inverse).
   let vCoord = clamp(
@@ -880,53 +912,39 @@ fn sampleSkyViewLut(
   // horizontal projections shrink: fall back to azimuth 0 (toward sun) so the
   // sample stays continuous rather than spinning.
   let viewHoriz = rayDir - up * cosViewZenith;
-  let sunHoriz = sunDir - up * dot(sunDir, up);
+  let lightHoriz = lightDir - up * dot(lightDir, up);
   let vhLen = length(viewHoriz);
-  let shLen = length(sunHoriz);
+  let shLen = length(lightHoriz);
   var cosRelAzimuth: f32 = 1.0;
   if (vhLen > 1e-4 && shLen > 1e-4) {
-    cosRelAzimuth = clamp(dot(viewHoriz, sunHoriz) / (vhLen * shLen), -1.0, 1.0);
+    cosRelAzimuth = clamp(dot(viewHoriz, lightHoriz) / (vhLen * shLen), -1.0, 1.0);
   }
   let relAzimuth = acos(cosRelAzimuth); // [0, π]
   let uCoord = clamp(relAzimuth * (1.0 / PI), 0.0, 1.0);
 
-  let s = textureSampleLevel(
-    skyViewLut, lutSampler, vec2<f32>(uCoord, vCoord), 0.0,
-  );
-  return max(s.rgb, vec3<f32>(0.0));
+  return vec2<f32>(uCoord, vCoord);
 }
 
-// Sample multiple scattering on the same sun-relative domain and with the same
-// UV derivation as `sampleSkyViewLut`. This keeps its directional contribution
-// aligned with the single-scattering sky view. Bake-time intensity is already
-// included.
-fn sampleMultipleScatterLut(
+// All three angular tables share the same horizon warp and azimuth domain.
+fn sampleSkyViewLut(
+  table: texture_2d<f32>,
   up: vec3<f32>,
   rayDir: vec3<f32>,
-  sunDir: vec3<f32>,
+  lightDir: vec3<f32>,
 ) -> vec3<f32> {
-  let cosViewZenith = clamp(dot(rayDir, up), -1.0, 1.0);
-  let vCoord = clamp(
-    0.5 + 0.5 * sign(cosViewZenith) * sqrt(abs(cosViewZenith)),
-    0.0,
-    1.0,
-  );
+  let uv = skyViewUv(up, rayDir, lightDir);
+  return max(textureSampleLevel(table, lutSampler, uv, 0.0).rgb, vec3<f32>(0.0));
+}
 
-  let viewHoriz = rayDir - up * cosViewZenith;
-  let sunHoriz = sunDir - up * dot(sunDir, up);
-  let vhLen = length(viewHoriz);
-  let shLen = length(sunHoriz);
-  var cosRelAzimuth: f32 = 1.0;
-  if (vhLen > 1e-4 && shLen > 1e-4) {
-    cosRelAzimuth = clamp(dot(viewHoriz, sunHoriz) / (vhLen * shLen), -1.0, 1.0);
-  }
-  let relAzimuth = acos(cosRelAzimuth); // [0, π]
-  let uCoord = clamp(relAzimuth * (1.0 / PI), 0.0, 1.0);
-
-  let s = textureSampleLevel(
-    multipleScatterLut, lutSampler, vec2<f32>(uCoord, vCoord), 0.0,
-  );
-  return max(s.rgb, vec3<f32>(0.0));
+// The solar sky-view lookup has no lunar azimuth. Add the missing light only
+// at night and fade it through the observer's local ellipsoid horizon.
+fn skyViewMoonlight(up: vec3<f32>, height: f32, radius: f32) -> f32 {
+  if (u.moonControl.z <= 0.0) { return 0.0; }
+  let night = 1.0 - smoothstep(-0.14, -0.03, dot(up, u.sunDirectionWC));
+  let eyeRadius = radius + max(height, 0.0);
+  let dip = sqrt(max(0.0, 1.0 - (radius * radius) / (eyeRadius * eyeRadius)));
+  let elevation = dot(up, u.moonLightDirWC) + dip;
+  return u.moonControl.z * night * smoothstep(-0.00465, 0.05, elevation);
 }
 
 // HSB shift for color correction
@@ -1036,7 +1054,9 @@ fn skyColorForRay(
         rayDir,
         u.sunDirectionWC,
         innerRadius,
+        u.ellipsoidInverseRadiiSquared,
         u.airglowIntensity,
+        linearHdrMode,
       );
     }
     if (u.zodiacalIntensity > 0.0) {
@@ -1059,8 +1079,9 @@ fn skyColorForRay(
     if (linearHdrMode) {
       let glowHdr = max(glowColor * SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3<f32>(0.0));
       let glowPeak = max(glowHdr.r, max(glowHdr.g, glowHdr.b));
-      let glowAlpha = clamp(1.0 - exp(-glowPeak), 0.0, 1.0);
-      return vec4<f32>(glowHdr, glowAlpha);
+      let glowAlpha = clamp(select(1.0 - exp(-glowPeak), glowPeak * (1.0 - 0.5 * glowPeak), glowPeak < 1.0e-3), 0.0, 1.0);
+      let glowOut = select(glowHdr, glowHdr / max(glowAlpha, 1.0e-6), glowAlpha > 1.0e-6);
+      return vec4<f32>(glowOut, glowAlpha);
     }
     var glowFinal = pbrNeutralTonemapSky(glowColor);
     glowFinal = pow(max(glowFinal, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
@@ -1175,16 +1196,19 @@ fn skyColorForRay(
     let ugPhase = 3.0 / 50.2654824574 * (1.0 + ugCosAngle * ugCosAngle);
     var ugColor = ugPhase * ugRayleigh * u.intensity;
     // Same post-scattering pipeline as the main path (tonemap → gamma →
-    // HSB); WebGL's FS skips ONLY the final alpha adjust when
-    // underTranslucentGlobe == 1, so alpha stays the distance-ramp opacity.
-    ugColor = pbrNeutralTonemapSky(ugColor);
-    ugColor = pow(max(ugColor, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-    if (abs(u.hsbShift.x) > 0.001 || abs(u.hsbShift.y) > 0.001 || abs(u.hsbShift.z) > 0.001) {
-      var ugHsb = rgbToHsb(ugColor);
-      ugHsb.x = fract(ugHsb.x + u.hsbShift.x);
-      ugHsb.y = clamp(ugHsb.y + u.hsbShift.y, 0.0, 1.0);
-      ugHsb.z = clamp(ugHsb.z + u.hsbShift.z, 0.0, 1.0);
-      ugColor = hsbToRgb(ugHsb);
+    // HSB); under linear HDR, emit linear radiance so AgX tonemaps once.
+    if (u.dualLightControl.w > 0.5) {
+      ugColor = max(ugColor * SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3<f32>(0.0));
+    } else {
+      ugColor = pbrNeutralTonemapSky(ugColor);
+      ugColor = pow(max(ugColor, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+      if (abs(u.hsbShift.x) > 0.001 || abs(u.hsbShift.y) > 0.001 || abs(u.hsbShift.z) > 0.001) {
+        var ugHsb = rgbToHsb(ugColor);
+        ugHsb.x = fract(ugHsb.x + u.hsbShift.x);
+        ugHsb.y = clamp(ugHsb.y + u.hsbShift.y, 0.0, 1.0);
+        ugHsb.z = clamp(ugHsb.z + u.hsbShift.z, 0.0, 1.0);
+        ugColor = hsbToRgb(ugHsb);
+      }
     }
     return vec4<f32>(ugColor, ugOpacity);
   }
@@ -1208,7 +1232,7 @@ fn skyColorForRay(
     // Local vertical at the observer (LUT baked at ground level → up ≈ the
     // normalized camera position). rayDir + sun direction give the azimuth.
     let up = normalize(u.cameraPositionWC);
-    color = sampleSkyViewLut(up, rayDir, lightDirWC);
+    color = sampleSkyViewLut(skyViewLut, up, rayDir, lightDirWC);
   } else if (useLutPath) {
     color = sampleScatteringLut(
       inscatterLut, startPoint, rayDir, innerRadius, outerRadius,
@@ -1235,23 +1259,33 @@ fn skyColorForRay(
       outerRadius,
       fragCoord,
     );
+  }
 
-    // When inline dual light is enabled, reuse the same scattering medium for a
-    // second analytic march along the moon direction. Scale that contribution
-    // by moon phase and intensity; a disabled gate avoids the extra march.
-    if (u.atmosControl.y > 0.5 && u.moonControl.x > 0.001) {
-      let moonColor = computeScattering(
-        u.cameraPositionWC,
-        rayDir,
-        rayEnd,
-        normalize(u.moonLightDirWC),
-        innerRadius,
-        outerRadius,
-        fragCoord,
-      );
-      let moonScale = u.moonControl.x * u.moonControl.y;
-      color = color + moonColor * moonScale;
+  // Only one secondary light may contribute to the active scattering path.
+  var moonScale = 0.0;
+  var moonOpacity = 0.0;
+  if (useSkyViewLut) {
+    moonScale = skyViewMoonlight(upObsGlobal, cameraHeight - innerRadius, innerRadius);
+    moonOpacity = clamp(moonScale / 0.05, 0.0, 1.0);
+  } else if (u.atmosControl.y > 0.5 && u.moonControl.x > 0.001) {
+    moonOpacity = u.moonControl.x;
+    if (!useLutPath) {
+      moonScale = u.moonControl.x * u.moonControl.y;
     }
+  }
+  if (moonScale > 0.0) {
+    var moonColor: vec3<f32>;
+    if (useSkyViewLut && u.moonControl.w > 0.5) {
+      moonColor = sampleSkyViewLut(
+        moonInscatterLut, normalize(u.cameraPositionWC), rayDir, u.moonLightDirWC,
+      );
+    } else {
+      moonColor = computeScattering(
+        u.cameraPositionWC, rayDir, rayEnd, normalize(u.moonLightDirWC),
+        innerRadius, outerRadius, fragCoord,
+      );
+    }
+    color = color + moonColor * moonScale;
   }
 
   // Optional multiple scattering uses the sun-relative sky-view domain and the
@@ -1265,7 +1299,7 @@ fn skyColorForRay(
     // `u.sunDirectionWC`, including in `LEGACY_OVERHEAD` mode where
     // `lightDirWC` varies per fragment.
     let upDir = normalize(u.cameraPositionWC);
-    let msColor = sampleMultipleScatterLut(upDir, rayDir, u.sunDirectionWC);
+    let msColor = sampleSkyViewLut(multipleScatterLut, upDir, rayDir, u.sunDirectionWC);
     // This is a perceptual scale rather than a physical coefficient.
     const MS_SCALE: f32 = 0.06;
     color = color + max(msColor, vec3<f32>(0.0)) * MS_SCALE;
@@ -1287,9 +1321,11 @@ fn skyColorForRay(
     color += computeLimbAirglow(
       u.cameraPositionWC,
       rayDir,
-      lightDirWC,
+      u.sunDirectionWC,
       innerRadius,
+      u.ellipsoidInverseRadiiSquared,
       u.airglowIntensity,
+      linearHdrMode,
     );
   }
 
@@ -1312,6 +1348,66 @@ fn skyColorForRay(
       u.dualLightControl.y,
       u.milkyWayIntensity,
     );
+  }
+
+  // Unified nocturnal moonlight activity across both LUT and analytic paths.
+  let activeMoonScale = max(
+    moonScale,
+    select(
+      0.0,
+      u.dualLightControl.y * u.dualLightControl.z,
+      u.dualLightControl.x > 0.5 && u.dualLightControl.y > 0.001,
+    ),
+  );
+
+  // In linear HDR, SKY_LINEAR_HDR_EXPOSURE_SCALE (0.2) matches daytime sky intensity
+  // (~22-50) to ground exposure (~10), but crushes post-sunset twilight below SDR
+  // PBR-Neutral's toe. Restrict the 3.2x lift to solar twilight (-12 deg to +1 deg)
+  // so deep-night lunar horizons are not amplified into warm ochre smog.
+  var moonDiscAlpha: f32 = 0.0;
+  if (linearHdrMode) {
+    let sunEl = dot(upObsGlobal, lightDirWC);
+    let twilightLiftW =
+      smoothstep(-0.21, -0.06, sunEl) * (1.0 - smoothstep(-0.04, 0.02, sunEl));
+    if (twilightLiftW > 0.001) {
+      color = color * mix(1.0, 3.2, twilightLiftW);
+    }
+    // Deep-night marine lunar sky: rebalance low-airmass reddened lunar scatter
+    // toward photographic cool midnight-indigo, and add a 0-fetch analytic lunar
+    // diffraction corona (~1.2 deg) + marine Mie aureole (~7.5 deg) strictly on
+    // non-eclipse lunar nights (0 cost & 0 diff in daytime / solar eclipses).
+    if (activeMoonScale > 0.001 && u.eclipseControl.x <= 0.0) {
+      let deepNightW = 1.0 - smoothstep(-0.20, -0.08, sunEl);
+      if (deepNightW > 0.001) {
+        let skyLum = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let horizonGrad = 1.0 - smoothstep(0.0, 0.45, max(dot(rayDir, upObsGlobal), 0.0));
+        let indigoFloor = mix(
+          vec3<f32>(0.018, 0.036, 0.095),
+          vec3<f32>(0.055, 0.112, 0.235),
+          horizonGrad,
+        ) * clamp(activeMoonScale / 0.12, 0.25, 1.5);
+        let indigoBalanced = max(skyLum * vec3<f32>(0.34, 0.56, 1.32), indigoFloor);
+        color = mix(color, indigoBalanced, deepNightW * 0.82);
+
+        let moonDir = normalize(u.moonLightDirWC);
+        let moonElev = dot(upObsGlobal, moonDir);
+        let cosMoon = clamp(dot(rayDir, moonDir), -1.0, 1.0);
+        let thetaMoon = acos(cosMoon);
+        let moonVis =
+          smoothstep(-0.02, 0.06, moonElev) *
+          smoothstep(-0.04, 0.01, dot(rayDir, upObsGlobal));
+        moonDiscAlpha = smoothstep(0.14, 0.022, thetaMoon) * moonVis * deepNightW;
+        let corona = exp(-pow(thetaMoon / 0.020, 1.40)) * 2.25;
+        let aureole = exp(-pow(thetaMoon / 0.130, 1.15)) * 0.44;
+        let broadVeil = exp(-pow(thetaMoon / 0.420, 1.05)) * 0.075;
+        let moonGlowColor =
+          vec3<f32>(0.90, 0.94, 1.04) * corona +
+          vec3<f32>(0.38, 0.58, 0.94) * aureole +
+          vec3<f32>(0.18, 0.32, 0.68) * broadVeil;
+        let moonPhaseGain = clamp(activeMoonScale / 0.12, 0.0, 1.85);
+        color = color + moonGlowColor * (moonVis * deepNightW * moonPhaseGain * 1.45);
+      }
+    }
   }
 
   // Match WebGL's post-scattering pipeline order:
@@ -1372,10 +1468,10 @@ fn skyColorForRay(
   );
   // nightAlpha: 1.0 on day side, 0.0 on night side.
   var nightAlpha = clamp(dot(normalize(skyPoint), lightDirWC), 0.0, 1.0);
-  if (u.atmosControl.y > 0.5 && u.moonControl.x > 0.001) {
+  if (moonOpacity > 0.0 && !linearHdrMode) {
     let moonNight =
       clamp(dot(normalize(skyPoint), normalize(u.moonLightDirWC)), 0.0, 1.0) *
-      u.moonControl.x;
+      moonOpacity;
     nightAlpha = max(nightAlpha, moonNight);
   }
   let opacity = altitudeOpacity * pow(nightAlpha, 0.5);
@@ -1385,9 +1481,24 @@ fn skyColorForRay(
     alpha = clamp(mix(boundedBlue, 1.0, opacity), 0.0, 1.0);
     if (hasUpperGlow) {
       let peakChannel = max(finalColor.r, max(finalColor.g, finalColor.b));
-      let boundedMax = clamp(1.0 - exp(-max(peakChannel, 0.0)), 0.0, 1.0);
+      let peakPos = max(peakChannel, 0.0);
+      let boundedMax = clamp(select(1.0 - exp(-peakPos), peakPos * (1.0 - 0.5 * peakPos), peakPos < 1.0e-3), 0.0, 1.0);
       alpha = clamp(max(alpha, boundedMax), 0.0, 1.0);
     }
+    // Preserve >=94% star transmittance on non-eclipse lunar night away from the
+    // lunar disc while keeping pre-divide sky & corona radiance 100% intact.
+    let nightPeak = max(finalColor.r, max(finalColor.g, finalColor.b));
+    let lunarAlpha = clamp(1.0 - exp(-max(nightPeak, 0.0) * 1.15), 0.0, 1.0);
+    alpha = clamp(max(alpha, lunarAlpha * step(1.0e-4, activeMoonScale)), 0.0, 1.0);
+    if (activeMoonScale > 1.0e-4 && opacity < 0.01 && u.eclipseControl.x <= 0.0) {
+      alpha = min(alpha, mix(0.06, 0.65, moonDiscAlpha));
+    }
+    let unpremulEps = select(1.0e-3, 1.0e-6, hasUpperGlow);
+    finalColor = select(
+      finalColor,
+      finalColor / max(alpha, unpremulEps),
+      alpha > unpremulEps && opacity < 0.999,
+    );
   } else {
     alpha = mix(finalColor.b, 1.0, opacity);
     if (hasUpperGlow) {

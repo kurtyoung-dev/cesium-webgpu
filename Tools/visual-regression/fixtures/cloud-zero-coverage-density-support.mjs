@@ -75,6 +75,23 @@ function statement(tokens, env) {
   let operator = at > 1 ? tokens[at - 1].text : undefined;
   if (!["*", "+", "-", "/"].includes(operator)) operator = undefined;
   const lhs = tokens.slice(0, operator ? at - 1 : at);
+  // A field of a local struct: WGSL structs are values, so the local becomes a
+  // copy of itself with that one field set.
+  if (!operator && lhs.length === 3 && lhs[1].text === ".") {
+    assert.equal(lhs[0].kind, "id");
+    assert.equal(lhs[2].kind, "id");
+    let owner = env;
+    while (!Object.hasOwn(owner, lhs[0].text) && Object.getPrototypeOf(owner))
+      owner = Object.getPrototypeOf(owner);
+    assert(Object.hasOwn(owner, lhs[0].text), "field of undeclared variable");
+    const local = owner[lhs[0].text];
+    assert(Object.hasOwn(local, lhs[2].text), "assignment to unknown field");
+    owner[lhs[0].text] = {
+      ...local,
+      [lhs[2].text]: expression(tokens.slice(at + 1), env),
+    };
+    return;
+  }
   assert.equal(lhs.length, 1, "only local assignment is supported");
   assert.equal(lhs[0].kind, "id");
   const name = lhs[0].text;
@@ -157,6 +174,9 @@ export function fixture({
   baked = true,
   sources = subjects(),
   mutate,
+  // The wind the material shift reads; still by default, with the camera at
+  // the flat fixtures' origin.
+  wind: { camera = [0, 0, 0], direction = [0, 0], speed = 0, time = 0 } = {},
 } = {}) {
   const H = shaderDefines.ShaderDefineHi,
     hi =
@@ -198,9 +218,10 @@ export function fixture({
     weatherMapEnabled: Number(weather || population !== undefined),
     weatherStrength: 1,
     profileShape: 0,
-    windDirection: v2(0, 0),
-    windSpeed: 0,
-    time: 0,
+    windDirection: v2(...direction.map(f)),
+    windSpeed: f(speed),
+    time: f(time),
+    cameraPosition: v(...camera.map(f)),
     genusFibreStrength: f(strength),
     genusFibreAnisotropy: f(aspect),
     densityMultiplier: 1,
@@ -235,6 +256,12 @@ export function fixture({
       cameraAndPlanet: v4(0, 0, 0, 10),
       cloudWindAndTime: v4(0, 0, 0, 0),
       cloudDensityShape: v4(1, 1, 1, 0),
+      // The fog's cloud shell, relative to eye: the camera sits at the centre
+      // of a round planet of radius cameraAndPlanet.w (equatorial in w, polar
+      // in altitudeCurvature.w), with no wind displacement.
+      cloudShellRTE: v4(0, 0, 0, 10),
+      altitudeCurvature: v4(0, 0, 0, 10),
+      cloudDisplacementEnu: v4(0, 0, 0, 0),
     },
     __functions: {
       exp: Math.exp,
@@ -247,6 +274,17 @@ export function fixture({
       WeatherChannels: channels,
       decodeWeatherChannels: () => channels(1, 0, 0),
       CloudNoiseMipLevels: (shape, warp, detail) => ({ shape, warp, detail }),
+      CloudEnuBasis: (east, north, up) => ({ east, north, up }),
+      // The shift's rotations into the noise domains are not modelled: every
+      // fixture that runs the macro keeps the material shift at zero, where
+      // the advance leaves the fixture's zero coordinates as they are.
+      advanceCloudDensityCoordinates: (input, shift) => {
+        assert(
+          mini.laneValues(shift).every((lane) => lane === 0),
+          "the macro fixtures run with a zero material shift",
+        );
+        return { ...input };
+      },
       CloudMacroSample: (
         preErosion,
         densityFactor,
@@ -316,19 +354,31 @@ export function fixture({
     "cloudCoverageGate",
     "applyGenusBaseVarianceBudget",
     "cloudErodedDensity",
+    "cloudEnuBasis",
+    "cloudSampleWindNoise",
+    "cloudSampleNoiseCoordinates",
     "cloudMacroSampleAt",
     "cloudDensityFromMacro",
     "cloudBaseFromMacro",
     "cloudDensityAtCoordinates",
     "legacyCloudDensity",
     "legacyCloudBaseDensity",
+    "cloudSatelliteWeight",
     "cloudDensityIBL",
+    "rayEllipsoidIntersectRTE",
     "sampleCloudShadow",
     "normalizeFogCheapCloudField",
   ];
   for (const name of names)
     if (source.includes("fn " + name + "("))
       g.__functions[name] = compileCaller(source, name, g);
+  // The fog module declares its own shell axes from its own uniforms; the march
+  // declares another cloudShellAxes, so the fog's helpers come from the fog
+  // subject. Only the fog calls them in this harness.
+  const fogSource = preprocess(sources.fog, 0, hi, 0);
+  for (const name of ["cloudShellAxes", "fogCloudMidpointDistance"])
+    if (fogSource.includes("fn " + name + "("))
+      g.__functions[name] = compileCaller(fogSource, name, g);
   const api = g.__functions,
     args = [v(0, 0, 0), coordinates, v(0, 0, 0), 0.5, 0, 10000, 0];
   return {
@@ -345,7 +395,9 @@ export function fixture({
       if (name === "legacy")
         return api.legacyCloudDensity(v(0, 0, 0), 0.5, 0, 10000);
       if (name === "ibl") return api.cloudDensityIBL(v(0, 0, 0), 0.5, 0);
-      if (name === "fog") return api.sampleCloudShadow(v(0, 10, 0), v(0, 0, 0));
+      // The froxel 10 m above the camera at the planet centre, on the shell's
+      // inner radius; the base altitude is read only by the hi-fi path.
+      if (name === "fog") return api.sampleCloudShadow(v(0, 10, 0), 0);
       if (name === "genus")
         return api.applyGenusBaseVarianceBudget(0, this.threshold());
       throw Error(name);
@@ -399,5 +451,25 @@ export function adapterCalibration() {
   assert.throws(
     () => compileCaller("fn bad() -> f32 { loop { return 0.0; } }", "bad", g)(),
     /unsupported control flow/,
+  );
+  // A field assignment replaces the local struct by a copy with that field set.
+  const field = compileCaller(
+      "fn field(s: S, x: f32) -> S { var r = s; r.b = x * 2.0; return r; }",
+      "field",
+      g,
+    ),
+    input = { a: 1, b: 2 };
+  assert.deepEqual(field(input, f(0.2)), { a: 1, b: f(f(0.2) * 2) });
+  assert.deepEqual(input, { a: 1, b: 2 }, "the argument is not written");
+  assert.throws(
+    () =>
+      compileCaller(
+        "fn bad(s: S) -> S { s.c = 1.0; return s; }",
+        "bad",
+        g,
+      )({
+        a: 1,
+      }),
+    /assignment to unknown field/,
   );
 }

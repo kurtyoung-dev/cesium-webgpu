@@ -13,6 +13,8 @@ export const VIEW =
 const DEFINES = "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts";
 const INCLUDE_CHUNKS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUWgslIncludeChunks.ts";
+const BEACH_CHUNKS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUWgslBeachSurfChunks.ts";
 const OCEAN_CHUNKS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUWgslOceanChunks.ts";
 const PREPROCESSOR =
@@ -87,7 +89,11 @@ function executeTs(source, filename, require) {
   return module.exports;
 }
 
-function stripOneSingleDeckBlock(lines, directive, requirePresent = true) {
+export function stripOneSingleDeckBlock(
+  lines,
+  directive,
+  requirePresent = true,
+) {
   const starts = lines.flatMap((line, index) =>
     line.trim() === directive ? [index] : [],
   );
@@ -172,7 +178,10 @@ export async function loadSubject(options = {}) {
     reader.read(INCLUDE_CHUNKS),
     INCLUDE_CHUNKS,
     (name) => {
-      // The registry's import-free ocean companion is the only import it takes.
+      // Execute the two import-free registry companions with the same reader.
+      if (name === "./WebGPUWgslBeachSurfChunks.js") {
+        return executeTs(reader.read(BEACH_CHUNKS), BEACH_CHUNKS, rejectImport);
+      }
       if (name === "./WebGPUWgslOceanChunks.js") {
         return executeTs(reader.read(OCEAN_CHUNKS), OCEAN_CHUNKS, rejectImport);
       }
@@ -309,6 +318,28 @@ export function caseFor(
   };
 }
 
+// This interpreter passes objects by identity. Accept just the one local
+// address pattern used by the compiled view shader, including mutated inputs.
+function viewFunctions(subject, compiled, globals) {
+  const signature =
+    /fn compositeCloudDeck\(\s*result: ptr<function, CloudViewResult>,/g;
+  const calls = /compositeCloudDeck\(\s*&result,/g;
+  assert.equal(compiled.match(signature)?.length, 1);
+  const count = compiled.match(/\bcompositeCloudDeck\(/g).length - 1;
+  assert.ok(count > 0);
+  assert.equal(compiled.match(calls)?.length, count);
+  const source = compiled
+    .replace(signature, "fn compositeCloudDeck(result: CloudViewResult,")
+    .replace(calls, "compositeCloudDeck(result,")
+    .replace(/fn compositeCloudDeck\([\s\S]*?\n\}/, (body) =>
+      body.replaceAll("(*result).", "result."),
+    );
+  return subject.runtime.runtime(source, globals, [
+    "compositeCloudDeck",
+    "integrateCloudView",
+  ]);
+}
+
 export function evaluateIntegration(subject, compiled, sample) {
   const calls = [],
     queries = [];
@@ -335,9 +366,7 @@ export function evaluateIntegration(subject, compiled, sample) {
       },
     },
   };
-  const functions = subject.runtime.runtime(compiled, g, [
-    "integrateCloudView",
-  ]);
+  const functions = viewFunctions(subject, compiled, g);
   return {
     result: functions.integrateCloudView(...sample.args),
     calls,
@@ -367,7 +396,7 @@ export function prepareMutation(subject, rewrite) {
     subject.on,
     "executed mutant changes actual compiled source",
   );
-  subject.runtime.compile(mutated, "integrateCloudView", {
+  viewFunctions(subject, mutated, {
     __round: Math.fround,
     __functions: {},
     __zero: () => ({}),

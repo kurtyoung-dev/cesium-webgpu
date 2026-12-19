@@ -272,11 +272,15 @@ function populationProfile(extended = 0, mutate = (source) => source) {
     },
   };
   const gradient = block(main, "heightGradientFor");
-  // Both branches return, so spelling else-if as a second guard is identical
-  // and keeps the evaluator's restricted grammar without transcribing math.
-  assert.equal(gradient.split("} else if (").length - 1, 1);
+  // A per-genus switch spells its second guard as else-if; both branches
+  // return, so a second plain guard is identical and keeps the evaluator's
+  // restricted grammar without transcribing math. A blended profile has no
+  // branch. Either way the evaluator runs the shipped text, and no else is left.
+  assert.ok(gradient.split("} else if (").length - 1 <= 1);
+  const evaluated = gradient.replace("} else if (", "} if (");
+  assert.doesNotMatch(evaluated, /\belse\b/);
   globals.__functions.heightGradientFor = math.compileFunction(
-    gradient.replace("} else if (", "} if ("),
+    evaluated,
     "heightGradientFor",
     globals,
   );
@@ -493,7 +497,13 @@ test("population resolver retains straight colour until the view applies opacity
       Math.abs(a - b) <= Math.max(1e-12, Math.abs(b) * 1e-9),
       `${label}: ${a} against ${b}`,
     );
-  for (const aerial of [0, 0.3]) {
+  // The aerial colour is scaled by the lit fraction of the air column (1 in
+  // sunlit air, below 1 in Earth's shadow; look-change row
+  // NEW-NEON-CYCLES-CLOUD-LOOK-CHANGES-NO-SWITCH), stubbed with a known value.
+  const cases = [0, 0.3].flatMap((aerial) =>
+    [1, 0.6].map((airLight) => [aerial, airLight]),
+  );
+  for (const [aerial, airLight] of cases) {
     const resolve = math.compileFunction(resolveSource, "cloudResolveDeck", {
       cloud: {
         exposure,
@@ -507,6 +517,7 @@ test("population resolver retains straight colour until the view applies opacity
         cloudShellAxes: () => math.vec(1, 1, 1),
         cloudAirCurvatureRadius: () => 1,
         cloudAerialFraction: () => aerial,
+        cloudAerialLight: () => airLight,
         mix,
       },
     });
@@ -531,14 +542,15 @@ test("population resolver retains straight colour until the view applies opacity
       const radiance = publishedRadiance({ hazed, alpha });
       math.laneValues(radiance).forEach((value, i) => {
         // The straight colour is the exposed radiance over itself plus the
-        // opacity, tone mapped; the air fraction blends it toward the aerial
-        // colour; the view scales the blend by the opacity once.
+        // opacity, tone mapped; the air fraction blends it toward the lit
+        // aerial colour; the view scales the blend by the opacity once.
         const exposed = weighted[i] * exposure;
         const straight = exposed / (exposed + alpha);
         close(
           value,
-          (straight * (1 - aerial) + aerialColor[i] * aerial) * alpha,
-          `alpha ${alpha} aerial ${aerial} channel ${i}`,
+          (straight * (1 - aerial) + aerialColor[i] * airLight * aerial) *
+            alpha,
+          `alpha ${alpha} aerial ${aerial} air light ${airLight} channel ${i}`,
         );
       });
     }

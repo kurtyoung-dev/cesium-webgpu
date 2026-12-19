@@ -15,6 +15,7 @@ import {
 } from "./SceneRenderer.js";
 import { updateDebugFrustumPlanes } from "./SceneDebug.js";
 import SceneMode from "./SceneMode.js";
+import updateShadowMaps from "./ViewportShadows.js";
 
 const isShadowedPass = [];
 isShadowedPass[Pass.GLOBE] = true;
@@ -299,55 +300,6 @@ function restoreViewportExecutionState(scratch) {
  * @private
  */
 
-function updateShadowMaps(scene) {
-  const frameState = scene._frameState;
-  const { passes, shadowState, shadowMaps } = frameState;
-  const length = shadowMaps.length;
-
-  const shadowsEnabled =
-    length > 0 &&
-    !passes.pick &&
-    !passes.pickVoxel &&
-    scene.mode === SceneMode.SCENE3D;
-  if (shadowsEnabled !== shadowState.shadowsEnabled) {
-    ++shadowState.lastDirtyTime;
-    shadowState.shadowsEnabled = shadowsEnabled;
-  }
-
-  shadowState.lightShadowsEnabled = false;
-
-  if (!shadowsEnabled) {
-    return;
-  }
-
-  for (let j = 0; j < length; ++j) {
-    if (shadowMaps[j] !== shadowState.shadowMaps[j]) {
-      ++shadowState.lastDirtyTime;
-      break;
-    }
-  }
-
-  shadowState.shadowMaps.length = 0;
-  shadowState.lightShadowMaps.length = 0;
-
-  for (let i = 0; i < length; ++i) {
-    const shadowMap = shadowMaps[i];
-    shadowMap.update(frameState);
-
-    shadowState.shadowMaps.push(shadowMap);
-
-    if (shadowMap.fromLightSource) {
-      shadowState.lightShadowMaps.push(shadowMap);
-      shadowState.lightShadowsEnabled = true;
-    }
-
-    if (shadowMap.dirty) {
-      ++shadowState.lastDirtyTime;
-      shadowMap.dirty = false;
-    }
-  }
-}
-
 function updateAndRenderPrimitives(
   scene,
   includeNormalEnvironmentRefreshes = true,
@@ -414,6 +366,8 @@ function updateAndRenderPrimitives(
 
   setCpuScenePhase(scene, "primitiveTraversal");
   if (scene._globe) {
+    // Globe commands capture their lighting bindings during traversal.
+    scene._alternateSceneRenderer?.prepareGlobe?.(scene, context);
     scene._globe.render(frameState);
   }
 }

@@ -55,20 +55,44 @@ describe("Horizon 0.2c: Shader / Physics Correctness & WasmLoader", () => {
   });
 
   it("1. Validates all modified WGSL shaders with Naga (with f16 capability note if unsupported by CLI)", () => {
-    const cloudDomain = readFileSync(
-      path.join(
-        engineSourceDir,
-        "Shaders/WebGPU/Environment/CloudDensityDomain.wgsl",
-      ),
+    // The fog's compute module is validated as the engine assembles it: the
+    // chunks named in WebGPUVolumetricFogResources.ts's
+    // VOLUMETRIC_FOG_COMPUTE_SOURCE template, in that order, each read from
+    // the .wgsl beside the .js it imports, then preprocessed with defines 0
+    // as WebGPUShaderModuleCache.getOrCreate does for that source.
+    const fogResourcesDir = path.join(engineSourceDir, "Renderer/WebGPU");
+    const fogResources = readFileSync(
+      path.join(fogResourcesDir, "WebGPUVolumetricFogResources.ts"),
       "utf8",
     );
-    const volFog = readFileSync(
-      path.join(engineSourceDir, "Shaders/WebGPU/Compute/VolumetricFog.wgsl"),
-      "utf8",
+    const fogTemplate = fogResources.match(
+      /const VOLUMETRIC_FOG_COMPUTE_SOURCE = `([^`]*)`;/,
+    );
+    assert.ok(fogTemplate, "VOLUMETRIC_FOG_COMPUTE_SOURCE template not found");
+    const fogChunks = [...fogTemplate[1].matchAll(/\$\{(\w+)\}/g)].map(
+      ([, name]) => {
+        const from = fogResources.match(
+          new RegExp(`import ${name} from "([^"]+)\\.js";`),
+        );
+        assert.ok(from, `no import for ${name}`);
+        return path.join(fogResourcesDir, `${from[1]}.wgsl`);
+      },
+    );
+    assert.ok(
+      fogChunks.some((p) => p.endsWith("VolumetricFog.wgsl")) &&
+        fogChunks.some((p) => p.endsWith("CloudDensityDomain.wgsl")),
+      "the fog module carries VolumetricFog.wgsl and the CloudDensityDomain chunk",
+    );
+    const volFogModule = fogChunks
+      .map((p) => readFileSync(p, "utf8"))
+      .join("\n");
+    assert.doesNotThrow(
+      () => naga.validate_wgsl(volFogModule),
+      "VolumetricFog.wgsl must pass Naga WGSL validation",
     );
     assert.doesNotThrow(
-      () => naga.validate_wgsl(`${cloudDomain}\n${volFog}`),
-      "VolumetricFog.wgsl must pass Naga WGSL validation",
+      () => naga.validate_wgsl(preprocess(volFogModule, 0, 0, 0)),
+      "VolumetricFog.wgsl must pass Naga WGSL validation (preprocessed, defines 0)",
     );
 
     for (const rel of [

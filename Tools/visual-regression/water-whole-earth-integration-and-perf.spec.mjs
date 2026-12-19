@@ -270,9 +270,21 @@ function runWgslRange(tokens, pos, end, env) {
       const br = M.evaluate(cond.node, env) ? [cond.next + 2, cThen] : elseR;
       if (br) {
         const r = runWgslRange(tokens, br[0], br[1], Object.create(env));
-        if (r.returned) return r;
+        if (r.returned || r.broke) return r;
       }
       pos = nx;
+    } else if (tok.text === "loop") {
+      const cLoop = findCloseBrace(tokens, pos + 1);
+      for (let it = 0; it < 32; it++) {
+        const r = runWgslRange(tokens, pos + 2, cLoop, Object.create(env));
+        if (r.returned) return r;
+        if (r.broke) break;
+      }
+      pos = cLoop + 1;
+    } else if (tok.text === "break") {
+      return { returned: false, broke: true, value: undefined };
+    } else if (tok.text === "_" && tokens[pos + 1]?.text === "=") {
+      pos = evAt(pos + 2)[1];
     } else if (tok.kind === "id") {
       const [t, op] = [tok.text, tokens[pos + 1]?.text];
       if (op === ".") [env[t][tokens[pos + 2].text], pos] = evAt(pos + 4);
@@ -297,8 +309,8 @@ function compileWgslBlockFn(cleanSrc, name, globals) {
 }
 
 function buildUnprunedReferenceOceanWgsl(src) {
-  const g1 = "if (rawNdotV < 0.0 && meanSurfaceRelEyeUp > 0.25)";
-  const g2 = "let godRayRgb = sampleUnderwaterGodRays(input.position);";
+  const g1 =
+    "if (cameraSubmerged) { shaded = shadeSubmergedOceanCeiling(input); }";
   const swaps = [
     [
       "halfExt <= 0.0 || abs(localEastM) >= halfExt || abs(localNorthM) >= halfExt",
@@ -315,22 +327,31 @@ function buildUnprunedReferenceOceanWgsl(src) {
       "if (nearDetailActive) { wakeRawFrag = evaluateVesselWakes(input.posRelEye, detailFade); sweFrag = sampleCoastalSweSurface(shoreEastM, shoreNorthM); }",
       "wakeRawFrag = evaluateVesselWakes(input.posRelEye, detailFade); sweFrag = sampleCoastalSweSurface(shoreEastM, shoreNorthM);",
     ],
-    // Two gates read this text: the persistent-foam fetch and the de-tile
-    // rotated-foam fetch; the reference opens both.
+    // Two gates open the foam fetches; the reference opens both: the
+    // persistent-foam fetch, behind the dry early-out, and the de-tile
+    // rotated-foam fetch.
     [
-      "if (ocean.foamStrength > 0.0 && altitudeHandover > 1.0e-3)",
+      "if (!dryEarlyOut && ocean.foamStrength > 0.0 && altitudeHandover > 1.0e-3)",
       "if (true)",
-      2,
     ],
+    ["if (ocean.foamStrength > 0.0 && altitudeHandover > 1.0e-3)", "if (true)"],
     [
       "if (nightGate > 1.0e-4 && oceanAtmo.celestialStarAndRain.x > 1.0e-4 && lunarVeil > 1.0e-4 && cloudTransmittance > 1.0e-4 && nightGate * oceanAtmo.celestialStarAndRain.x * lunarVeil * cloudTransmittance > 2.0e-6)",
+      "if (true)",
+    ],
+    [
+      "if (altitudeHandover > 1.0e-3 || coastShoreFoam > 1.0e-4 || bathySurf.z > 1.0e-4 || bathySurf.w > 1.0e-4 || nearDetailActive)",
       "if (true)",
     ],
     [
       "if (foamCandidate > 0.01 && ocean.foamStrength > 0.0 && detailFade > 1.0e-5 && altitudeHandover > 1.0e-3)",
       "if (true)",
     ],
-    [`  ${g1} {\n    ${g2}`, `  ${g2}\n  ${g1} {`],
+    // The god-ray sample is unconditional above the water in the reference.
+    [
+      g1,
+      `if (!cameraSubmerged) { let _uGod = sampleUnderwaterGodRays(input.position); } ${g1}`,
+    ],
   ];
   return swaps.reduce(
     (acc, [a, b, count], i) => replaceOnce(acc, a, b, `u${i}`, count),
@@ -402,9 +423,40 @@ function buildOceanShaderEvaluator(oceanWgsl) {
     textureSample: () => V4(0.06, -0.04, 0.018, 0.14),
     textureSampleGrad: () => V4(0.06, -0.04, 0.018, 0.14),
     evaluateVesselWakes: () => V2(0, 0),
+    sampleSurfaceFlowClipmap: () => V4(0, 0, 0, 0),
+    unpackSurfaceFlowTexel: () => V4(0, 0, 0, 0),
+    sampleOceanToroidalClipmap: () => ({
+      covered: false,
+      hydro: V4(1, 0, 0, 0),
+      depthMeters: 85,
+      waterTypeCode: 1,
+      activeRingTexelRad: 19.5 / 6378137,
+      activeLayer: 0,
+      activeRingUv: V2(0.5, 0.5),
+      shoreDistMeters: 5000,
+      fetchExposure: 1,
+    }),
+    evaluateOceanCoastalDepthMeters: () => 85,
+    evaluateOceanShelfDistanceMeters: () => 5000,
+    evaluateOceanBasinFetchScale: () => 1,
+    sampleOceanShoreNormalEN: () => V2(0, 1),
+    evaluateDecimaShorelineSurfFragment: () => V4(0, 0, 0, 0),
+    evaluateOceanRefractionOnlyReefTint: (c) => c,
+    evaluateOceanCoastalSsr: () => V4(0, 0, 0, 0),
+    evaluateOceanShallowShelfRefraction: (c) => c,
+    evaluateOceanDeTileSlope: (_u, _dx, _dy, sl, v) => V3(sl.x, sl.y, v),
+    evaluateDirectionalSlopeCovariance: () => V3(0.002, 0.002, 0),
+    evaluateDirectionalLeanGlintScale: () => 1,
+    evaluateCrestJacobianSss: () => 0,
+    evaluateCrestJacobianSssWithD0: () => 0,
+    pack2x16float: () => 0,
+    unpack2x16float: () => V2(0, 0),
+    inverseSqrt: lift((x) => 1 / Math.sqrt(Math.max(x, 1e-12))),
+    exp2: lift((x) => Math.pow(2, x)),
+    log2: lift(Math.log2),
   };
   [2, 3, 4].forEach((n) => (fns[`vec${n}`] = vc(n)));
-  "sin,cos,exp,round".split(",").forEach((k) => (fns[k] = lift(Math[k])));
+  "sin,cos,exp,round,tanh".split(",").forEach((k) => (fns[k] = lift(Math[k])));
   "clamp,smoothstep,max,min,normalize,select"
     .split(",")
     .forEach((k) => (fns[k] = (...a) => swz(M.BUILTINS[k](...a))));
@@ -417,7 +469,7 @@ function buildOceanShaderEvaluator(oceanWgsl) {
   ocean.sunDirection = swz(M.BUILTINS.normalize(V3(0.35, 0.25, 0.9)));
   ocean.moonDirection = swz(M.BUILTINS.normalize(V3(-0.2, 0.4, 0.88)));
   const oceanAtmo = parseWgslProps(
-    "cloudShadowParams:0,0.6,0.8,0.92;octSkyRow0:0.18,0.24,0.28,0.18;octSkyRow1:0.32,0.54,0.62,0.32;octSkyRow2:0.3,0.58,0.66,0.3;octSkyRow3:0.18,0.24,0.28,0.18;octSkyZenithTint:0.22,0.52,0.96,0.65;octSkyHorizonTint:0.62,0.76,0.94,0.2;celestialStarAndRain:0.85,0.42,0,0",
+    "cloudShadowParams:0,0.6,0.8,0.92;octSkyRow0:0.18,0.24,0.28,0.18;octSkyRow1:0.32,0.54,0.62,0.32;octSkyRow2:0.3,0.58,0.66,0.3;octSkyRow3:0.18,0.24,0.28,0.18;octSkyZenithTint:0.22,0.52,0.96,0.65;octSkyHorizonTint:0.62,0.76,0.94,0.2;celestialStarAndRain:0.85,0.42,0,0;hdrControl:0,0,0,0",
   );
   const id4 = Array(16).fill(0);
   [0, 5, 10, 15].forEach((i) => (id4[i] = 1));
@@ -443,6 +495,7 @@ function buildOceanShaderEvaluator(oceanWgsl) {
   const state = {
     ...consts,
     ...texMap,
+    OVR_REVERSE_Z: false,
     camera,
     ocean,
     oceanAtmo,
@@ -450,16 +503,18 @@ function buildOceanShaderEvaluator(oceanWgsl) {
     surfaceFlowBuffer,
   };
   state.__functions = fns;
-  const skipS =
-    "vertexMain,fragmentMain,fragmentMainMrt,evaluateVesselWakes,shadeOceanFragment";
-  const skip = new Set(skipS.split(","));
+  const skip = new Set(
+    "vertexMain,fragmentMain,fragmentMainMrt,fragmentMainEarlyZ,fragmentMainMrtEarlyZ,fragmentMainSubmerged,fragmentMainMrtSubmerged,fragmentMainSubmergedEarlyZ,fragmentMainMrtSubmergedEarlyZ,evaluateVesselWakes,shadeOceanFragment,sampleSurfaceFlowClipmap,unpackSurfaceFlowTexel,sampleOceanToroidalClipmap,evaluateOceanCoastalDepthMeters,evaluateOceanShelfDistanceMeters,evaluateOceanBasinFetchScale,sampleOceanShoreNormalEN,evaluateDecimaShorelineSurfFragment,evaluateOceanRefractionOnlyReefTint,evaluateOceanCoastalSsr,evaluateOceanShallowShelfRefraction,evaluateOceanDeTileSlope,evaluateDirectionalSlopeCovariance,evaluateDirectionalLeanGlintScale,evaluateCrestJacobianSss,evaluateCrestJacobianSssWithD0".split(
+      ",",
+    ),
+  );
   for (const m of clean.matchAll(/\bfn\s+([A-Za-z0-9_]+)\s*\(/g)) {
     const name = m[1];
     if (skip.has(name)) continue;
     const fn = compileWgslBlockFn(clean, name, state);
-    if (name === "sampleFoamLaceLut")
+    if (name === "sampleFoamLaceLutWindRotated" || name === "evaluateFoamLace")
       fns[name] = (...a) => tap("foamLace", fn(...a));
-    else if (name === "evaluateNocturnalStarGlint")
+    else if (name === "evaluateCalibratedNocturnalStarGlint")
       fns[name] = (...a) => tap("starGlint", fn(...a));
     else fns[name] = fn;
   }
@@ -529,7 +584,7 @@ async function checkCompositePassContract(api) {
   assert.deepEqual(drawsDive[0].args, [3, 1, 0, 0]);
   const tgts = drawsDive[0].pipeline.descriptor.fragment.targets;
   const b0 = tgts[0].blend.color;
-  assert.ok(b0.srcFactor === "one" && b0.dstFactor === "one");
+  assert.ok(b0.srcFactor === "one" && b0.dstFactor === "one-minus-src-alpha");
   assert.ok(tgts[1].writeMask === 0 && !comp(fsDive.context, true));
   for (const p of [primAir, primAbyss, primOff, primDive]) {
     api.destroyWebGPUOceanResources(p);
@@ -677,7 +732,7 @@ function checkSweShorelineSwashContract(api) {
 const REGIMES = [
   "coastalSweHarborInside|0.4,0.2,0.89|256|1.1|0|960,540,0.5,85|0.35,0.62|60,45,-14|0.95|4,0,0,0",
   "openOceanSwellOutsideSwe|0.45,0.15,0.88|256|1|0|800,500,0.5,610|1.4,-0.8|520,310,-18|0.92|0,0,0,0",
-  "submergedReefMinus12m|0.2,0.15,0.96|256|0.8|0|960,420,0.4,16|0.22,0.41|6,4,12|1|4,1,0,0",
+  "submergedReefMinus12m|0.2,0.15,0.96|256|0.8|0|960,420,0.4,16|0.22,0.41|6,4,12|1|0,1,0,0",
   "nocturnalCoastalStarGlint|0.4,0.2,-0.45|0|0.9|1.8|920,560,0.5,140|0.75,0.3|110,80,-22|0.96|0,0,1,0",
   "orbitalHandover450km|0.3,0.2,0.93|-1|1|0|960,540,0.99,450000|12.3,-8.4|120000,80000,-426000|0|0,0,0,1",
 ];
@@ -698,7 +753,9 @@ function checkPrunedOceanShaderAndRadiance(oceanWgsl) {
       const o = ev.state.ocean;
       o.sunDirection = swz(M.BUILTINS.normalize(V3(...nums(sunS))));
       const rf = refrW > 0 ? 1 : 0;
-      o.refractionParams = refrW < 0 ? V4(0, 0, 0, 256) : V4(rf, rf, rf, refrW);
+      const isSub = name === "submergedReefMinus12m";
+      o.refractionParams =
+        refrW < 0 ? V4(0, 0, 0, 256) : V4(rf, rf, isSub ? 1 : 0, refrW);
       Object.assign(o, { foamStrength: foam, celestialMoonPhase: 0 });
       ev.state.camera._pad1 = pad1;
     }
@@ -731,11 +788,18 @@ function checkPrunedOceanShaderAndRadiance(oceanWgsl) {
       assert.ok(cR.sweTaps === 4 && cR.starGlint === 1);
     // The foam-lace LUT is a near-field lookup (it is skipped beyond the
     // near-detail range with or without the prunes), so at orbit the reference
-    // has foam fetches but no lace sample, and every near regime samples it once.
+    // has foam fetches but no lace sample, and every near regime above the
+    // water samples it once. A submerged camera shades the surface from below
+    // (`shadeSubmergedOceanCeiling`), which samples no foam lace.
     if (orbital)
       assert.ok(
         !cP.foamTaps && !cP.foamLace && cR.foamTaps >= 1 && cR.foamLace === 0,
         `${name}: pruned shader fetches no foam; reference fetches foam, no lace`,
+      );
+    else if (unpruned.state.ocean.refractionParams.z > 0.05)
+      assert.ok(
+        cP.foamLace === 0 && cR.foamLace === 0,
+        `${name}: the submerged ceiling samples no foam lace`,
       );
     else
       assert.ok(

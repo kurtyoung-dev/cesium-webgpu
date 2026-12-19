@@ -65,6 +65,7 @@ import {
   variantOnlyLines,
 } from "./lib/wgsl-variant.mjs";
 import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
+import { recordCloudModules } from "./lib/cloud-reconstruction-modules.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -85,6 +86,8 @@ const cloudRenderer = [
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
+  "WebGPUCloudCheckerboard.ts",
+  "WebGPUCloudMarchPipelines.ts",
   // The per-frame packer, which disarms reconstruction without attachments.
   "WebGPUCloudFrameUniformPacker.ts",
 ]
@@ -273,7 +276,7 @@ test("A2 only the requested emitting half march selects the emission axis", asyn
   );
   assertEmissionGate(await loadMarchEmissionOwners());
   const inert = await loadMarchEmissionOwners({
-    renderer: (source) =>
+    "WebGPUCloudMarchPipelines.ts": (source) =>
       replaceEmissionAnchor(
         source,
         // The first occurrence feeds the high define word; the second feeds the extension word.
@@ -327,20 +330,31 @@ test("A3 the emitting pipelines are SEPARATE objects, never a rebuild of the shi
   }
 });
 
-test("A4 the resolve compiles the CONSUMPTION axis, not the emission one", () => {
+test("A4 the resolve compiles the CONSUMPTION axis, not the emission one", async () => {
   // Two axes, two shaders. Compiling the resolve with the emission bit would
   // emit nothing (it has no emission blocks) and would silently leave the
   // consumer on the historical path — a failure with no symptom but a wrong
   // picture.
-  assert.match(
-    cloudRenderer,
-    /code: preprocess\(\n\s*CloudTemporalResolveWGSL,\n\s*0,\n\s*CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,\n\s*\),/,
-  );
-  assert.ok(
-    !cloudRenderer.includes(
-      "CloudTemporalResolveWGSL,\n        0,\n        CLOUD_MARCH_EMIT_DEFINES_HI,",
-    ),
-  );
+  const check = ({ temporal, consume }) => {
+    assert.equal(temporal, preprocess(resolveWgsl, 0, 0));
+    assert.equal(consume, preprocess(resolveWgsl, 0, CONSUME));
+  };
+  check(await recordCloudModules());
+  // The consuming resolve is compiled in the temporal resources owner, which
+  // does not otherwise import the emission mask: the mutant brings it in.
+  const mutant = await recordCloudModules({
+    "WebGPUCloudTemporalResources.ts": (source) =>
+      replaceEmissionAnchor(
+        replaceEmissionAnchor(
+          source,
+          "0x43545231,\n      CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,\n    );",
+          "0x43545231,\n      CLOUD_MARCH_EMIT_DEFINES_HI,\n    );",
+        ),
+        "import {\n  CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,",
+        "import {\n  CLOUD_MARCH_EMIT_DEFINES_HI,\n  CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,",
+      ),
+  });
+  assert.throws(() => check(mutant), assert.AssertionError);
   assert.match(
     cloudRenderer,
     /const CLOUD_MARCH_EMIT_DEFINES_HI =\n\s*ShaderDefineHi\.CLOUD_MARCH_EMIT_RECONSTRUCTION as number;/,
@@ -561,7 +575,7 @@ test("B8 the WGSL and the TS twin are the SAME expression, character for charact
   // The multi-deck composition, likewise.
   assert.ok(
     emitMarch.includes(
-      "result.weightedDistanceSum += transmittance * deck.weightedDistanceSum;",
+      "(*result).weightedDistanceSum += transmittance * deck.weightedDistanceSum;",
     ),
   );
   assert.ok(
@@ -570,17 +584,100 @@ test("B8 the WGSL and the TS twin are the SAME expression, character for charact
     ),
   );
   // The floors are the SAME numbers, or the twin stops predicting the shader.
-  assert.ok(emitMarch.includes("const CLOUD_EMIT_MIN_ALPHA: f32 = 1.0e-6;"));
-  assert.equal(CLOUD_EMIT_MIN_ALPHA, 1.0e-6);
+  assert.ok(
+    emitMarch.includes(
+      "const CLOUD_EMIT_MIN_ALPHA: f32 = 1.1754943508222875e-38;",
+    ),
+  );
+  assert.equal(CLOUD_EMIT_MIN_ALPHA, Math.fround(1.1754943508222875e-38));
+  assert.equal(CLOUD_EMIT_MIN_ALPHA, 2 ** -126);
   // The weight the emission uses IS the weight the radiance uses. If the
   // emission ever computed its own weight the depth would stop describing the
   // colour it accompanies.
   assert.ok(
     emitMarch.includes(
-      "result.weightedDistanceSum + sampleWeight * sampleDistance",
-    ),
+      "(*result).weightedDistanceSum += sampleWeight * sampleDistance;",
+    ) &&
+      emitMarch.includes(
+        "accumulateCloudDepth(&result, sampleDistance, sampleWeight);",
+      ),
     "the emission must accumulate the march's OWN sampleWeight",
   );
+});
+
+test("B9 the orbital weather shortcut contributes its own depth before returning", () => {
+  const call = "accumulateCloudDepth(&result, tMidOrb, baseCloudAlpha);";
+  const check = (source) => {
+    const code = source.replace(/\/\/[^\n]*/g, "").replace(/\s+/g, " ");
+    assert.equal(code.split(call).length, 2);
+    assert.ok(
+      code.includes(
+        "if (debugWindMode == 0u) { result.hazed = baseCloudRgb; " +
+          "result.alpha = baseCloudAlpha; " +
+          call +
+          " return result; }",
+      ),
+    );
+    assert.ok(
+      code.includes("orbOpacity * tMidOrb,") &&
+        code.includes("baseCloudAlpha = resolvedOrb.a;"),
+    );
+  };
+  const emit = preprocess(marchWgsl, 0, EMIT);
+  check(emit);
+  assert.ok(!defaultVariant(marchWgsl).includes(call));
+  for (const mutant of [
+    "",
+    call.replace("tMidOrb", "tEnd"),
+    call.replace("baseCloudAlpha", "1.0"),
+    "if (baseCloudAlpha > 0.5) { " + call + " }",
+  ]) {
+    assert.throws(
+      () => check(emit.replace(call, mutant)),
+      assert.AssertionError,
+    );
+  }
+
+  // With thin ice in front, dropping the base moment puts the mean in
+  // front of both layers despite the total opacity looking plausible.
+  const ice = { frontDistance: 525000, weightedDistanceSum: 5250, alpha: 0.01 };
+  const base = {
+    frontDistance: 531000,
+    weightedDistanceSum: 424800,
+    alpha: 0.8,
+  };
+  const actual = cloudCompositeMarchDepth([ice, base]);
+  assert.equal(actual.front, 525000);
+  assert.ok(Math.abs(actual.weighted - (5250 + 0.99 * 424800) / 0.802) < 1e-8);
+  const missing = cloudCompositeMarchDepth([
+    ice,
+    { ...base, frontDistance: -1, weightedDistanceSum: 0 },
+  ]);
+  assert.ok(missing.weighted < ice.frontDistance);
+});
+
+test("B10 positive cirrus weights preserve their distance below one millionth", () => {
+  const first = 556789.25;
+  const alpha = 3 * 2 ** -23;
+  const weightedDistanceSum = first * alpha;
+  assert.equal(
+    cloudMarchWeightedDepth(first, weightedDistanceSum, alpha),
+    first,
+  );
+  const ice = { frontDistance: first, weightedDistanceSum, alpha };
+  assert.equal(cloudCompositeMarchDepth([ice]).weighted, first);
+  const far = {
+    frontDistance: 610000,
+    weightedDistanceSum: 610000 * alpha,
+    alpha,
+  };
+  const joint = cloudCompositeMarchDepth([ice, far]);
+  const expected = (first + (1 - alpha) * far.frontDistance) / (2 - alpha);
+  assert.ok(Math.abs(joint.weighted - expected) < 1e-8);
+  assert.ok(joint.weighted > first && joint.weighted < far.frontDistance);
+  assert.ok(weightedDistanceSum / Math.max(alpha, 1.0e-6) < first);
+  assert.equal(cloudMarchWeightedDepth(-1, 0, alpha), -1);
+  assert.equal(cloudMarchWeightedDepth(first, 0, 0), -1);
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -832,8 +929,12 @@ test("D3 the empty-neighbourhood early-out is OUTPUT-EQUIVALENT, not a shortcut"
   const march = defaultVariant(marchWgsl);
   assert.ok(
     march.includes(
-      "result.radiance += transmittance * deck.alpha * deck.hazed;",
-    ),
+      "(*result).radiance += transmittance * deck.alpha * deck.hazed;",
+    ) &&
+      march.includes("(*result).alpha += transmittance * deck.alpha;") &&
+      march.includes(
+        "transmittance = compositeCloudDeck(&result, deck, transmittance);",
+      ),
     "the single-shell half-res path must emit premultiplied radiance",
   );
   assert.ok(
@@ -982,7 +1083,7 @@ test("E1 both opt-ins are DEFAULT OFF, and reconstruction implies the attachment
   );
 });
 
-test("E2 the emitting march writes the DEPTH slot with the contract's own clear value", () => {
+test("E2 the emitting march writes the DEPTH slot with the contract's own clear value", async () => {
   const marchBlock = cloudRenderer.slice(
     cloudRenderer.indexOf("const halfPass = encoder.beginRenderPass("),
     cloudRenderer.indexOf("halfPass.setPipeline("),
@@ -990,13 +1091,45 @@ test("E2 the emitting march writes the DEPTH slot with the contract's own clear 
   assert.ok(marchBlock.length > 0);
   assert.match(
     marchBlock,
-    /view: cache\.attachmentViews\[\s*CLOUD_MARCH_EMITTED_SLOT - 1\s*\]!,/,
+    /colorAttachments: buildCloudMarchColorAttachments\(\s*cache,\s*emitReconstruction,\s*useCheckerboard,?\s*\)/,
   );
   assert.match(
-    marchBlock,
-    /clearValue:\n\s*CLOUD_OWNED_ATTACHMENTS\[CLOUD_MARCH_EMITTED_SLOT - 1\]\n\s*\.clearValue,/,
-    "the sentinel must come from the contract, or a missed texel reads as distance zero",
+    cloudRenderer,
+    /const useCheckerboard =[^;]*!emitReconstruction &&/,
   );
+  const { engine, cache } = await recordCloudModules();
+  cache.quarterView = {};
+  cache.quarterDepthView = {};
+  const index = CLOUD_MARCH_EMITTED_SLOT - 1;
+  const sentinel = engine.CLOUD_OWNED_ATTACHMENTS[index].clearValue;
+  assert.deepEqual(sentinel, CLOUD_OWNED_ATTACHMENTS[index].clearValue);
+  for (const [emits, checkerboard] of [
+    [false, false],
+    [true, false],
+    [false, true],
+  ]) {
+    const list = engine.buildCloudMarchColorAttachments(
+      cache,
+      emits,
+      checkerboard,
+    );
+    assert.equal(list.length, emits || checkerboard ? 2 : 1);
+    assert.equal(
+      list[0].view,
+      checkerboard ? cache.quarterView : cache.halfView,
+    );
+    for (const target of list) {
+      assert.equal(target.loadOp, "clear");
+      assert.equal(target.storeOp, "store");
+    }
+    if (list.length === 2) {
+      assert.equal(
+        list[1].view,
+        checkerboard ? cache.quarterDepthView : cache.attachmentViews[index],
+      );
+      assert.equal(list[1].clearValue, sentinel);
+    }
+  }
   // The attachment resources are resolved BEFORE the march, because the march
   // is now one of the passes that writes them.
   const stage = cloudRenderer.indexOf("const attachmentStageActive =");
@@ -1050,16 +1183,21 @@ test("E4 a frame that did not PRODUCE the set cannot CONSUME it", () => {
   // Consuming a set the producer skipped this frame would validate this
   // frame's history against last frame's motion vectors — the stale-set
   // failure C13-09's per-frame flag exists to make impossible.
-  pinWithMutant(
-    cloudRenderer,
-    /const consumeReconstruction =\n\s*cache\.reconstructionEnabled &&\n\s*cache\.attachmentRenderedThisFrame &&\n\s*ensureCloudTemporalConsumeBindGroups\(device, cache[^)]*\);/,
-    (s) =>
-      s.replace(
-        /(cache\.reconstructionEnabled &&\s*)cache\.attachmentRenderedThisFrame &&\s*/,
-        "$1",
-      ),
-    "the consuming resolve is gated on the set having been produced this frame",
-  );
+  const gate =
+    /const consumeReconstruction =\s*!useCheckerboard &&\s*cache\.reconstructionEnabled &&\s*cache\.attachmentRenderedThisFrame &&\s*ensureCloudTemporalConsumeBindGroups\(device, cache, lease\);/;
+  for (const term of [
+    "!useCheckerboard",
+    "cache.reconstructionEnabled",
+    "cache.attachmentRenderedThisFrame",
+    "ensureCloudTemporalConsumeBindGroups(device, cache, lease)",
+  ]) {
+    pinWithMutant(
+      cloudRenderer,
+      gate,
+      (s) => s.replace(gate, (body) => body.replace(term, "true")),
+      "the consuming resolve requires " + term,
+    );
+  }
   // And a culled frame resets both verdicts up front.
   pinWithMutant(
     cloudRenderer,
@@ -1304,27 +1442,22 @@ test("G1: no createShaderModule site compiles PROCEDURAL_CLOUDS_SOURCE or CloudT
     assert.AssertionError,
   );
 
+  const { temporal } = await recordCloudModules();
+  assert.equal(temporal, preprocess(resolveWgsl, 0, 0));
   assert.match(
     cloudRenderer,
-    /code: preprocess\(\s*CloudTemporalResolveWGSL,\s*0,\s*0,?\s*\)/,
+    /getCloudAuxModuleCache\(device\)\.getOrCreate\(\s*ShaderSourceId\.PROCEDURAL_CLOUDS,\s*CloudTemporalResolveWGSL,\s*0,\s*"CloudTemporalResolve shader",\s*0x43545231,?\s*\)/,
   );
 });
 
 async function loadMarchEmissionOwners(overrides = {}) {
-  const start = cloudRenderer.indexOf("function requestCloudMarchPipeline(");
-  const end = cloudRenderer.indexOf("\n// Progressive startup", start);
-  assert.ok(start >= 0 && end > start);
-  let request = cloudRenderer.slice(start, end);
-  if (overrides.renderer) request = overrides.renderer(request);
+  const request = cloudRenderer.match(
+    /const requestCloudMarchPipeline = requestCloudMarchVariant\.bind\(\s*undefined,\s*PROCEDURAL_CLOUDS_SOURCE,?\s*\);/g,
+  );
+  assert.equal(request?.length, 1);
   const source = [
-    'import { cloudMarchDefines, cloudMarchDefinesExt } from "./WebGPUCloudMarchRecipe.js";',
-    'import { prepareCloudMarchVariant } from "./WebGPUCloudMarchPipelines.js";',
-    'import { cloudMarchActiveFeatures, cloudMarchFeatureDefinesExt } from "./WebGPUCloudMarchFeatures.js";',
+    'import { requestCloudMarchVariant } from "./WebGPUCloudMarchPipelines.js";',
     'import { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";',
-    'import { ShaderDefineHi } from "./WebGPUShaderDefines.js";',
-    'import { CLOUD_OWNED_ATTACHMENTS, CLOUD_MARCH_EMITTED_SLOT } from "./WebGPUCloudReconstructionAttachments.js";',
-    "const CLOUD_MARCH_EMIT_DEFINES_HI = ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION;",
-    "const CLOUD_MARCH_EMITTED_FORMAT = CLOUD_OWNED_ATTACHMENTS[CLOUD_MARCH_EMITTED_SLOT - 1].format;",
     "const PROCEDURAL_CLOUDS_SOURCE = " +
       JSON.stringify(
         composeRendererTemplate(
@@ -1333,7 +1466,7 @@ async function loadMarchEmissionOwners(overrides = {}) {
         ),
       ) +
       ";",
-    request,
+    request[0],
     "export { requestCloudMarchPipeline, WebGPUPipelineRequestGuard };",
   ].join("\n");
   const result = await build({

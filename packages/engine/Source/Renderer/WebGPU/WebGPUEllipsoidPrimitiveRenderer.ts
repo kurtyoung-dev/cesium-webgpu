@@ -252,12 +252,11 @@ fn fragmentMain(
   let lightDir = normalize(vec3<f32>(0.5, 1.0, 0.3));
   let NdotL = max(dot(n, lightDir), 0.0);
   let col = ellipsoid.color.rgb * (0.3 + 0.7 * NdotL);
-  // 0.5 roughness placeholder — ellipsoid uniforms don't carry a
-  // material roughness yet. Update when EllipsoidUniforms grows a
-  // material slot.
+  // Matte 0.90 roughness default — ellipsoid uniforms don't carry a
+  // material roughness yet, so dry ellipsoids skip SSR ray-marching.
   var out: FragOutput;
   out.color = vec4<f32>(col, ellipsoid.color.a);
-  out.normalRoughness = vec4<f32>(n, 0.5);
+  out.normalRoughness = vec4<f32>(n, 0.90);
   //>>ifdef LOG_DEPTH
   // Recover the eye-space hit's clip-space w (= eye distance) via the camera
   // projection, then encode log depth with the SAME (near, factor) the globe

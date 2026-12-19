@@ -40,15 +40,9 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
     tInner = rayEllipsoidIntersectRTE(rayDir, centerHigh, columnCenterLow, innerAxes);
   }
 
-  if (tOuter.y < 0.0) {
-    // Column misses the shell entirely (sun grazing past the limb) — no shadow.
-    return 0.0;
-  }
-  // Enter at the near outer-shell crossing (clamped to in-front), exit at the far
-  // outer crossing OR the near inner crossing if the ray dips below the inner shell.
-  var tStart = max(tOuter.x, 0.0);
-  var tEnd = tOuter.y;
-  if (tInner.x > 0.0) { tEnd = min(tEnd, tInner.x); }
+  let span = cloudShadowSunwardInterval(tOuter, tInner);
+  let tStart = span.x;
+  let tEnd = span.y;
   if (tEnd <= tStart) {
     return 0.0;
   }

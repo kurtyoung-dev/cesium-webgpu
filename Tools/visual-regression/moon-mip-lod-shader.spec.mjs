@@ -90,13 +90,41 @@ test("opaque front/back selection shades exactly one valid ellipsoid hit", () =>
 
     // The final target stays unconditionally opaque. That is the invariant
     // making one-hit selection equivalent to the old general-purpose alpha
-    // composite used by EllipsoidFS.glsl.
+    // composite used by EllipsoidFS.glsl. With no linear-HDR gain the colour
+    // is the display-referred sum; with one it is the linearised disc. Both
+    // writes are opaque, and there is no third.
     assert.match(
       body,
-      /out\.color = vec4<f32>\(hitColor\.rgb \* u\.extinction \+ u\.inscatter, 1\.0\);/,
+      /let baseOut = hitColor\.rgb \* u\.extinction \+ u\.inscatter;\s*if \(u\.moonHdrGain > 0\.0\) \{\s*let extLum = dot\(u\.extinction, vec3<f32>\(0\.2126, 0\.7152, 0\.0722\)\);\s*let moonExt = mix\(u\.extinction, vec3<f32>\(extLum\) \* vec3<f32>\(0\.96, 0\.99, 1\.04\), 0\.72\);\s*let linDisc = pow\(max\(hitColor\.rgb, vec3<f32>\(0\.0\)\), vec3<f32>\(1\.85\)\);\s*out\.color = vec4<f32>\(linDisc \* moonExt \* u\.moonHdrGain \+ u\.inscatter, 1\.0\);\s*\} else \{\s*out\.color = vec4<f32>\(baseOut, 1\.0\);\s*\}/,
       name,
     );
+    const colorWrites = body.match(/out\.color = [^;]*;/g) ?? [];
+    assert.equal(colorWrites.length, 2, `${name}: one write per branch`);
+    for (const write of colorWrites) {
+      assert.match(write, /, 1\.0\);$/, `${name}: ${write} must be opaque`);
+    }
   }
+  // The gain is the `.w` of the scene-light row, so no offset moved.
+  assert.match(
+    codeOnly,
+    /sceneLightDirMC: vec3<f32>, moonHdrGain: f32,/,
+    "the gain must fill the former pad slot",
+  );
+  // ...and it is zero unless the page asks for linear HDR, so the opaque
+  // display-referred write is the one a default page draws.
+  const environmentRenderer = fs
+    .readFileSync(
+      path.join(
+        root,
+        "packages/engine/Source/Renderer/WebGPU/WebGPUEnvironmentRenderer.js",
+      ),
+      "utf8",
+    )
+    .replace(/\r\n/g, "\n");
+  assert.match(
+    environmentRenderer,
+    /ud\[63\] =\s*frameState\.unifiedLinearHdr === true && frameState\.highDynamicRange === true\s*\? 5\.5\s*: 0\.0;/,
+  );
 
   // One shared declaration plus exactly one call from each entry body — this
   // catches a stray third caller introduced anywhere else in the file.

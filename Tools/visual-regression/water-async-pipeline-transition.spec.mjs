@@ -336,10 +336,17 @@ test("3. GlobeTerrain.wgsl applies oceanTransition ramp and masks foamFactor", (
     /let\s+waterOffset\s*=\s*\(blendedBase\s*-\s*baseColor\)\s*\*\s*(?:waterMaskValue|openWaterMask)\s*\*\s*oceanTransition;/,
     "ENHANCED_OCEAN must modulate waterOffset by oceanTransition",
   );
+  // The foam takes the water-column cloud scale, which stays 1.0 unless
+  // cloud shadows are on.
   assert.match(
     globeWgslSrc,
-    /color\s*=\s*mix\(color,\s*foamColor,\s*foamFactor\);/,
+    /color\s*=\s*mix\(color,\s*foamColor\s*\*\s*waterBodyScale,\s*foamFactor\);/,
     "ENHANCED_OCEAN must mix foamColor by foamFactor",
+  );
+  assert.match(
+    globeWgslSrc,
+    /var\s+waterBodyScale\s*=\s*1\.0;\s*if\s*\(camera\.cloudShadowControl\.x\s*>\s*0\.5\)\s*\{/,
+    "the foam's cloud scale must be 1.0 with cloud shadows off",
   );
 });
 

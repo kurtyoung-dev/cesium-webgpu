@@ -11,6 +11,7 @@
  * @private
  */
 import {
+  CLOUD_PLANETARY_SHADOW_SIZE,
   CLOUD_SHADOW_CASCADE_COUNT,
   CLOUD_SHADOW_CASCADE_FOOTPRINTS_M,
   CLOUD_SHADOW_CASCADE_STEPS,
@@ -31,7 +32,9 @@ import { getOrCreateCloudShadowBindGroup } from "./WebGPUCloudShadowBindGroupCac
 import {
   commitCloudShadowCascadeState,
   planCloudShadowCascades,
+  planCloudShadowMap,
 } from "./WebGPUCloudShadowCascadeSchedule.js";
+import { selectLocalCloudShadowTarget } from "./WebGPUCloudShadowTargets.js";
 import { ensureCascadeResources } from "./WebGPUCloudShadowDispatch.js";
 import {
   computeCloudShadowFrame,
@@ -80,74 +83,72 @@ export function encodeScheduledCloudShadowPasses(
   sunDir: CesiumCartesian3 | undefined,
 ): void {
   const counters = cache.observability;
-  const cpx = camPos?.x ?? 0;
-  const cpy = camPos?.y ?? 0;
-  const cpz = camPos?.z ?? 0;
-  const sdx = sunDir?.x ?? 0;
-  const sdy = sunDir?.y ?? 1;
-  const sdz = sunDir?.z ?? 0;
-  const camAltM = Math.max(
-    0.0,
-    Math.hypot(cpx, cpy, cpz) - WGS84_EQUATORIAL_RADIUS,
-  );
-  const planetaryShadowMode = camAltM > 250000.0;
-  const stormKey = cache.toroidalClipmap?.stormShadowKey ?? "0:0";
-  const noActiveStorms = stormKey.endsWith(":0");
-  const weatherMapActive = (cache.uniformData[64] ?? 0.0) > 0.5;
-  const useFastPlanetaryWeatherShadow =
-    planetaryShadowMode && weatherMapActive && noActiveStorms;
-  const posStep = planetaryShadowMode ? 500000 : 150;
-  const shadowNowMs =
-    typeof performance !== "undefined" ? performance.now() : Date.now();
-  const sunLen = Math.hypot(sdx, sdy, sdz);
-  const snx = sunLen > 1e-6 ? sdx / sunLen : 0.0;
-  const sny = sunLen > 1e-6 ? sdy / sunLen : 1.0;
-  const snz = sunLen > 1e-6 ? sdz / sunLen : 0.0;
-  const prevSnapSun = cache.shadowLastSnapSunDir;
-  if (prevSnapSun) {
-    const sunDotSnap =
-      prevSnapSun[0] * snx + prevSnapSun[1] * sny + prevSnapSun[2] * snz;
-    // Only bump the hard snap epoch on large discontinuous sun jumps (> ~16 deg,
-    // e.g. preset change or manual timeline scrub). Continuous 600x-3600x
-    // playback advances shadowLastSnapSunDir every ~120 ms (~1.8 deg -> dot=0.9995)
-    // so all 4 shadow maps never stampede on the same frame.
-    if (sunDotSnap < 0.96) {
-      cache.shadowSnapEpoch = (cache.shadowSnapEpoch ?? 0) + 1;
-    }
+  const {
+    cpx,
+    cpy,
+    cpz,
+    sdx,
+    sdy,
+    sdz,
+    snx,
+    sny,
+    snz,
+    localSunUp,
+    noActiveStorms,
+    nighttimeSkip,
+    planetaryShadowMode,
+    useFastPlanetaryWeatherShadow,
+    shadowNowMs,
+    shadowBottomMeters,
+    shadowTopMeters,
+    shadowKey,
+    shadowFullKey,
+    weatherBusyThisFrame,
+    shadowCanReuse,
+  } = planCloudShadowMap(context, frameState, cache, config);
+  if (nighttimeSkip) {
+    cache.shadowActive = false;
+    cache.shadowCascadeActive = false;
+    cache.shadowLastRenderKey = undefined;
+    cache.shadowLastRenderTimeMs = undefined;
+    cache.shadowCascadeInitialized = false;
+    cache.shadowCascadeLastKeys = undefined;
+    cache.shadowCascadeLastTimesMs = undefined;
+    return;
   }
-  const shadowKey =
-    `${planetaryShadowMode ? 1 : 0}|${Math.round(cpx / posStep)}|${Math.round(cpy / posStep)}|${Math.round(cpz / posStep)}|` +
-    `${cache.shadowSnapEpoch ?? 0}|` +
-    `${Math.round((config.cloudCoverage ?? 0.5) * 100)}|` +
-    `${Math.round((config.cloudDensity ?? 0.3) * 100)}|` +
-    `${Math.round((config.cloudLayerBottom ?? 1500) / 50)}|` +
-    `${Math.round((config.cloudLayerTop ?? 4000) / 50)}|` +
-    `${(config as Record<string, unknown>).cloudMultiDeck === true ? 1 : 0}|` +
-    `${stormKey}|`;
-  const shadowWindAdv =
-    (config.cloudWindSpeed ?? 15.0) * (cache.uniformData[35] ?? 0.0);
-  const shadowFullKey =
-    `${shadowKey}${Math.round(sdx * 200)}|${Math.round(sdy * 200)}|${Math.round(sdz * 200)}|` +
-    `${cache.weatherContentVersion}|${Math.round(shadowWindAdv / 30)}`;
-  const shadowRefreshMs = planetaryShadowMode ? 500.0 : 220.0;
-  const weatherBusyThisFrame =
-    typeof frameState.frameNumber === "number" &&
-    cache.weatherDispatchedFrame === frameState.frameNumber;
-  const staticMatched =
-    cache.shadowLastRenderKey !== undefined &&
-    cache.shadowLastRenderKey.startsWith(shadowKey);
-  const shadowCanReuse =
-    cache.shadowView !== null &&
-    cache.shadowLastRenderKey !== undefined &&
-    (cache.shadowLastRenderKey === shadowFullKey ||
-      (staticMatched &&
-        ((typeof cache.shadowLastRenderTimeMs === "number" &&
-          shadowNowMs - cache.shadowLastRenderTimeMs < shadowRefreshMs) ||
-          weatherBusyThisFrame)));
+  // Swap active shadow target between 512^2 local map and dedicated 1024^2
+  // visible-cap planetary map with zero destroy/recreate churn across 250 km.
+  if (planetaryShadowMode) {
+    if (!cache.planetaryShadowTexture) {
+      cache.planetaryShadowTexture = device.createTexture({
+        label:
+          "CloudShadow Planetary Map (1024x1024 visible-cap optical depth)",
+        size: {
+          width: CLOUD_PLANETARY_SHADOW_SIZE,
+          height: CLOUD_PLANETARY_SHADOW_SIZE,
+          depthOrArrayLayers: 1,
+        },
+        format: "r16float",
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      cache.planetaryShadowView = cache.planetaryShadowTexture.createView();
+    }
+    if (cache.shadowView !== cache.planetaryShadowView) {
+      cache.localShadowTexture ??= cache.shadowTexture;
+      cache.localShadowView ??= cache.shadowView;
+      cache.shadowTexture = cache.planetaryShadowTexture;
+      cache.shadowView = cache.planetaryShadowView!;
+      cache.shadowSize = CLOUD_PLANETARY_SHADOW_SIZE;
+    }
+  } else {
+    selectLocalCloudShadowTarget(cache);
+  }
+  const camDir = frameState.camera?.directionWC;
   let frameOk: boolean;
   if (shadowCanReuse) {
     frameOk = true;
-    cache.shadowAbsorption = 0.04;
+    cache.shadowAbsorption = planetaryShadowMode ? 0.075 : 0.04;
     cache.shadowActive = true;
     counters.shadowSize = cache.shadowSize;
   } else {
@@ -158,6 +159,12 @@ export function encodeScheduledCloudShadowPasses(
           sdy,
           sdz,
           WGS84_EQUATORIAL_RADIUS,
+          cpx,
+          cpy,
+          cpz,
+          camDir?.x,
+          camDir?.y,
+          camDir?.z,
         )
       : computeCloudShadowFrame(
           cache.shadowFrame,
@@ -188,15 +195,25 @@ export function encodeScheduledCloudShadowPasses(
     cache.shadowUniformData[16] = sdx;
     cache.shadowUniformData[17] = sdy;
     cache.shadowUniformData[18] = sdz;
+    // Value 1.0 routes planetary weather shadows into the single-step analytic
+    // visible-cap path (~3 fetches/texel vs 180 -> ~0.20 ms GPU, 4-6x sharper).
+    const grazingClipmapLocal =
+      !planetaryShadowMode &&
+      !useFastPlanetaryWeatherShadow &&
+      noActiveStorms &&
+      localSunUp < 0.18 &&
+      (cache.toroidalClipmap?.uniformData?.[19] ?? 0) > 0.5;
     cache.shadowUniformData[19] = useFastPlanetaryWeatherShadow
       ? 1.0
-      : CLOUD_SHADOW_LIGHT_STEPS;
+      : grazingClipmapLocal
+        ? Math.max(8, Math.round(8 + (Math.max(0, localSunUp) / 0.18) * 8))
+        : CLOUD_SHADOW_LIGHT_STEPS;
     device.queue.writeBuffer(
       cache.shadowUniformBuffer!,
       0,
       cache.shadowUniformData,
     );
-    cache.shadowAbsorption = 0.04;
+    cache.shadowAbsorption = planetaryShadowMode ? 0.075 : 0.04;
 
     const shadowBindGroup = getOrCreateCloudShadowBindGroup(
       device,
@@ -250,7 +267,12 @@ export function encodeScheduledCloudShadowPasses(
     shadowPass.draw(3);
     shadowPass.end();
     cache.shadowActive = frameOk;
+    if (!frameOk) {
+      cache.shadowLastRenderKey = undefined;
+    }
     if (frameOk) {
+      cache.shadowBottomMeters = shadowBottomMeters;
+      cache.shadowTopMeters = shadowTopMeters;
       cache.shadowLastRenderKey = shadowFullKey;
       cache.shadowLastRenderTimeMs = shadowNowMs;
       cache.shadowLastSnapSunDir = [snx, sny, snz];
@@ -263,7 +285,7 @@ export function encodeScheduledCloudShadowPasses(
     counters.shadowSize = cache.shadowSize;
   }
 
-  if (config.cloudShadowCascades === true) {
+  if (config.cloudShadowCascades === true && !planetaryShadowMode) {
     const cascadeOk = ensureCascadeResources(device, cache);
     if (!cascadeOk) {
       console.error(
@@ -323,7 +345,7 @@ export function encodeScheduledCloudShadowPasses(
           cud[base + 17] = sdy;
           cud[base + 18] = sdz;
           cud[base + 19] = useFastPlanetaryWeatherShadow
-            ? 1.0
+            ? 2.0
             : CLOUD_SHADOW_CASCADE_STEPS[ci];
           const byteOff = ci * CLOUD_SHADOW_CASCADE_STRIDE_BYTES;
           device.queue.writeBuffer(

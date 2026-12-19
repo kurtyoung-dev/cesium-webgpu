@@ -835,11 +835,18 @@ test("B6 (mutant): the wet-sand fringe made unconditional is DETECTED", () => {
   assert.notEqual(leakedCoastTokens(defaultVariant(mutant)).length, 0);
 });
 
-/** Tokens of the enhanced ocean's cloud-shadow glint coupling. */
+/**
+ * Tokens of the enhanced ocean's cloud-shadow coupling: the two-lane shadow
+ * sample, the direct-beam and water-column scales, and the share of the
+ * terrain cloud-shadow multiply that skips the water already shaded.
+ */
 const ENHANCED_ONLY_CLOUD_OCEAN = [
-  "glintExcess",
-  "cloudOcclusion",
-  "coolSkyAmbient",
+  "sampleCloudShadowTransmission",
+  "evaluateEnhancedOceanCloudScales",
+  "oceanCloudTrans",
+  "waterBodyScale",
+  "cloudShadowDirectShare",
+  "shadedWaterCoverage",
 ];
 
 function leakedCloudOceanTokens(variantText) {
@@ -856,6 +863,11 @@ test("B7: under a cloud shadow the default ocean is mixed in exactly as at base;
     stripComments(defaultVariant(terrain)),
     /color = mix\(color, oceanColor, coastCoverage\);/,
   );
+  // The default terrain cloud-shadow multiply covers the whole fragment.
+  assert.match(
+    stripComments(defaultVariant(terrain)),
+    /color = color \* \(gatedShadow \* coolTint\);/,
+  );
   // Control: the enhanced variant carries the coupling.
   assert.deepEqual(
     leakedCloudOceanTokens(hiVariant(terrain, ENHANCED)).sort(),
@@ -864,8 +876,15 @@ test("B7: under a cloud shadow the default ocean is mixed in exactly as at base;
 });
 
 test("B8 (mutant): the cloud-shadow glint coupling made unconditional is DETECTED", () => {
-  const mutant = enhancedArmUnconditional(terrain, "let glintExcess =");
-  assert.notEqual(leakedCloudOceanTokens(defaultVariant(mutant)).length, 0);
+  // The water share of the terrain multiply, and the two-lane shadow sample.
+  for (const anchor of [
+    "cloudShadowDirectShare *= 1.0 - shadedWaterCoverage;",
+    "fn sampleCloudShadowTransmission(worldPos",
+  ]) {
+    const mutant = enhancedArmUnconditional(terrain, anchor);
+    assert.notEqual(mutant, terrain, anchor);
+    assert.notEqual(leakedCloudOceanTokens(defaultVariant(mutant)).length, 0);
+  }
 });
 
 // ───────────────────── C. the wave footprint (WL-02) ────────────────────────

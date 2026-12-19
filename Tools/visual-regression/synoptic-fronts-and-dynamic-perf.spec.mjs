@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+  createFakeGpuDevice,
   engineSourceDir,
   ensureWave11HooksRegistered,
   importBundledTs,
@@ -137,6 +138,382 @@ function assertSleepingFogDoesNotComposite(mod) {
     "a sleeping fog renderer must not composite",
   );
 }
+
+// Mirror the storage buffer as the shader sees it, including partial writes.
+function terrainFixture({ WebGPUCloudOrographicField }, initial) {
+  const { device } = createFakeGpuDevice();
+  const storage = new Float32Array(128 * 128);
+  let writes = 0;
+  device.queue.writeBuffer = (
+    buffer,
+    offset,
+    data,
+    start = 0,
+    length = data.length - start,
+  ) => {
+    storage.set(data.subarray(start, start + length), offset / 4);
+    writes++;
+  };
+  const field = new WebGPUCloudOrographicField(device);
+  let reads = 0;
+  const source = {
+    terrainProvider: {},
+    height: () => initial,
+    getHeight() {
+      return this.height(reads++);
+    },
+  };
+  function step() {
+    const before = reads;
+    const result = field.update(
+      source,
+      6378137,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      625,
+    );
+    assert.equal(reads - before, 64);
+    return result;
+  }
+  for (let i = 0; i < 16; i++) {
+    step();
+  }
+  return { field, source, step, storage, writes: () => writes };
+}
+
+function checkTerrainConvergence(module) {
+  for (const initial of [200, 213]) {
+    const t = terrainFixture(module, initial);
+    const height = (i) => 206.3 + ((i & 127) % 3);
+    t.source.height = height;
+    for (let i = 0; i < 256; i++) {
+      t.step();
+    }
+    for (let i = 0; i < t.storage.length; i++) {
+      assert.equal(
+        t.storage[i],
+        Math.fround(height(i ^ 64)),
+        "stale coarse height",
+      );
+    }
+    const before = t.writes();
+    for (let i = 0; i < 256; i++) {
+      assert.equal(t.step().hasDirtyRect, false);
+    }
+    assert.equal(t.writes(), before, "stationary terrain must stop uploading");
+    t.field.destroy();
+  }
+}
+
+function checkFirstRidge(module) {
+  const t = terrainFixture(module, 85);
+  assert.equal(t.field.hasTerrain, false);
+  t.source.height = (i) => (i === 1024 ? 280 : 85);
+  const update = t.step();
+  assert.equal(update.hasTerrain, true);
+  assert.equal(t.storage[64 * 128 + 64], 280);
+  assert.equal(t.storage[0], 85, "missing surroundings of newly active ridge");
+  assert.ok(update.coarseCompleted, "refresh the full active ring");
+  t.field.destroy();
+}
+
+describe("Orographic terrain refinement", () => {
+  const file = "Renderer/WebGPU/WebGPUCloudOrographicField.ts";
+  it("converges from either coarse surface without idle uploads", async () => {
+    checkTerrainConvergence(await importBundledTs(file));
+    const stale = await importMutatedModule(
+      file,
+      /WebGPUCloudOrographicField\.ts$/,
+      (src) => src.replace("if (h !== prev)", "if (delta > 12.0)"),
+    );
+    assert.throws(() => checkTerrainConvergence(stale), /stale coarse height/);
+  });
+
+  it("uploads the entire field when a fine sample first activates relief", async () => {
+    checkFirstRidge(await importBundledTs(file));
+    const partial = await importMutatedModule(
+      file,
+      /WebGPUCloudOrographicField\.ts$/,
+      (src) => src.replace("if (!wasActive)", "if (false)"),
+    );
+    assert.throws(() => checkFirstRidge(partial), /missing surroundings/);
+  });
+});
+
+function checkRoundedRidge(module) {
+  const t = terrainFixture(module, 119.999999);
+  assert.equal(t.step().hasTerrain, false, "rounded input activated terrain");
+  t.source.height = () => 120;
+  const rise = t.step();
+  assert.ok(rise.hasTerrain && rise.coarseCompleted, "missing activation");
+  assert.ok(
+    t.storage.every((v) => v === 120),
+    "missing activation upload",
+  );
+  assert.equal(t.step().coarseCompleted, false);
+  t.field.destroy();
+}
+
+async function terrainDispatch({ WebGPUCloudToroidalClipmap, advection }) {
+  const { device } = createFakeGpuDevice();
+  const { CloudColumnWind, CloudClipmapAdvectionScheduler } =
+    advection ?? (await importBundledTs(ADVECTION_TS));
+  const c = Object.create(WebGPUCloudToroidalClipmap.prototype);
+  let updates = {};
+  const sdfBuf = new ArrayBuffer(48);
+  Object.assign(c, {
+    device,
+    _anchorValid: true,
+    _anchorX: 6378137,
+    _anchorY: 0,
+    _anchorZ: 0,
+    _eastX: 0,
+    _eastY: 1,
+    _eastZ: 0,
+    _northX: 0,
+    _northY: 0,
+    _northZ: 1,
+    _pipelinesRequested: true,
+    _updatePipeline: {},
+    _sdfInitPipeline: {},
+    _sdfSweepXPipeline: {},
+    _sdfSweepYPipeline: {},
+    _sdfSweepZPipeline: {},
+    _wind: new CloudColumnWind(),
+    _scheduler: new CloudClipmapAdvectionScheduler(),
+    _sdfUniformI32: new Int32Array(sdfBuf),
+    _sdfUniformF32: new Float32Array(sdfBuf),
+    uniformData: new Float32Array(64),
+    _columnRevision: 0,
+    _lastSdfWindMaskBits: 0,
+    orographicField: { update: () => updates },
+    stormNvdf: {
+      ensureBaked: () => {
+        throw stop;
+      },
+    },
+  });
+  const stop = new Error("stop after column and SDF dispatch");
+  c._rings = [c._createRing(0, 625), c._createRing(1, 3125)];
+  const byBuffer = new Map(),
+    slots = [];
+  device.createBindGroup = (desc) => desc.entries[0].resource.buffer;
+  device.queue.writeBuffer = (buffer, offset, data) => {
+    if (data === c._rings[0].updateUniformF32) {
+      byBuffer.set(
+        buffer,
+        Array.from(c._rings[0].updateUniformI32.slice(24, 28)),
+      );
+    }
+  };
+  const encoder = {
+    beginComputePass: ({ label }) => ({
+      setPipeline() {},
+      dispatchWorkgroups() {},
+      end() {},
+      setBindGroup(i, buffer) {
+        if (label.endsWith("Ring 0")) slots.push(buffer);
+      },
+    }),
+  };
+  const inputs = {
+    cameraX: 6378137,
+    cameraY: 0,
+    cameraZ: 0,
+    cloudPixelWidthM: 10,
+    coverage: 0.5,
+    layerBottomM: 1000,
+    layerTopM: 8000,
+    weatherStrength: 1,
+    windSpeed: 0,
+    timeSeconds: 0,
+    windDirX: 1,
+    windDirY: 0,
+    weatherContentVersion: 1,
+    weatherView: {},
+    shapeView: {},
+  };
+  function step(pose, terrain) {
+    slots.length = 0;
+    updates = { hasTerrain: true, minGx: -64, minGy: -64, ...terrain };
+    assert.throws(
+      () => c.update({}, encoder, { ...inputs, ...pose }),
+      (e) => e === stop,
+    );
+    return slots.map((slot) => byBuffer.get(slot));
+  }
+  for (let i = 0; i < 16; i++) {
+    step({}, {});
+  }
+  assert.equal(c.ringsInitialized, true);
+  assert.ok(c.uniformData[19] > 0);
+  step.clipmap = c;
+  return step;
+}
+
+async function checkTerrainMotion(module, kind) {
+  const step = await terrainDispatch(module);
+  const diagonal = { cameraY: 625, cameraZ: -625 };
+  const change = {
+    hasDirtyRect: true,
+    dirtyMinGx: 3,
+    dirtyMinGy: 5,
+    dirtyMaxGx: 3,
+    dirtyMaxGy: 5,
+  };
+  if (kind === "activation") {
+    assert.deepEqual(
+      step(diagonal, { coarseCompleted: true }),
+      [[-63, -65, 128, 128]],
+      "activation lost",
+    );
+  } else if (kind === "deactivation") {
+    assert.deepEqual(
+      step({}, { hasTerrain: false }),
+      [[-64, -64, 128, 128]],
+      "deactivation lost",
+    );
+    assert.deepEqual(step({}, { hasTerrain: false }), []);
+  } else if (kind === "provider replacement") {
+    const field = await importBundledTs(
+      "Renderer/WebGPU/WebGPUCloudOrographicField.ts",
+    );
+    const plateau = terrainFixture(field, 200);
+    assert.equal(plateau.field.hasTerrain, true);
+    plateau.source.terrainProvider = {};
+    plateau.source.height = () => 2000;
+    for (let i = 0; i < 16; i++) {
+      const update = plateau.step();
+      assert.equal(update.coarseCompleted, i === 15);
+      assert.equal(update.hasDirtyRect, false);
+      assert.deepEqual(step({ cloudPixelWidthM: 2000 }, update), []);
+    }
+    assert.ok(plateau.storage.every((height) => height === 2000));
+    const resume = plateau.step();
+    assert.ok(
+      resume.hasTerrain && !resume.coarseCompleted && !resume.hasDirtyRect,
+    );
+    const expectedStripes = Array.from({ length: 8 }, (_, k) => [
+      [-64, -64 + 16 * k, 128, 16],
+    ]);
+    for (let k = 0; k < 8; k++) {
+      assert.deepEqual(
+        step({}, k === 0 ? resume : plateau.step()),
+        expectedStripes[k],
+        "terrain lost on provider replacement",
+      );
+      assert.equal(
+        step.clipmap.uniformData[19] > 0,
+        k === 7,
+        "terrain lost on provider replacement",
+      );
+    }
+    assert.deepEqual(step({}, plateau.step()), []);
+    plateau.field.destroy();
+  } else if (kind === "return") {
+    assert.deepEqual(step({ cloudPixelWidthM: 2000 }, change), []);
+    for (let k = 0; k < 8; k++) {
+      assert.deepEqual(
+        step({}, {}),
+        [[-64, -64 + 16 * k, 128, 16]],
+        "terrain lost while away",
+      );
+      assert.equal(
+        step.clipmap.uniformData[19] > 0,
+        k === 7,
+        "terrain lost while away",
+      );
+    }
+    assert.deepEqual(step({}, {}), []);
+  } else {
+    assert.deepEqual(
+      step(diagonal, change),
+      [
+        [64, -65, 1, 128],
+        [-63, -65, 128, 1],
+        [2, 4, 3, 3],
+      ],
+      "terrain halo lost or aliased",
+    );
+  }
+}
+
+describe("Orographic terrain refinement in motion", () => {
+  const grid = "Renderer/WebGPU/WebGPUCloudToroidalClipmap.ts";
+  const file = "Renderer/WebGPU/WebGPUCloudOrographicField.ts";
+  it("uses raw relief for activation and publishes equal stored floats", async () => {
+    checkRoundedRidge(await importBundledTs(file));
+    for (const mutate of [
+      (s) =>
+        s
+          .replace(
+            "const sampledHeight = this._sampleHeightAt(",
+            "const sampledHeight = Math.fround(this._sampleHeightAt(",
+          )
+          .replace(/\);(\s*const h = Math.fround\(sampledHeight\))/, "));$1"),
+      (s) =>
+        s.replace("!wasActive || dirtyMax >= dirtyMin", "dirtyMax >= dirtyMin"),
+    ]) {
+      const damaged = await importMutatedModule(
+        file,
+        /WebGPUCloudOrographicField\.ts$/,
+        mutate,
+      );
+      assert.throws(
+        () => checkRoundedRidge(damaged),
+        /rounded input|missing activation/,
+      );
+    }
+  });
+  for (const [kind, from, to] of [
+    ["activation", "ri === 0 && inputs.oroCoarseCompleted", "false"],
+    [
+      "return",
+      "(oro.hasDirtyRect || oro.coarseCompleted)",
+      "oro.coarseCompleted",
+    ],
+    [
+      "provider replacement",
+      "(oro.hasDirtyRect || oro.coarseCompleted)",
+      "oro.hasDirtyRect",
+    ],
+    [
+      "deactivation",
+      "this._rings[0].updateUniformF32[34] > 0 !== oro.hasTerrain",
+      "false",
+    ],
+    ["diagonal", "const slot = rectIdx;", "const slot = rectIdx & 1;"],
+  ]) {
+    it("preserves terrain work during " + kind, async () => {
+      await checkTerrainMotion(await importBundledTs(grid), kind);
+      const pathFilter =
+        kind === "activation"
+          ? /WebGPUCloudClipmapAdvection\.ts$/
+          : /WebGPUCloudToroidalClipmap\.ts$/;
+      const altered = await importMutatedModule(
+        kind === "activation" ? ADVECTION_TS : grid,
+        pathFilter,
+        (s) => s.replace(from, to),
+      );
+      const mutant =
+        kind === "activation"
+          ? { ...(await importBundledTs(grid)), advection: altered }
+          : altered;
+      await assert.rejects(
+        checkTerrainMotion(mutant, kind),
+        /activation lost|terrain lost|terrain halo/,
+      );
+    });
+  }
+});
 
 describe("Track A: Dynamic Zero-Hitch Performance (Waves A1-A3)", () => {
   it("A1: CloudClipmapAdvectionScheduler replaces full wind rebuilds with <=16-row Earth-fixed rolling stripes paced >=100 ms", async () => {
@@ -310,22 +687,23 @@ describe("Track A: Dynamic Zero-Hitch Performance (Waves A1-A3)", () => {
       /export function prewarmOceanDrawMergePipeline\([\s\S]*?\.createRenderPipelineAsync\(\{/,
     );
 
-    // The cloud shadow pipeline stays the tip's synchronous one (the async
-    // creation was left out of the intake); the staggered, non-clearing
-    // cascade schedule lives in the scheduled companion behind
+    // The cloud shadow pipeline is requested through the asynchronous compile
+    // helper and committed by requestCloudShadowPipeline (its behaviour is
+    // driven in cloud-shadow-pipeline-async.spec.mjs); the staggered,
+    // non-clearing cascade schedule lives in the scheduled companion behind
     // `cloudShadowScheduling`.
     const shadowDispatchSrc = readSrc(
       "Renderer/WebGPU/WebGPUCloudShadowDispatch.ts",
     );
     assert.match(
       shadowDispatchSrc,
-      /cache\.shadowPipeline = device\.createRenderPipeline\(\{/,
-      "the shadow pipeline is created synchronously, as at the tip",
+      /requestCloudShadowPipeline\(\s*device,\s*cache,[\s\S]*?createRenderPipelinePreferAsync\(\s*device,\s*\{\s*label: "CloudShadow pipeline",/,
+      "the shadow pipeline is requested through createRenderPipelinePreferAsync",
     );
     assert.doesNotMatch(
       shadowDispatchSrc,
-      /createRenderPipelinePreferAsync\(/,
-      "the async shadow pipeline is not part of the intake",
+      /cache\.shadowPipeline = device\.createRenderPipeline\(\{/,
+      "the shadow pipeline is not compiled synchronously",
     );
     const shadowScheduledSrc = readSrc(
       "Renderer/WebGPU/WebGPUCloudShadowScheduled.ts",
@@ -437,15 +815,27 @@ describe("Track B: Global Synoptic Cloud Fronts & Orbital Albedo (Waves B1-B3)",
     );
     assert.match(weatherWgsl, /applyPolarLowPass/);
 
-    const clipmapWgsl = readEngineShader(
-      "Shaders/WebGPU/Compute/CloudClipmapUpdate.wgsl",
-    );
+    const clipmapWgsl = [
+      "Environment/CloudDensityDomain",
+      "Environment/CloudColumnProfile",
+      "Compute/CloudClipmapUpdate",
+    ]
+      .map((n) => readEngineShader("Shaders/WebGPU/" + n + ".wgsl"))
+      .join("\n");
     assert.doesNotThrow(
-      () => naga.validate_wgsl(clipmapWgsl),
+      () => naga.validate_wgsl(preprocess(clipmapWgsl, 0)),
       "CloudClipmapUpdate.wgsl must pass Naga v27",
     );
 
-    const fogCompute = `${readEngineShader("Shaders/WebGPU/Environment/CloudDensityDomain.wgsl")}\n${readEngineShader("Shaders/WebGPU/Compute/VolumetricFog.wgsl")}`;
+    const fogCompute = [
+      "Environment/CloudDensityDomain",
+      "Environment/CloudRayEllipsoid",
+      "Environment/CloudSolarLighting",
+      "Compute/VolumetricFog",
+      "Compute/VolumetricFogIntegration",
+    ]
+      .map((n) => readEngineShader("Shaders/WebGPU/" + n + ".wgsl"))
+      .join("\n");
     assert.doesNotThrow(
       () => naga.validate_wgsl(preprocess(fogCompute, 0)),
       "VOLUMETRIC_FOG_COMPUTE_SOURCE must pass Naga v27",
@@ -453,6 +843,7 @@ describe("Track B: Global Synoptic Cloud Fronts & Orbital Albedo (Waves B1-B3)",
 
     const cloudChunkNames = [
       "CloudDensityDomain",
+      "CloudColumnProfile",
       "CloudMarchSampling",
       "CloudSolarLighting",
       "CloudAerialTransport",
@@ -479,6 +870,7 @@ describe("Track B: Global Synoptic Cloud Fronts & Orbital Albedo (Waves B1-B3)",
       "CloudRealizedPreviewShadow",
       "ProceduralClouds",
       "CloudGeometryENU",
+      "CloudCachedColumn",
       "CloudFieldAndStamps",
       "CloudStormStamps",
       "CloudLightingAndTransport",
@@ -526,6 +918,25 @@ describe("Track B: Global Synoptic Cloud Fronts & Orbital Albedo (Waves B1-B3)",
         ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP,
       ],
     ];
+    // The progressive toroidal route keeps preview lighting and the full layer loop.
+    for (const depth of [0, ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH]) {
+      for (const checker of [
+        0,
+        ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH,
+        ShaderDefineExt2.CLOUD_CHECKERBOARD_MARCH |
+          ShaderDefineExt2.CLOUD_SINGLE_PLANET,
+      ]) {
+        perms.push([
+          0,
+          (checker ? ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION : 0) |
+            ShaderDefineHi.CLOUD_LIGHTING_PREVIEW |
+            ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
+            ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY,
+          depth,
+          ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP | checker,
+        ]);
+      }
+    }
     for (const [d0, dHi, dExt, dExt2] of perms) {
       const code = preprocess(assembled, d0, dHi, dExt, dExt2);
       assert.doesNotThrow(

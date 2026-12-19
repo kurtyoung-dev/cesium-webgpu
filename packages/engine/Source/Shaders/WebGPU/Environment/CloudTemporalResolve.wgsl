@@ -5,24 +5,14 @@ override regionalCloudHistory: bool = false;
 // Third pass of the cloud reconstruction stack, between the half-resolution
 // raymarch and bilateral upscale.
 //
-// Two variants, selected at compile time:
-//
-//   Default (`//>>else`) — the history is a half-resolution, color-only proxy
-//     and the anchor is the shell-interval midpoint.
-//   `CLOUD_RECONSTRUCTION_CONSUME` — the anchor is the march's
-//     transmittance-weighted depth, the previous UV comes from the producer's
-//     motion vector rather than being re-derived, and history reuse is gated on
-//     the producer's validity flag and on the moment record's internal
-//     consistency.
-//
-// Current limitations, in both variants: the history is half-resolution, and no
-// thresholded rejection is implemented — no motion or depth bound, no variance
-// clipping, no reactive history, no wind advection in the reprojection, and no
-// disocclusion test beyond the validity checks below.
+// The checkerboard path uses the current ray's opacity-weighted distance.
+// Ordinary half resolution uses the midpoint of the nearest shell interval.
+// The reconstruction consumer reads validated motion from its producer.
+// History is clipped to the current neighborhood and weighted by coverage.
 //
 // The reprojection is planet-correct:
 //   1. reconstruct the current anchor in current-camera-relative coordinates;
-//   2. intersect expanded WGS84 shells from an encoded high/low planet center;
+//   2. use the measured depth when available or intersect the WGS84 shells,
 //   3. add CPU-f64 `currentCameraWC - previousCameraWC`;
 //   4. project through the previous relative-to-eye view-projection matrix.
 //
@@ -80,6 +70,7 @@ struct TemporalUniforms {
 //>>endif
 //>>ifdef CLOUD_CHECKERBOARD_MARCH
 @group(0) @binding(4) var cbSceneDepthTex: texture_2d<f32>;
+@group(0) @binding(5) var cbCloudDepthTex: texture_2d<f32>;
 //>>endif
 
 struct VertexOutput {
@@ -250,6 +241,17 @@ fn representativeShellDistance(rd: vec3<f32>) -> f32 {
 }
 
 //>>ifdef CLOUD_CHECKERBOARD_MARCH
+// A forward flight can replace the cloud around the eye while its central
+// ray stays on the same pixel. Include motion relative to the wind at the
+// visible cloud distance, and retain the reactive path at fast clock rates.
+fn cbSampleConfidence(
+  screenTravel: f32, relativeMeters: f32, distance: f32, height: f32, update: f32,
+) -> f32 {
+  let parallax = relativeMeters * height / max(distance, 1.0);
+  let travel = max(screenTravel, parallax);
+  return (1.0 - smoothstep(0.06, 0.65, travel)) * (1.0 - smoothstep(0.18, 0.44, update));
+}
+
 fn cbLoadDepth(uv: vec2<f32>) -> f32 {
   let dSize = vec2<i32>(textureDimensions(cbSceneDepthTex));
   let px = clamp(vec2<i32>(uv * vec2<f32>(dSize)), vec2<i32>(0), dSize - vec2<i32>(1));
@@ -422,7 +424,18 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let resolution = resolutionF;
 //>>else
   let rayDirection = currentRelativeRay(uv);
+//>>ifdef CLOUD_CHECKERBOARD_MARCH
+  // Use the visible volume on this quad's sampled ray. A near cloud edge
+  // can move many pixels while the midpoint of its shell is almost static.
+  var shellDistance = textureLoad(cbCloudDepthTex, qCenter, 0).g;
+  // A miss on this slot can still have covered neighbors. Preserve their
+  // history across jitter phases instead of returning an unfiltered fringe.
+  if (shellDistance <= 0.0) {
+    shellDistance = representativeShellDistance(rayDirection);
+  }
+//>>else
   let shellDistance = representativeShellDistance(rayDirection);
+//>>endif
   if (shellDistance < 0.0) {
     return current;
   }
@@ -528,9 +541,30 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let freshTarget = mix(freshTexel, reconTexel, smoothstep(0.05, 0.45, 1.0 - freshTexel.a) * 0.28);
   let freshBlend = clamp(baseBlend + smoothstep(0.18, 0.56, alphaDelta) * 0.32, baseBlend, 0.62);
   let fillBlend = clamp(max(baseBlend * 0.42, smoothstep(0.16, 0.48, alphaDelta) * 0.42), 0.04, 0.50);
-  let blend = select(fillBlend, freshBlend, isFreshPixel);
+  // A nearby wall can move across several history texels with almost no
+  // change in opacity. Respond to that travel even on the three filled
+  // pixels. At rest the ordinary accumulation still sets the noise floor.
+  let screenTravel = length((previousUv - uv) * resolution);
+  let drift = smoothstep(0.05, 1.0, screenTravel);
+  let response = smoothstep(0.35, 1.35, abs(mean.g - rawHistory.g) / (sigma.g + 0.002));
+  let blend = max(select(fillBlend, freshBlend, isFreshPixel), drift * (0.14 + 0.28 * response));
   let resolvedCurrent = select(current, freshTarget, isFreshPixel);
-  return mix(history, resolvedCurrent, blend);
+  let reactive = mix(history, resolvedCurrent, blend);
+
+  // At subpixel travel, a change in coverage can be a different ray through
+  // the same thin edge. Accumulate mostly the measured ray and bound history
+  // by current neighbors so newly empty regions still clear immediately.
+//>>ifdef CLOUD_RECONSTRUCTION_CONSUME
+  let anchorDistance = reconstructionDepth.g;
+//>>else
+  let anchorDistance = shellDistance;
+//>>endif
+  let confidence = cbSampleConfidence(
+    screenTravel, length(u.cameraDeltaAndWidth.xyz), anchorDistance, resolution.y, baseBlend,
+  );
+  let measured = mix(clamp(rawHistory, neighborhoodMin, neighborhoodMax),
+    current, select(baseBlend * 0.125, baseBlend, isFreshPixel));
+  return mix(reactive, measured, confidence);
 //>>else
   let blend = clamp(baseBlend + smoothstep(0.12, 0.45, alphaDelta) * 0.45, baseBlend, 1.0);
   return mix(history, current, blend);

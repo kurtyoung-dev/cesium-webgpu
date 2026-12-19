@@ -16,10 +16,57 @@ import {
   readEngineShader,
   shaderDefines,
 } from "./lib/wgsl-variant.mjs";
+import { laneValues, vec } from "./lib/wgsl-mini-eval.mjs";
 test(
   "main arithmetic adapter is calibrated and rejects unsupported control flow",
   adapterCalibration,
 );
+// The macro shifts its noise by the material offset cloudSampleWindNoise
+// returns, run here from the shader with the ENU basis it reads. Worked by
+// hand (wind direction (0.6, 0.8), 10 m/s for 100 s, 0.0003 noise units per
+// metre, so a scale of 0.3): a camera at (2, 0, 0) has east (0, 1, 0) and north
+// (0, 0, 1). A point at (0, 3, 0) has east (-1, 0, 0) and the same north, so the
+// shift is (-1, -1, 0) * 0.6 * 0.3 = (-0.18, -0.18, 0). A point at (0, 0, 3) sits
+// on the pole, where east falls back to (1, 0, 0) and north is (0, 1, 0): the
+// shift is ((1, -1, 0) * 0.6 + (0, 1, -1) * 0.8) * 0.3 = (0.18, 0.06, -0.24).
+// Within a metre of the origin the flat basis applies at both ends, so a
+// fixture with its camera and sample there has no shift whatever the wind.
+test("the material shift the macro applies matches the wind worked by hand", () => {
+  const wind = {
+    camera: [2, 0, 0],
+    direction: [0.6, 0.8],
+    speed: 10,
+    time: 100,
+  };
+  const scale = f(f(10 * 100) * f(0.0003000000142492354));
+  const shift = (position, options = { wind }) =>
+    laneValues(fixture(options).api.cloudSampleWindNoise(vec(...position)));
+  const cases = [
+    [
+      [0, 3, 0],
+      [-0.18, -0.18, 0],
+      [-f(0.6), -f(0.6), 0],
+    ],
+    [
+      [0, 0, 3],
+      [0.18, 0.06, -0.24],
+      [f(0.6), f(-f(0.6) + f(0.8)), -f(0.8)],
+    ],
+  ];
+  for (const [position, byHand, delta] of cases) {
+    const value = shift(position);
+    assert.deepEqual(
+      value,
+      delta.map((lane) => f(lane * scale)),
+      "f32 shift at " + position,
+    );
+    value.forEach((lane, i) =>
+      assert(Math.abs(lane - byHand[i]) < 1e-6, "hand value at " + position),
+    );
+  }
+  for (const lane of shift([0, 0, 0], { wind: { ...wind, camera: [0, 0, 0] } }))
+    assert.equal(lane, 0, "flat fixtures have no shift");
+});
 for (const name of ["macro", "densityAt", "legacy", "base", "ibl"])
   test(
     "actual main " +

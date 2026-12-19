@@ -26,6 +26,7 @@ import {
   Ellipsoid,
   EncodedCartesian3,
   OrthographicFrustum,
+  OrthographicOffCenterFrustum,
 } from "@cesium/core";
 import { jsModule, m4Values } from "./webgpuTypeHelpers.js";
 import {
@@ -79,11 +80,13 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 
 struct VertexInput {
+  @builtin(vertex_index) corner: u32,
   @location(0) positionHigh: vec3<f32>,
   @location(1) positionLow: vec3<f32>,
 };
 
 struct VertexOutput {
+  @location(1) limb: vec2<f32>,
   @builtin(position) position: vec4<f32>,${
     logDepth
       ? `
@@ -107,6 +110,9 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     uniforms.encodedCameraHigh, uniforms.encodedCameraLow
   );
   var out: VertexOutput;
+  // The strip visits upper left, lower left, upper right, lower right.
+  // Perspective interpolation recovers coordinates in the scaled limb plane.
+  out.limb = vec2<f32>(f32(input.corner >> 1u), f32(input.corner & 1u)) * 2.0 - 1.0;
   out.position = uniforms.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);${
     logDepth
       ? `
@@ -118,6 +124,14 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
       : ""
   }
   return out;
+}
+
+// A helper with no caller: it would discard fragments outside the limb's
+// inscribed disk. Neither fragment entry point below calls it.
+fn clipToLimb(limb: vec2<f32>) {
+  if (dot(limb, limb) > 1.0) {
+    discard;
+  }
 }
 
 ${
@@ -140,7 +154,7 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     : `// Fragment shader outputs nothing (depth-only rendering)
 // The pipeline has colorWriteMask = 0 so this is effectively a no-op
 @fragment
-fn fragmentMain() -> @location(0) vec4<f32> {
+fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   return vec4<f32>(1.0, 1.0, 1.0, 1.0);
 }`
 }
@@ -181,9 +195,8 @@ export type WebGPUDepthPlanePassKind = "scene" | "pick";
 
 /**
  * Compute the depth quad corners in world space from the camera and ellipsoid.
- * This is a direct port of DepthPlane.js's computeDepthQuad().
- *
- * Returns a Float32Array of 12 values: 4 corners × 3 components (x,y,z)
+ * In scaled space the visible limb is a circle. Its bounding square defines
+ * the two coordinates used by the scene and pick fragment shaders.
  */
 function computeDepthQuadCorners(
   ellipsoid: CesiumEllipsoid,
@@ -195,10 +208,26 @@ function computeDepthQuadCorners(
   let eastOffset: Cartesian3;
   let northOffset: Cartesian3;
 
-  if (camera.frustum instanceof OrthographicFrustum) {
+  if (
+    camera.frustum instanceof OrthographicFrustum ||
+    camera.frustum instanceof OrthographicOffCenterFrustum
+  ) {
+    // Parallel rays are tangent in the plane normal to their scaled direction.
+    // World-space camera axes do not span that plane on a flattened ellipsoid.
     center = Cartesian3.clone(Cartesian3.ZERO, scratchCartesian1)!;
-    eastOffset = camera.rightWC as Cartesian3;
-    northOffset = camera.upWC as Cartesian3;
+    const direction = Cartesian3.multiplyComponents(
+      camera.directionWC as Cartesian3,
+      ellipsoid.oneOverRadii as Cartesian3,
+      scratchCartesian2,
+    );
+    Cartesian3.normalize(direction, direction);
+    eastOffset = Cartesian3.cross(
+      direction,
+      camera.upWC as Cartesian3,
+      scratchCartesian3,
+    );
+    Cartesian3.normalize(eastOffset, eastOffset);
+    northOffset = Cartesian3.cross(eastOffset, direction, scratchCartesian4);
   } else {
     const p = camera.positionWC as Cartesian3;
 
@@ -211,9 +240,11 @@ function computeDepthQuadCorners(
 
     const qUnit = Cartesian3.normalize(q, scratchCartesian2);
 
-    // Determine the east and north directions at q.
+    // At a pole any horizontal axis spans the same limb disk.
+    const axis =
+      q.x * q.x + q.y * q.y < 1e-24 ? Cartesian3.UNIT_X : Cartesian3.UNIT_Z;
     const eUnit = Cartesian3.normalize(
-      Cartesian3.cross(Cartesian3.UNIT_Z, q, scratchCartesian3),
+      Cartesian3.cross(axis, q, scratchCartesian3),
       scratchCartesian3,
     );
     const nUnit = Cartesian3.normalize(

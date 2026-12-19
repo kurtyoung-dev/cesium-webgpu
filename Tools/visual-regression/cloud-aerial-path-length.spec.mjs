@@ -609,8 +609,10 @@ test("aerialStrength 0 disables the term exactly", () => {
  * @returns {string} The weight expression.
  */
 function heuristicCompositeWeight(source) {
+  // The haze target is the aerial colour times the sunlit fraction of the air
+  // column (`airLight`); the weight, the third argument, is what this reads.
   const match = stripComments(source).match(
-    /hazed = mix\(\s*toneMapped\s*,\s*cloud\.aerialColor\s*,\s*([^;)]+)\)/,
+    /hazed = mix\(\s*toneMapped\s*,\s*cloud\.aerialColor \* airLight\s*,\s*([^;)]+)\)/,
   );
   assert.notEqual(
     match,
@@ -675,8 +677,8 @@ test("MUTANT 0 — the row's own defect restored at the composite is caught", ()
   // isolated-function test in this file still passes under it — which is why it
   // survived — so the predicate below is the one that has to reject it.
   const mutated = shippedSource.replace(
-    /hazed = mix\(\s*toneMapped\s*,\s*cloud\.aerialColor\s*,\s*aerial\s*\)/,
-    "hazed = mix(toneMapped, cloud.aerialColor, 0.85)",
+    /hazed = mix\(\s*toneMapped\s*,\s*cloud\.aerialColor \* airLight\s*,\s*aerial\s*\)/,
+    "hazed = mix(toneMapped, cloud.aerialColor * airLight, 0.85)",
   );
   assert.notEqual(
     mutated,

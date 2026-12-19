@@ -46,15 +46,9 @@ struct CameraUniforms {
     // `UniformState._previousViewProjection`.
     previousViewProjection: mat4x4<f32>,
     inverseViewQuaternion: vec4<f32>,
-    //>>ifdef LOG_DEPTH
-    // Renderer-wide log-depth parameters:
-    //   x = frustum near, y = frustum far,
-    //   z = oneOverLog2FarDepthFromNearPlusOne (the log-depth factor),
-    //   w = reserved. Packed by WebGPUPrimitiveCommands.writeRTEUniformsLit
-    // into the 16-byte tail appended after inverseViewQuaternion
-    // (LIT_CAMERA_BYTES 320 -> 336). See WebGPULogDepth.ts.
+    // Renderer-wide log-depth parameters (always packed by
+    // WebGPUPrimitiveCommands.writeRTEUniformsLit; w = translucent diffuse clamp):
     logDepth: vec4<f32>,
-    //>>endif
 }
 
 struct MaterialUniforms {

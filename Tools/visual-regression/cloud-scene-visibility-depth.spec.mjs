@@ -237,6 +237,7 @@ const names = [
   "finalizeWebGPUPointCloudEDLFrame",
   "getInvertClassificationDepthTexture",
   "hasViewPrecipitationDemand",
+  "hasGlobeCloudFrame",
   "executeUnderwaterVolumeComposite",
   "isWebGPULogDepthActive",
   "ensureTranslucentTileClassification",
@@ -314,6 +315,9 @@ function dispatch(overrides = {}) {
   const {
     samples = 4,
     clouds = true,
+    aerialPerspective = false,
+    canonical = false,
+    mode = 3,
     log = true,
     master = true,
     reverse = false,
@@ -348,9 +352,10 @@ function dispatch(overrides = {}) {
     };
   });
   const scene = {
-    mode: 3,
+    mode,
+    aerialPerspective,
     globe: { show: true },
-    camera: { frustum: { near: 0.1, far: 1e10 } },
+    camera: { position: { z: 485 }, frustum: { near: 0.1, far: 1e10 } },
     _frameState: { useLogDepth: log, frameNumber: 1 },
     _view: { frustumCommandsList },
   };
@@ -361,7 +366,10 @@ function dispatch(overrides = {}) {
     pickDepthFullFrustumLogEncode: master,
     _reverseZ: reverse,
     hasVolumetricCloudRequest: clouds,
-    _options: { retainCloudVisibilityDepth: retain },
+    _options: {
+      retainCloudVisibilityDepth: retain,
+      retainCanonicalVisibilityDepth: canonical,
+    },
   };
   const host = new Proxy(
     {
@@ -418,6 +426,45 @@ for (const samples of [1, 4]) {
     dispatch({ samples, n: 3, clear: false }).result,
     [0.2, 0.35, 1],
   );
+  test(`${samples}x: aerial perspective retains visible terrain without a cloud deck only with both options`, () => {
+    const aerial = {
+      samples,
+      clouds: false,
+      aerialPerspective: true,
+      canonical: true,
+      retain: true,
+    };
+    for (const n of [1, 3]) {
+      for (const packed of [true, false]) {
+        const { result, passes } = dispatch({ ...aerial, n, packed });
+        assert.deepEqual(result, [0.2, 0.35, 1]);
+        assert.ok(passes.includes("scalarMerge"));
+      }
+    }
+    for (const off of [
+      { retain: false },
+      { canonical: false },
+      { aerialPerspective: false },
+      { picking: true },
+      { mode: 2 },
+      { master: false },
+      { log: false },
+    ]) {
+      const { passes } = dispatch({ ...aerial, ...off });
+      assert.ok(
+        passes.every((p) => !p.endsWith("Merge") && !p.endsWith("Save")),
+        JSON.stringify(off),
+      );
+    }
+    const reversed = dispatch({
+      ...aerial,
+      log: false,
+      master: false,
+      reverse: true,
+    });
+    assert.ok(reversed.passes.includes("packedSave"));
+    assert.ok(reversed.passes.includes("scalarMerge"));
+  });
   test(`${samples}x: no merge or save pass while any retention gate is off`, () => {
     for (const overrides of [
       { retain: false },

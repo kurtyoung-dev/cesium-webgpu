@@ -257,6 +257,8 @@ export function updateColorGradingStageUniforms(
  * debug surface for ad-hoc tuning without allocating a config.
  * Field order matches `ColorGradingConfig` scalar fields.
  */
+const scratchSinglePassF1 = new Float32Array(1);
+
 export function setColorGradingStageScalar(
   host: SinglePassStageHost,
   fieldIndex: number,
@@ -264,10 +266,11 @@ export function setColorGradingStageScalar(
 ): void {
   if (!host._colorGradingStage?.uniformBuffer || !host._device) return;
   if (fieldIndex < 0 || fieldIndex > 6) return;
+  scratchSinglePassF1[0] = value;
   host._device.queue.writeBuffer(
     host._colorGradingStage.uniformBuffer,
     fieldIndex * 4,
-    new Float32Array([value]) as Float32Array<ArrayBuffer>,
+    scratchSinglePassF1 as Float32Array<ArrayBuffer>,
   );
 }
 
@@ -319,24 +322,25 @@ export function setSinglePassHDROutputMode(
   if (host._hdrOutputMode === enabled) return;
   host._hdrOutputMode = enabled;
   if (!host._device) return;
-  const cgMode = new Float32Array([
-    encodeColorGradingModeFlag(enabled, host._colorGradingOklab === true),
-  ]);
-  const fxaaMode = new Float32Array([enabled ? 1.0 : 0.0]);
   // ColorGradingUniforms.hdrMode — float index 7 (byte offset 28).
   if (host._colorGradingStage?.uniformBuffer) {
+    scratchSinglePassF1[0] = encodeColorGradingModeFlag(
+      enabled,
+      host._colorGradingOklab === true,
+    );
     host._device.queue.writeBuffer(
       host._colorGradingStage.uniformBuffer,
       28,
-      cgMode as Float32Array<ArrayBuffer>,
+      scratchSinglePassF1 as Float32Array<ArrayBuffer>,
     );
   }
   // FXAAUniforms.hdrMode — float index 2 (byte offset 8).
   if (host._fxaaStage?.uniformBuffer) {
+    scratchSinglePassF1[0] = enabled ? 1.0 : 0.0;
     host._device.queue.writeBuffer(
       host._fxaaStage.uniformBuffer,
       8,
-      fxaaMode as Float32Array<ArrayBuffer>,
+      scratchSinglePassF1 as Float32Array<ArrayBuffer>,
     );
   }
 }

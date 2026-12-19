@@ -14,7 +14,7 @@ import { CDLOD_NODE_STRIDE_BYTES } from "../../Scene/EllipsoidalOceanQuadtree.js
 import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
 
-const OCEAN_SLICE0_COMBINED_FLOATS = 176; // 512B offset + 192B atmo = 704B
+const OCEAN_SLICE0_COMBINED_FLOATS = 180; // 512B offset + 208B atmo (52 floats) = 720B (<= 768B)
 const OCEAN_SLICE0_COMBINED_BYTES = OCEAN_SLICE0_COMBINED_FLOATS * 4;
 const OCEAN_ATMO_START_FLOAT = 128; // 512 / 4
 

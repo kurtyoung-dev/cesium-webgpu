@@ -107,6 +107,9 @@ const skyAtmosphereWgsl = read(
 const skyRendererJs = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js",
 );
+const lunarLightingTs = read(
+  "packages/engine/Source/Renderer/WebGPU/WebGPULunarLighting.ts",
+);
 const atmosphereUniformsTs = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUAtmosphereUniforms.ts",
 );
@@ -1231,9 +1234,28 @@ test("S6: the WebGPU ellipsoid input grows the uniform buffer add-only", () => {
     );
   }
   // Nothing before 116 may have moved: the last pre-S6 slot is still
-  // moonControl at 112..115.
-  assert.match(skyRendererJs, /uniformData\[112\] = dualLightInline/);
-  assert.match(skyRendererJs, /uniformData\[115\] = 0\.0;/);
+  // moonControl at 112..115. The renderer hands its uniform array to the
+  // lunar packer, which writes moonLightDirWC (108..110) and moonControl
+  // (112..115) and nothing of the eclipse tail.
+  assert.match(skyRendererJs, /packSkyMoonlight\(\s*uniformData,/);
+  const lunarPack = lunarLightingTs.slice(
+    lunarLightingTs.indexOf("export function packSkyMoonlight("),
+  );
+  assert.match(lunarPack, /data\[112\] = dualLightInline/);
+  assert.match(
+    lunarPack,
+    /data\[115\] = moonSkyViewReady && data\[114\]! > 0 \? 1 : 0;/,
+  );
+  assert.deepEqual(
+    [
+      ...new Set(
+        [...lunarPack.matchAll(/data\[(\d+)\]\s*=[^=]/g)].map((m) =>
+          Number(m[1]),
+        ),
+      ),
+    ].sort((a, b) => a - b),
+    [108, 109, 110, 112, 113, 114, 115],
+  );
   // The original S6 field stays fixed after moonControl. The custom-ellipsoid
   // input is one new 16-byte tail block, so no established offset moves.
   const structTail = skyAtmosphereWgsl.slice(

@@ -1,5 +1,4 @@
 import {
-  BoundingSphere,
   Cartesian3,
   Cartographic,
   Ellipsoid,
@@ -11,9 +10,7 @@ import MortonOrder from "../Core/MortonOrder.js";
 import TideModel from "../Core/TideModel.js";
 import {
   applyCdlodNeighborEdgeMasksAndMorph,
-  clampLongitudeToInterval,
   reconcileCoarseEdgeCornerTides,
-  spatialKey,
   wrapDeltaLongitude,
 } from "./EllipsoidalOceanQuadtreeSeams.ts";
 import type {
@@ -24,6 +21,14 @@ import type {
 } from "./EllipsoidalOceanQuadtreeTypes.js";
 import ImplicitSubdivisionScheme from "./ImplicitSubdivisionScheme.js";
 import ImplicitTileCoordinates from "./ImplicitTileCoordinates.js";
+import {
+  buildCandidate,
+  computeSplitScaleFactor,
+  drainCdlod2To1BalanceViolations,
+  levelBaseSpanMeters,
+  levelSplitRangeMeters,
+  refineBalancedCdlodLeaves,
+} from "./OceanCdlodBalanceHelper.ts";
 import {
   buildOceanLeafOctree,
   computeCdlodMorphFactor,
@@ -64,8 +69,6 @@ export const HULL_EXCLUSION_STRIDE_FLOATS = 16;
 export const HULL_EXCLUSION_STRIDE_BYTES = HULL_EXCLUSION_STRIDE_FLOATS * 4;
 export const OCEAN_HULL_EXCLUSION_BUFFER_BYTES =
   MAX_OCEAN_HULL_EXCLUSIONS * HULL_EXCLUSION_STRIDE_BYTES;
-
-const HALF_PI = Math.PI * 0.5;
 
 export type {
   EllipsoidalOceanLeafNode,
@@ -196,122 +199,8 @@ export function packOceanHullExclusions(
 }
 
 const scratchCartographic = new Cartographic();
-const scratchClosestWC = new Cartesian3();
-const scratchBoundingCenterWC = new Cartesian3();
 const scratchCornerWC = new Cartesian3();
-const scratchNormalWC = new Cartesian3();
-const scratchSphere = new BoundingSphere();
 const scratchAnchorEnc = { high: new Cartesian3(), low: new Cartesian3() };
-
-function levelBaseSpanMeters(level: number): number {
-  return (Math.PI * WGS84_SEMI_MAJOR_A) / (1 << level);
-}
-
-function computeSplitScaleFactor(cameraAltitudeMeters: number): number {
-  const safeAlt = Math.max(0.0, cameraAltitudeMeters);
-  const orbitalFactor =
-    (safeAlt + WGS84_SEMI_MAJOR_A * 0.28) / (0.34 * WGS84_SEMI_MAJOR_A);
-  return Math.max(1.65, orbitalFactor);
-}
-
-function levelSplitRangeMeters(level: number, splitScale: number): number {
-  return splitScale * levelBaseSpanMeters(level);
-}
-
-function buildCandidate(
-  rootIndex: 0 | 1,
-  level: number,
-  x: number,
-  y: number,
-  cameraPosWC: Cartesian3,
-  camLonRad: number,
-  camLatRad: number,
-  cullingVolume?: EllipsoidalOceanSelectionOptions["cullingVolume"],
-  out?: CandidateNode,
-): CandidateNode {
-  const invDim = 1.0 / (1 << level);
-  const rootWest = rootIndex === 0 ? -Math.PI : 0.0;
-  const spanLon = Math.PI * invDim;
-  const spanLat = Math.PI * invDim;
-  const west = rootWest + x * spanLon;
-  const east = west + spanLon;
-  const south = -HALF_PI + y * spanLat;
-  const north = south + spanLat;
-
-  const clampedLon = clampLongitudeToInterval(camLonRad, west, east);
-  const clampedLat = Math.max(south, Math.min(north, camLatRad));
-  wgs84GeodeticToCartesianF64(clampedLon, clampedLat, 0.0, scratchClosestWC);
-  const minDist = Cartesian3.distance(cameraPosWC, scratchClosestWC);
-
-  const centerLon = 0.5 * (west + east);
-  const centerLat = 0.5 * (south + north);
-  const boundingCenter = wgs84GeodeticToCartesianF64(
-    centerLon,
-    centerLat,
-    0.0,
-    scratchBoundingCenterWC,
-  );
-
-  let maxCornerDistSq = 0.0,
-    maxHorizonDot = -Infinity;
-  wgs84GeodeticSurfaceNormal(clampedLon, clampedLat, scratchNormalWC);
-  const closestDot =
-    (cameraPosWC.x - scratchClosestWC.x) * scratchNormalWC.x +
-    (cameraPosWC.y - scratchClosestWC.y) * scratchNormalWC.y +
-    (cameraPosWC.z - scratchClosestWC.z) * scratchNormalWC.z;
-  if (closestDot > maxHorizonDot) {
-    maxHorizonDot = closestDot;
-  }
-
-  for (let i = 0; i < 5; i++) {
-    const sLon = i === 4 ? centerLon : (i & 1) === 0 ? west : east;
-    const sLat = i === 4 ? centerLat : i < 2 ? south : north;
-    wgs84GeodeticToCartesianF64(sLon, sLat, 0.0, scratchCornerWC);
-    const dx = scratchCornerWC.x - boundingCenter.x,
-      dy = scratchCornerWC.y - boundingCenter.y,
-      dz = scratchCornerWC.z - boundingCenter.z;
-    const dSq = dx * dx + dy * dy + dz * dz;
-    if (dSq > maxCornerDistSq) {
-      maxCornerDistSq = dSq;
-    }
-    wgs84GeodeticSurfaceNormal(sLon, sLat, scratchNormalWC);
-    const hDot =
-      (cameraPosWC.x - scratchCornerWC.x) * scratchNormalWC.x +
-      (cameraPosWC.y - scratchCornerWC.y) * scratchNormalWC.y +
-      (cameraPosWC.z - scratchCornerWC.z) * scratchNormalWC.z;
-    if (hDot > maxHorizonDot) {
-      maxHorizonDot = hDot;
-    }
-  }
-
-  const boundingRadius = Math.sqrt(maxCornerDistSq) + 60.0;
-  const chordSagittaPad =
-    WGS84_SEMI_MAJOR_A * (1.0 - Math.cos(Math.min(HALF_PI, spanLon * 0.5))) +
-    80.0;
-  let visible = maxHorizonDot >= -chordSagittaPad;
-
-  if (visible && typeof cullingVolume?.computeVisibility === "function") {
-    Cartesian3.clone(boundingCenter, scratchSphere.center);
-    scratchSphere.radius = boundingRadius;
-    if (cullingVolume.computeVisibility(scratchSphere) === -1) {
-      visible = false;
-    }
-  }
-  if (out) {
-    out.rootIndex = rootIndex;
-    out.level = level;
-    out.x = x;
-    out.y = y;
-    out.west = west;
-    out.south = south;
-    out.east = east;
-    out.north = north;
-    out.minDist = minDist;
-    out.visible = visible;
-    return out;
-  }
-  return { rootIndex, level, x, y, west, south, east, north, minDist, visible };
-}
 
 /**
  * Adaptive WGS84 geodetic quadtree for whole-Earth spectral ocean rendering
@@ -409,25 +298,63 @@ export class EllipsoidalOceanQuadtree {
     const camLonRad = camCarto.longitude,
       camLatRad = camCarto.latitude;
     const splitScale = computeSplitScaleFactor(Math.max(0.0, camCarto.height));
+    const maxDistM =
+      typeof options.maxDistanceMeters === "number" &&
+      Number.isFinite(options.maxDistanceMeters) &&
+      options.maxDistanceMeters > 0.0
+        ? options.maxDistanceMeters
+        : Infinity;
+    const hasMaxDist = Number.isFinite(maxDistM);
     this._candidateCursor = 0;
     let currentLevelNodes = this._levelNodesA;
     let nextLevelNodes = this._levelNodesB;
     currentLevelNodes.length = 0;
     for (const r of [0, 1] as const) {
-      currentLevelNodes.push(
-        buildCandidate(
-          r,
-          0,
-          0,
-          0,
-          cameraPosWC,
-          camLonRad,
-          camLatRad,
-          options.cullingVolume,
-          this._acquireCandidate(),
-        ),
+      const rootCand = buildCandidate(
+        r,
+        0,
+        0,
+        0,
+        cameraPosWC,
+        camLonRad,
+        camLatRad,
+        options.cullingVolume,
+        this._acquireCandidate(),
       );
+      if (hasMaxDist && rootCand.minDist > maxDistM) {
+        rootCand.visible = false;
+      }
+      currentLevelNodes.push(rootCand);
     }
+
+    const balanceReserve =
+      maxLeaves >= 32
+        ? Math.max(16, Math.min(20, Math.floor(maxLeaves * 0.25)))
+        : Math.max(0, maxLeaves - 16);
+    const splitBudget = Math.max(16, maxLeaves - balanceReserve);
+    const refineCap = Math.min(60, splitBudget);
+    const buildChildFn = (
+      rootIndex: 0 | 1,
+      level: number,
+      x: number,
+      y: number,
+    ): CandidateNode => {
+      const cand = buildCandidate(
+        rootIndex,
+        level,
+        x,
+        y,
+        cameraPosWC,
+        camLonRad,
+        camLatRad,
+        options.cullingVolume,
+        this._acquireCandidate(),
+      );
+      if (hasMaxDist && cand.minDist > maxDistM) {
+        cand.visible = false;
+      }
+      return cand;
+    };
 
     const finalCandidates = this._finalCandidates;
     finalCandidates.length = 0;
@@ -459,7 +386,6 @@ export class EllipsoidalOceanQuadtree {
           nextLevelNodes.length +
           (currentLevelNodes.length - i - 1) +
           4;
-        const splitBudget = Math.max(24, maxLeaves - 16);
         const shouldSplit =
           (node.minDist < splitRange ||
             (lvl < 3 && projectedTotal <= splitBudget)) &&
@@ -472,17 +398,15 @@ export class EllipsoidalOceanQuadtree {
           for (let dx = 0; dx < 2; dx++) {
             const child =
               wasmKids?.[kidBase + dy * 2 + dx] ??
-              buildCandidate(
+              buildChildFn(
                 node.rootIndex,
                 childLevel,
                 node.x * 2 + dx,
                 node.y * 2 + dy,
-                cameraPosWC,
-                camLonRad,
-                camLatRad,
-                options.cullingVolume,
-                this._acquireCandidate(),
               );
+            if (hasMaxDist && child.minDist > maxDistM) {
+              child.visible = false;
+            }
             if (child.visible) {
               nextLevelNodes.push(child);
             }
@@ -500,7 +424,7 @@ export class EllipsoidalOceanQuadtree {
       }
     }
 
-    while (finalCandidates.length < 60) {
+    while (finalCandidates.length < refineCap) {
       let minActiveLevel = maxLevel;
       for (let i = 0; i < finalCandidates.length; i++) {
         if (finalCandidates[i]!.level < minActiveLevel) {
@@ -524,7 +448,7 @@ export class EllipsoidalOceanQuadtree {
           bestIdx = i;
         }
       }
-      if (bestIdx < 0 || finalCandidates.length + 3 > maxLeaves) {
+      if (bestIdx < 0 || finalCandidates.length + 3 > refineCap) {
         break;
       }
       const chosen = finalCandidates[bestIdx]!;
@@ -534,16 +458,11 @@ export class EllipsoidalOceanQuadtree {
       }
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
-          const child = buildCandidate(
+          const child = buildChildFn(
             chosen.rootIndex,
             chosen.level + 1,
             chosen.x * 2 + dx,
             chosen.y * 2 + dy,
-            cameraPosWC,
-            camLonRad,
-            camLatRad,
-            options.cullingVolume,
-            this._acquireCandidate(),
           );
           if (child.visible) {
             finalCandidates.push(child);
@@ -555,117 +474,20 @@ export class EllipsoidalOceanQuadtree {
       }
     }
 
-    // Drain ALL 2:1 quadtree level-balance violations before leaf packing so
-    // every LOD seam snaps cleanly via the 8-bit bidirectional edge mask with
-    // zero T-junctions or 2-level vertical tears near meridians.
-    for (
-      let pass = 0;
-      pass < 48 && finalCandidates.length + 3 <= maxLeaves;
-      pass++
-    ) {
-      const lookup = this._balanceLookup;
-      lookup.clear();
-      let lvlMask = 0;
-      for (let i = 0; i < finalCandidates.length; i++) {
-        const c = finalCandidates[i]!;
-        const lvl = c.level;
-        lvlMask |= 1 << lvl;
-        lookup.set(spatialKey(lvl, (c.rootIndex << lvl) + c.x, c.y), i);
-      }
-      const toSplitIndices: number[] = [];
-      const seenSplit = new Set<number>();
-      for (let i = 0; i < finalCandidates.length; i++) {
-        const f = finalCandidates[i]!;
-        const fLvl = f.level;
-        if (fLvl < 2) {
-          continue;
-        }
-        const dim = 1 << fLvl;
-        const twoDim = dim << 1;
-        const gx = (f.rootIndex << fLvl) + f.x;
-        const fy = f.y;
-        for (let cLvl = 0; cLvl <= fLvl - 2; cLvl++) {
-          if ((lvlMask & (1 << cLvl)) === 0) {
-            continue;
-          }
-          const shift = fLvl - cLvl;
-          const mask = (1 << shift) - 1;
-          if ((gx & mask) === 0) {
-            const wGx = gx === 0 ? twoDim - 1 : gx - 1;
-            const idx = lookup.get(
-              spatialKey(cLvl, wGx >>> shift, fy >>> shift),
-            );
-            if (idx !== undefined && !seenSplit.has(idx)) {
-              seenSplit.add(idx);
-              toSplitIndices.push(idx);
-            }
-          }
-          if (((gx + 1) & mask) === 0) {
-            const eGx = gx + 1 === twoDim ? 0 : gx + 1;
-            const idx = lookup.get(
-              spatialKey(cLvl, eGx >>> shift, fy >>> shift),
-            );
-            if (idx !== undefined && !seenSplit.has(idx)) {
-              seenSplit.add(idx);
-              toSplitIndices.push(idx);
-            }
-          }
-          if (fy > 0 && (fy & mask) === 0) {
-            const idx = lookup.get(
-              spatialKey(cLvl, gx >>> shift, (fy - 1) >>> shift),
-            );
-            if (idx !== undefined && !seenSplit.has(idx)) {
-              seenSplit.add(idx);
-              toSplitIndices.push(idx);
-            }
-          }
-          if (fy + 1 < dim && ((fy + 1) & mask) === 0) {
-            const idx = lookup.get(
-              spatialKey(cLvl, gx >>> shift, (fy + 1) >>> shift),
-            );
-            if (idx !== undefined && !seenSplit.has(idx)) {
-              seenSplit.add(idx);
-              toSplitIndices.push(idx);
-            }
-          }
-        }
-      }
-      if (toSplitIndices.length === 0) {
-        break;
-      }
-      // Split highest indices first so swap-pop never invalidates pending indices.
-      toSplitIndices.sort((a, b) => b - a);
-      for (
-        let s = 0;
-        s < toSplitIndices.length && finalCandidates.length + 3 <= maxLeaves;
-        s++
-      ) {
-        const splitIdx = toSplitIndices[s]!;
-        const chosen = finalCandidates[splitIdx]!;
-        const last = finalCandidates.pop()!;
-        if (splitIdx < finalCandidates.length) {
-          finalCandidates[splitIdx] = last;
-        }
-        for (let dy = 0; dy < 2; dy++) {
-          for (let dx = 0; dx < 2; dx++) {
-            const child = buildCandidate(
-              chosen.rootIndex,
-              chosen.level + 1,
-              chosen.x * 2 + dx,
-              chosen.y * 2 + dy,
-              cameraPosWC,
-              camLonRad,
-              camLatRad,
-              options.cullingVolume,
-              this._acquireCandidate(),
-            );
-            if (child.visible) {
-              finalCandidates.push(child);
-            }
-          }
-        }
-      }
-    }
+    drainCdlod2To1BalanceViolations(
+      finalCandidates,
+      maxLeaves,
+      this._balanceLookup,
+      buildChildFn,
+    );
+    refineBalancedCdlodLeaves(
+      finalCandidates,
+      Math.min(maxLeaves, 64),
+      maxLevel,
+      splitScale,
+      this._balanceLookup,
+      buildChildFn,
+    );
 
     const finiteOr = (v: unknown, fallback: number): number =>
       typeof v === "number" && Number.isFinite(v) ? v : fallback;
@@ -777,6 +599,23 @@ export class EllipsoidalOceanQuadtree {
         TideModel.equilibriumHeight(time, posWC),
       );
     };
+
+    if (hasMaxDist && finalCandidates.length > 1) {
+      let w = 0;
+      for (let i = 0; i < finalCandidates.length; i++) {
+        if (finalCandidates[i]!.minDist <= maxDistM) {
+          finalCandidates[w++] = finalCandidates[i]!;
+        }
+      }
+      if (w > 0) {
+        finalCandidates.length = w;
+      }
+    }
+    if (options.sortFrontToBack === true && finalCandidates.length > 1) {
+      finalCandidates.sort(
+        (a, b) => a.minDist - b.minDist || b.level - a.level,
+      );
+    }
 
     if (useWasm) {
       const wasmLeaves = this._wasmBridge.buildAndPackLeaves(

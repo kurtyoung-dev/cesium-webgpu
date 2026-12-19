@@ -1,7 +1,7 @@
 import * as Cesium from "cesium";
 
 const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
-  contextOptions: { renderer: "webgpu" },
+  contextOptions: { renderer: "webgpu", useReverseZ: true },
   terrain: Cesium.Terrain.fromWorldTerrain({ requestWaterMask: true }),
   shouldAnimate: true,
 });
@@ -18,6 +18,9 @@ if (viewer.scene.skyAtmosphere) {
   viewer.scene.skyAtmosphere.useScatteringLut = true;
   viewer.scene.skyAtmosphere.multipleScattering = true;
   viewer.scene.skyAtmosphere.hillaireLut = true;
+  viewer.scene.skyAtmosphere.lutFollowsAtmosphereCoefficients = true;
+  viewer.scene.skyAtmosphere.lutExtendedScattering = true;
+  viewer.scene.skyAtmosphere.lutRebakePacing = true;
   viewer.scene.skyAtmosphere.ozone = true;
   viewer.scene.skyAtmosphere.improvedMiePhase = true;
   viewer.scene.skyAtmosphere.altitudeAwareSkyView = true;
@@ -35,28 +38,54 @@ if (viewer.scene.skyAtmosphere) {
 }
 viewer.scene.aerialPerspective = true;
 viewer.scene.aerialPerspectiveFroxel = true;
+const urlParams = new URLSearchParams(window.location.search);
+const initialGoogle3DTiles = urlParams.get("google3d") === "1";
+const initialFftHarbor = urlParams.get("fft") !== "0";
+
 viewer.scene.globe.depthTestAgainstTerrain = true;
 viewer.scene.globe.showWaterEffect = true;
 viewer.scene.globe.globalWaterMask = false;
 viewer.scene.globe.lakeWaterMask = true;
 viewer.scene.globe.riverWaterMask = true;
 viewer.scene.globe.enableEnhancedOcean = true;
+viewer.scene.globe.enableOceanShoreDetail = true;
 viewer.scene.globe.maximumScreenSpaceError = 4.0;
-viewer.scene.globe.oceanDeepColor = { x: 0.062, y: 0.145, z: 0.24 };
-viewer.scene.globe.oceanDarkening = 0.28;
-viewer.scene.globe.oceanReflectivity = 0.095;
-viewer.scene.globe.oceanFoamThreshold = 0.68;
+viewer.scene.globe.oceanDeepColor = { x: 0.007, y: 0.022, z: 0.044 };
+viewer.scene.globe.oceanDarkening = 0.82;
+viewer.scene.globe.oceanReflectivity = 0.022;
+viewer.scene.globe.oceanFoamThreshold = 0.76;
 viewer.scene.globe.oceanCelestialReflection = true;
-viewer.scene.globe.oceanCelestialSunIntensity = 3.2;
-viewer.scene.globe.oceanCelestialRoughness = 0.085;
+viewer.scene.globe.oceanCelestialSunIntensity = 4.2;
+viewer.scene.globe.oceanCelestialRoughness = 0.068;
+if (initialFftHarbor) {
+  viewer.scene.globe.hydroClipmapQuality = "medium";
+  viewer.scene.globe.autoHydroClipmap = true;
+  const harborOcean = viewer.scene.globe.water.ocean;
+  harborOcean.spectrumModel = "hasselmann";
+  harborOcean.cascadeLengths = [180, 32, 7];
+  harborOcean.windSpeed = 5.2;
+  harborOcean.windDirection = Cesium.Math.toRadians(285);
+  harborOcean.choppiness = 0.68;
+  harborOcean.detailScale = 1.25;
+  harborOcean.foamStrength = 0.06;
+  harborOcean.deepColor = new Cesium.Color(0.008, 0.024, 0.044, 1.0);
+  harborOcean.celestialReflection = true;
+  harborOcean.skyCloudReflectionProbe = true;
+  // Planar FFT harbor patch covers all of SF Bay in a single draw call (~4.3 ms
+  // total GPU @ 60 FPS vs ~18 ms with 48-node wholeEarthCdlod at 66 m AGL).
+  harborOcean.wholeEarthCdlod = false;
+  harborOcean.autoWholeEarthCdlod = false;
+  harborOcean.enabled = !initialGoogle3DTiles;
+}
 viewer.scene.msaaSamples = 1;
-viewer.scene.ssrFresnelF0 = 0.15;
-viewer.scene.ssrFresnelPower = 2.05;
+viewer.scene.ssrFresnelF0 = 0.26;
+viewer.scene.ssrFresnelPower = 1.65;
 viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
   "2026-06-21T19:45:00Z",
 );
 
-const SUBMERGED_FOOTING_M = 28.0;
+const SUBMERGED_FOOTING_M = 30.0;
+const SF_BAY_EGM2008_SEA_LEVEL_M = -32.3;
 
 // Pre-linearize sRGB bytes (pow(c/255, 2.2)) because WebGPU PrimitiveMatImageLit
 // samples rgba8unorm canvas textures directly in linear space without sRGB decode.
@@ -125,7 +154,7 @@ const waterfrontStructures = [
     w: 26,
     d: 26,
     z: 102,
-    waterline: -38.4,
+    waterline: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -38.4,
     pierW: 54,
     pierD: 56,
     rgb: [222, 108, 60],
@@ -140,7 +169,7 @@ const waterfrontStructures = [
     w: 22,
     d: 56,
     z: 38,
-    waterline: -45.7,
+    waterline: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -45.7,
     pierW: 40,
     pierD: 74,
     rgb: [226, 62, 54],
@@ -154,7 +183,7 @@ const waterfrontStructures = [
     w: 30,
     d: 30,
     z: 82,
-    waterline: -50.9,
+    waterline: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -50.9,
     pierW: 46,
     pierD: 48,
     rgb: [246, 240, 228],
@@ -169,7 +198,7 @@ const waterfrontStructures = [
     w: 32,
     d: 24,
     z: 76,
-    waterline: -53.3,
+    waterline: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -53.3,
     pierW: 48,
     pierD: 42,
     rgb: [244, 194, 78],
@@ -180,7 +209,7 @@ const waterfrontStructures = [
   },
 ];
 
-const pierFreeboardM = 2.2;
+const pierFreeboardM = initialFftHarbor ? 3.8 : 2.2;
 const deckTotalH = pierFreeboardM + SUBMERGED_FOOTING_M;
 
 // Weathered sunlit concrete pier deck texture with slab expansion joints & dark fender edge.
@@ -279,7 +308,7 @@ const waterfrontSheds = [
     w: 28,
     d: 34,
     z: 16,
-    wl: -42.0,
+    wl: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -42.0,
     rgb: [212, 204, 192],
     cap: "#b2aa9c",
     floors: 3,
@@ -291,7 +320,7 @@ const waterfrontSheds = [
     w: 30,
     d: 28,
     z: 18,
-    wl: -48.2,
+    wl: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -48.2,
     rgb: [198, 188, 176],
     cap: "#a49c92",
     floors: 4,
@@ -303,7 +332,7 @@ const waterfrontSheds = [
     w: 26,
     d: 38,
     z: 15,
-    wl: -52.1,
+    wl: initialFftHarbor ? SF_BAY_EGM2008_SEA_LEVEL_M : -52.1,
     rgb: [218, 208, 194],
     cap: "#b6aca0",
     floors: 3,
@@ -422,9 +451,6 @@ for (const s of waterfrontStructures) {
   }
 }
 
-const urlParams = new URLSearchParams(window.location.search);
-const initialGoogle3DTiles = urlParams.get("google3d") === "1";
-
 const viewModel = {
   enabled: true,
   google3DTiles: initialGoogle3DTiles,
@@ -473,6 +499,7 @@ function ensureBayOceanPrimitive() {
       tideEnabled: true,
       tideCallback: () => -32.3,
       celestialReflection: true,
+      skyCloudReflectionProbe: true,
       celestialRoughness: 0.065,
       celestialSunIntensity: 2.8,
     }),
@@ -486,6 +513,9 @@ async function syncGoogle3DTiles() {
     google3DTileset.show = want;
     viewer.scene.globe.show = !want;
     viewer.entities.show = !want;
+    if (initialFftHarbor) {
+      viewer.scene.globe.water.ocean.enabled = !want;
+    }
     const bayOcean = ensureBayOceanPrimitive();
     if (bayOcean) {
       bayOcean.show = want;
@@ -525,6 +555,9 @@ async function syncGoogle3DTiles() {
     google3DTileset.show = active;
     viewer.scene.globe.show = !active;
     viewer.entities.show = !active;
+    if (initialFftHarbor) {
+      viewer.scene.globe.water.ocean.enabled = !active;
+    }
     const bayOcean = ensureBayOceanPrimitive();
     if (bayOcean) {
       bayOcean.show = active;

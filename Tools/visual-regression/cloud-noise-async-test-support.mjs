@@ -298,11 +298,9 @@ export function rendererNoiseFrame(
 ) {
   const filename = path.join(rendererRoot, "WebGPUProceduralCloudRenderer.ts");
   const source = fs.readFileSync(filename, "utf8").replace(/\r\n/g, "\n");
+  // The helper ends at its own closing brace, whatever is declared after it.
   const helperStart = source.indexOf("function ensureNoiseBaked(");
-  const helperEnd = source.indexOf(
-    "function requestCloudMarchPipeline(",
-    helperStart,
-  );
+  const helperEnd = source.indexOf("\n}\n", helperStart) + "\n}".length;
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const preparation = source.indexOf(
     "function prepareCloudFrameAndEncodeMask(",

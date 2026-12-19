@@ -1375,11 +1375,19 @@ test("WMTSBathymetryTensorTileProvider and water classification providers stream
       `Expected GlobeTerrain.wgsl to include diurnal/celestial lighting term '${token}'`,
     );
   }
-  assert.match(
-    globeTerrainWgsl,
-    /min\(\s*glintExcess\s*,\s*oceanColor\s*\*\s*0\.72\s*\)\s*\*\s*cloudOcclusion/,
-    "GlobeTerrain.wgsl must attenuate direct solar glint and caustics under cloud shadows while preserving overcast sky reflection",
-  );
+  // Under a cloud shadow the direct glint takes the cloud transmittance, the
+  // caustics the water-column scale, and the Fresnel sky reflection neither.
+  for (const pin of [
+    /solarDirectTint \* \(specularIntensity \* surfaceReflectance\) \* terminatorCompBoost \* oceanCloudTrans;/,
+    /steepDownwardViewGate \*\s*effectiveCoastalGate \*\s*oceanCloudColumnScale;/,
+    /waterOffset \* waterBodyScale \+\s*fresnelSkyContribution \+\s*benthicOptics \* openWaterMask \* oceanTransition;/,
+  ]) {
+    assert.match(
+      globeTerrainWgsl,
+      pin,
+      "GlobeTerrain.wgsl must attenuate direct solar glint and caustics under cloud shadows while preserving overcast sky reflection",
+    );
+  }
   assert.ok(
     sandcastleMain.includes("window.setLocalSolarHour") &&
       sandcastleHtml.includes('id="solarTimeSlider"'),

@@ -20,6 +20,7 @@ const viewModel = {
 function applyWeather() {
   const scene = viewer.scene;
   scene.enableWeather = Boolean(viewModel.enabled);
+  scene.weatherSpawnRadius = 140;
   scene.weatherType = parseInt(viewModel.weatherType, 10);
   scene.weatherIntensity = Number(viewModel.intensity);
   scene.weatherWindSpeed = Number(viewModel.windSpeed);

@@ -453,6 +453,11 @@ export class WebGPUPostProcessPipeline {
     return this._aerialPerspectiveEffect;
   }
 
+  /** Shared linear sampler for pre-tonemap post-process passes. */
+  get linearSampler(): GPUSampler | null {
+    return this._sampler;
+  }
+
   // ================================================================
   //  Initialization
   // ================================================================

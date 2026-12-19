@@ -95,10 +95,10 @@ struct CloudUniforms {
   _padB: f32,                    // 83
   groundAmbientColor: vec3<f32>, // 84-86 — ground-bounce ambient (lights cloud bottoms)
   _padC: f32,                    // 87
-  _padSunLight: vec3<f32>,       // 88-90 — unread (the sun colour is per sample)
+  moonDirection: vec3<f32>,      // 88-90, world space
   aerialStrength: f32,           // 91 — aerial-perspective strength
   aerialColor: vec3<f32>,        // 92-94 — horizon inscatter haze tint (time-of-day keyed)
-  _padD: f32,                    // 95
+  moonStrength: f32,             // 95, phase and lunar eclipse included
   // Live dials for quantities that would otherwise be shader constants: all
   // scalar f32 across one 16-byte row 96-99 and a second 100-103. The packer
   // supplies a nominal default for each, so an untouched dial is a no-op.
@@ -202,7 +202,8 @@ struct CloudUniforms {
   specialShadeScale: f32,        // 142 — band/iridescence spatial frequency (1.0 neutral)
   specialShadeParam: f32,        // 143 — mode extra (nacreous spectral cycling frequency)
   // Two orbit-cost dials for the view-ray march in marchDeck, 144-147:
-  //   marchStepGrowth=1.0 → growthExponent is 0, so cloudMarchIntervalBoundary
+  //   Outside the extended front, marchStepGrowth=1.0 gives zero exponent and
+  //     cloudMarchIntervalBoundary
   //     (CloudMarchSampling.wgsl) returns its near-weighted quadratic: interval
   //     widths grow linearly along the ray, uniform only when the chord is no
   //     longer than max(entry distance, deck thickness). Not a no-op.
@@ -212,7 +213,7 @@ struct CloudUniforms {
   // far shell samples, which subtend one or two pixels, coarsen; and the march
   // stops past maxRayDistance, where clouds are sub-pixel. There is no WebGL
   // twin: this is a cost/quality dial with no visual-parity requirement.
-  marchStepGrowth: f32,          // 144 — march step growth (1.0 = quadratic comb, > 1.0 = exponential)
+  marchStepGrowth: f32,          // 144 — growth above the default sampling distribution
   maxRayDistance: f32,           // 145 — far cap on the view march in meters (0 = off, infinite)
   _padJ: f32,                    // 146 — pad to the 16-byte row
   _padK: f32,                    // 147 — pad to the 16-byte row
@@ -637,10 +638,14 @@ fn noiseBakedEnabled() -> bool {
 //>>ifdef CLOUD_REALIZED_PREVIEW
 //>>else
 fn planetDensityEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_PLANET
+  return true;
+//>>else
 //>>ifdef CLOUD_SINGLE_DECK_FULL
   return true;
 //>>else
   return (u32(cloud.qualityFlags) & QF_PLANET_DENSITY) != 0u;
+//>>endif
 //>>endif
 }
 //>>endif
@@ -945,23 +950,7 @@ fn legacyCloudDensity(
     density = fbmNoise(samplePos);
   }
 //>>endif
-  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
-  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
-  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
-  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
-  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
-  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
-  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
-  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
-    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
-    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
-    density = mix(
-      density,
-      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
-      orbitalMacroBlend,
-    );
-  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1120,23 +1109,7 @@ fn legacyCloudBaseDensity(
     density = fbmNoise(samplePos);
   }
 //>>endif
-  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
-  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
-  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
-  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
-  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
-  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
-  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
-  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
-    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
-    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
-    density = mix(
-      density,
-      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
-      orbitalMacroBlend,
-    );
-  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1198,6 +1171,32 @@ struct CloudMacroSample {
 //>>endif
 };
 
+// The RTE origin already carries the camera's wind in double precision.
+// Apply only the change of local basis to arrive at the same material
+// point from any camera. Weather coordinates stay in geographic space.
+fn cloudSampleWindNoise(worldPos: vec3<f32>) -> vec3<f32> {
+//>>ifdef CLOUD_GEOGRAPHIC_WIND
+  if (cloud.materialFlowEnabled > 0.5) {
+    return cloudMaterialNoiseOffset(worldPos);
+  }
+//>>else
+//>>endif
+  let eye = cloudEnuBasis(cloud.cameraPosition);
+  let point = cloudEnuBasis(worldPos);
+  let delta = (point.east - eye.east) * cloud.windDirection.x +
+    (point.north - eye.north) * cloud.windDirection.y;
+  return delta * (cloud.windSpeed * cloud.time * CLOUD_DENSITY_WORLD_TO_NOISE);
+}
+
+fn cloudSampleNoiseCoordinates(
+  input: CloudDensityCoordinates, shift: vec3<f32>,
+) -> CloudDensityCoordinates {
+  var result = advanceCloudDensityCoordinates(input, shift, cloud.puffSize);
+  // Cache lookups use the physical sample position.
+  result.canonical = input.canonical;
+  return result;
+}
+
 fn cloudWindOffset() -> vec3<f32> {
   return cloudWindOffsetEnu(cloud.cameraPosition);
 }
@@ -1217,17 +1216,9 @@ fn cloudMacroSampleAt(
   deckTop: f32,
   footprintMeters: f32,
 ) -> CloudMacroSample {
-//>>ifdef CLOUD_GEOGRAPHIC_WIND
-  // All view and lighting probes enter with unadvected coordinates. Apply the
-  // same geographic material backtrace once, independently at each position.
-  let materialOffset = cloudMaterialNoiseOffset(worldPos);
-  let coordinates = advanceCloudDensityCoordinates(inputCoordinates, materialOffset, cloud.puffSize);
+  let materialOffset = cloudSampleWindNoise(worldPos);
+  let coordinates = cloudSampleNoiseCoordinates(inputCoordinates, materialOffset);
   let morphologyCoordinate = inputMorphologyCoordinate + materialOffset;
-//>>else
-  let coordinates = inputCoordinates;
-  let morphologyCoordinate = inputMorphologyCoordinate;
-//>>endif
-  // Weather remains anchored to its published geographic slice.
 //>>ifdef CLOUD_WEATHER_POPULATIONS
   let populationWeather = cloudPopulationWeather(worldPos, inputCoordinates.population);
 //>>else
@@ -1293,23 +1284,7 @@ fn cloudMacroSampleAt(
     density = fbmNoise(coordinates.canonical);
   }
 //>>endif
-  let orbitalMacroBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
-  density = cloudOrbitalMacroBase(worldPos, density, orbitalMacroBlend);
-  // Low-altitude baked noise (mean 0.431) uses the power-law effective coverage
-  // curve; in orbit with the live synoptic weather map, cloudOrbitalMacroBase
-  // spans [0.14..1.0], so blend to a direct synoptic ramp that keeps clear
-  // subtropical high bowls (ws.r < 0.08) crisp deep blue while letting frontal
-  // comma heads & cold-front arcs read cleanly.
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
-  if (orbitalMacroBlend > 0.001 && cloud.weatherMapEnabled > 0.5) {
-    // Feather thin outflow veils down to 0.012 coverage instead of a hard 0.05 cutout knee.
-    let orbThreshold = 1.0 - pow(clamp((effectiveCoverage - 0.012) / 0.94, 0.0, 1.0), 0.74);
-    density = mix(
-      density,
-      clamp(density - (orbThreshold - coverageThreshold), 0.0, 1.0),
-      orbitalMacroBlend,
-    );
-  }
   density = cloudCoverageGate(density, coverageThreshold);
 //>>ifdef CLOUD_WEATHER_MATERIAL
   density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
@@ -1408,10 +1383,10 @@ fn cloudDensityFromMacro(
   );
   let worleyDetail = 1.0 - detail.r;
 //>>ifdef CLOUD_WEATHER_MATERIAL
-  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
+  let orbitalErosionFade = mix(1.0, 0.48, cloudSatelliteWeight());
   let erosionLo = worleyDetail * cloud.erosionStrength * orbitalErosionFade * cloudWeatherErosionWeight(heightFraction, sample.material);
 //>>else
-  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
+  let orbitalErosionFade = mix(1.0, 0.48, cloudSatelliteWeight());
   let erosionLo =
     worleyDetail * cloud.erosionStrength * orbitalErosionFade *
     genusErosionDepthScale() *
@@ -1426,45 +1401,67 @@ fn cloudDensityFromMacro(
 }
 
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
+
+// Fade unresolved erosion octaves back to the broad band.
+fn cloudBillowFbm(detail: vec4<f32>, level: f32, weights: vec2<f32>) -> f32 {
+  let hfFade = 1.0 - smoothstep(1.0, 2.6, level);
+  return
+    detail.r * (1.0 - (weights.x + weights.y) * hfFade) +
+    detail.g * (weights.x * hfFade) +
+    detail.b * (weights.y * hfFade);
+}
+
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+fn cloudClipmapErode(value: f32, lower: f32) -> f32 {
+  return clamp(remap(value, lower, 1.0, 0.0, 1.0), 0.0, 1.0);
+}
+//>>endif
 fn cloudDensityFromMacroClipmap(
+  viewScale: ptr<function, vec2<f32>>,
   sample: CloudMacroSample,
   erosionH: f32,
   clipDensity: f32,
   clipWeight: f32,
   orbitalBlend: f32,
   activeFrontDeck: bool,
+  resolvedWeight: f32,
+  surfaceDetail: vec4<f32>,
+  hasSurfaceDetail: bool,
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  providerDensity: ptr<function, f32>,
+//>>endif
 ) -> f32 {
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
   if (sample.densityFactor == 0.0) { return 0.0; }
 //>>endif
   var density = sample.preErosion;
-  var detailPos = sample.coordinates.detail;
-  if (cloud.curlAmplitude > 0.0) {
-    let warp = curlNoise3(
-      sample.morphologyCoordinate * cloud.curlFrequency
-    ) * (cloud.curlAmplitude * 2.0);
-    detailPos = detailPos + warp;
+  // Uncurled erosion reads the same material texel as the turret surface.
+  var detail = surfaceDetail;
+  if (!hasSurfaceDetail || cloud.curlAmplitude > 0.0) {
+    var detailPos = sample.coordinates.detail;
+    if (cloud.curlAmplitude > 0.0) {
+      let warp = curlNoise3(
+        sample.morphologyCoordinate * cloud.curlFrequency
+      ) * (cloud.curlAmplitude * 2.0);
+      detailPos = detailPos + warp;
+    }
+    detail = textureSampleLevel(
+      cloudDetailTex,
+      cloudNoiseSampler,
+      detailPos,
+      sample.detailMipLevel,
+    );
   }
-  let detail = textureSampleLevel(
-    cloudDetailTex,
-    cloudNoiseSampler,
-    detailPos,
-    sample.detailMipLevel,
-  );
   // Zero-extra-fetch cauliflower Worley carving with MIP-gated high octaves so
   // distant 10-60 km towers stay silky billowing lobes with zero Nyquist dots.
-  let hfFade = 1.0 - smoothstep(1.0, 2.6, sample.detailMipLevel);
-  let billowFbm =
-    detail.r * (1.0 - 0.32 * hfFade) +
-    detail.g * (0.24 * hfFade) +
-    detail.b * (0.08 * hfFade);
+  let billowFbm = cloudBillowFbm(detail, sample.detailMipLevel, vec2<f32>(0.24, 0.08));
   let lowAltWeight = clipWeight * (1.0 - smoothstep(0.05, 0.35, orbitalBlend));
   let worleyDetail = mix(1.0 - detail.r, 1.0 - billowFbm, lowAltWeight);
-  let orbitalErosionFade = mix(1.0, 0.48, smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight));
+  let orbitalErosionFade = mix(1.0, 0.48, cloudSatelliteWeight());
   // Preserve solid convective cores while carving crisp exterior cauliflower lobes
   // deeply into the outer 55% of the Dimensional Profile shell.
-  let skinCarve = mix(1.0, 0.44, smoothstep(0.22, 0.78, clipDensity));
-  let frontFloor = select(0.26, 0.36, activeFrontDeck);
+  let skinCarve = mix(1.0, 0.36, smoothstep(0.28, 0.84, clipDensity));
+  let frontFloor = select(0.30, 0.44, activeFrontDeck);
   let effErosion = mix(
     cloud.erosionStrength,
     max(cloud.erosionStrength, frontFloor) * skinCarve,
@@ -1488,9 +1485,23 @@ fn cloudDensityFromMacroClipmap(
 //>>ifdef CLOUD_DENSITY_MOMENTS
   density = cloudErodedDensity(density, erosionLo);
 //>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  density = cloudClipmapErode(density, erosionLo);
+//>>else
   density = clamp(remap(density, erosionLo, 1.0, 0.0, 1.0), 0.0, 1.0);
 //>>endif
-  return density * sample.densityFactor;
+//>>endif
+  // Where a short interval resolves the erosion field, vary the bulk
+  // extinction across the same billows. The bounded multiplier keeps
+  // clear cells clear and leaves some scattering even in deep hollows.
+  let fill = cloudCellMassScale(billowFbm, resolvedWeight);
+  *viewScale = vec2<f32>(resolvedWeight, fill);
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  if (*providerDensity >= 0.0) {
+    *providerDensity = cloudClipmapErode(*providerDensity, erosionLo) * sample.densityFactor * fill;
+  }
+//>>endif
+  return density * sample.densityFactor * fill;
 }
 //>>endif
 
@@ -1731,6 +1742,21 @@ struct DeckResult {
 //>>endif
 };
 
+//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
+// The radiance weight is the opacity contributed by this sample. Keep its
+// position for reprojection separately from the air-light interval midpoint.
+fn accumulateCloudDepth(
+  result: ptr<function, DeckResult>,
+  sampleDistance: f32,
+  sampleWeight: f32,
+) {
+  if ((*result).frontDistance < 0.0 && sampleWeight > 0.0) {
+    (*result).frontDistance = sampleDistance;
+  }
+  (*result).weightedDistanceSum += sampleWeight * sampleDistance;
+}
+//>>endif
+
 // March one cloud shell [deckBottom, deckTop] along the view ray and return its
 // tone-mapped, aerial-hazed color and alpha. The scene composite is the caller's,
 // since it differs between the single shell and the front-to-back stack.
@@ -1738,8 +1764,23 @@ struct DeckResult {
 // a spatial or temporal phase instead. A ray that misses the shell, or whose
 // layer is fully occluded by depth, returns alpha 0 and contributes nothing to
 // the composite.
-//>>ifdef CLOUD_REALIZED_PREVIEW
-//>>else
+// A ray grazing the lower ellipsoid can enter the same layer twice.
+// The second interval starts only after the empty chord, before occlusion.
+fn cloudHasReturnInterval(inner: vec2<f32>, stop: f32, limit: f32) -> bool {
+  // The stacked compositor sorts entire layers by first entry. Without
+  // interleaving, a far upper bank would cover a nearer lower deck.
+  if (multiDeckEnabled()) {
+    return false;
+  }
+  return inner.x > 0.0 && stop == inner.x && inner.y > stop && inner.y < limit;
+}
+
+// The aerial resolve already supplies up to CLOUD_AERIAL_MAX of air light.
+// Beyond that optical depth the background sky supplies the remainder.
+fn cloudBankContrast(opticalDepth: f32) -> f32 {
+  return min(1.0, exp(-opticalDepth) / (1.0 - CLOUD_AERIAL_MAX));
+}
+
 fn marchDeck(
   rayOrigin: vec3<f32>,
   rayDir: vec3<f32>,
@@ -1772,10 +1813,9 @@ fn marchDeck(
   var effDeckBottom = deckBottom;
   var effDeckTop = deckTop;
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
-  // Expand outer shell independently for convective 12 km synoptic cold-front
-  // clipmap towers (`reserved5.x`) only when the 3D clipmap is active below
-  // orbital altitude, plus hero storm stamps (`flagsAndStorms.y`) at any height.
-  if (cloudClipmap.upAndWeight.w > 0.01 && cloudClipmap.reserved5.x > effDeckTop) {
+  // Convective towers follow the projected footprint even outside the grid.
+  // Hero storm stamps can extend the shell at any height.
+  if (cloudClipmap.reserved5.x > effDeckTop) {
     effDeckTop = cloudClipmap.reserved5.x;
   }
   if (cloudClipmap.flagsAndStorms.y > 0.5) {
@@ -1797,55 +1837,48 @@ fn marchDeck(
   // in world coordinates. Both use the same WGS84 geometry.
   var tInner: vec2<f32>;
   var tOuter: vec2<f32>;
+  // Use the same shell and depth limits for both sides of a grazing ray.
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let shellDir = resolvedViewRay.dir;
+  let shellOrigin = resolvedViewRay.origin;
+  let shellLow = resolvedViewRay.centerLow;
+  let ortho = resolvedViewRay.isOrtho;
+//>>else
+  let shellDir = rayDir;
+  let shellOrigin = rayOrigin;
+  let shellLow = centerLow;
+  let ortho = false;
+//>>endif
   if (highPrecisionEnabled()) {
-    tInner = rayEllipsoidIntersectRTE(resolvedViewRay.dir, centerHigh, resolvedViewRay.centerLow, innerAxes);
-    tOuter = rayEllipsoidIntersectRTE(resolvedViewRay.dir, centerHigh, resolvedViewRay.centerLow, outerAxes);
+    tInner = rayEllipsoidIntersectRTE(shellDir, centerHigh, shellLow, innerAxes);
+    tOuter = rayEllipsoidIntersectRTE(shellDir, centerHigh, shellLow, outerAxes);
   } else {
-    tInner = rayEllipsoidIntersect(resolvedViewRay.origin, resolvedViewRay.dir, innerAxes);
-    tOuter = rayEllipsoidIntersect(resolvedViewRay.origin, resolvedViewRay.dir, outerAxes);
+    tInner = rayEllipsoidIntersect(shellOrigin, shellDir, innerAxes);
+    tOuter = rayEllipsoidIntersect(shellOrigin, shellDir, outerAxes);
   }
-  if (tOuter.x < 0.0 && tOuter.y < 0.0) {
+  if (tOuter.y <= 0.0) {
     return result;
   }
-  var tStart: f32;
-  var tEnd: f32;
-  if (resolvedViewRay.isOrtho) {
-    if (tInner.x < 0.0 && tInner.y > 0.0) {
-      tStart = max(tInner.y, 0.0);
-      tEnd = tOuter.y;
-    } else if (tOuter.x >= 0.0) {
-      tStart = max(tOuter.x, 0.0);
-      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
-    } else {
-      tStart = 0.0;
-      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0);
-    }
-  } else {
-    let cameraAltitude = cloud.cameraGeodeticHeight;
-    if (cameraAltitude < effDeckBottom) {
-      tStart = max(tInner.y, 0.0);
-      tEnd = tOuter.y;
-    } else if (cameraAltitude > effDeckTop) {
-      tStart = max(tOuter.x, 0.0);
-      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
-    } else {
-      tStart = 0.0;
-      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0);
-    }
-  }
+  // The CPU supplies WGS84 cartographic height for perspective. Each
+  // orthographic pixel has its own origin and therefore its own altitude.
+  let below = select(cloud.cameraGeodeticHeight < effDeckBottom,
+    tInner.x < 0.0 && tInner.y > 0.0, ortho);
+  var tStart = max(select(tOuter.x, tInner.y, below), 0.0);
+  var tEnd = tOuter.y;
+  // On a sky pixel the far limit remains the outer ellipsoid. Both
+  // intervals must stop at opaque terrain, geometry or the range cap.
 //>>ifdef CLOUD_REVERSE_Z_DEPTH
   if (sceneDepth > 0.0) {
     let cameraForward = normalize(-cloud.inverseView[2].xyz);
     let safeNear = max(cloud.nearPlane, 1.0e-4);
     let safeFar = max(cloud.farPlane, safeNear + 1.0);
-    if (resolvedViewRay.isOrtho) {
+    if (ortho) {
       let tSceneHit = max(0.0, (1.0 - clamp(sceneDepth, 0.0, 1.0)) * (safeFar - safeNear));
       tEnd = min(tEnd, tSceneHit);
     } else {
       let nearOverFar = safeNear / safeFar;
       let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
-      let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+      let tSceneHit = eyeDist / max(dot(shellDir, cameraForward), 1e-6);
       tEnd = min(tEnd, tSceneHit);
     }
   }
@@ -1853,11 +1886,11 @@ fn marchDeck(
   if (sceneDepth < 0.999999) {
     let cameraForward = normalize(-cloud.inverseView[2].xyz);
     let eyeDist = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane);
-    if (resolvedViewRay.isOrtho) {
+    if (ortho) {
       let tSceneHit = max(0.0, eyeDist - max(cloud.nearPlane, 0.0));
       tEnd = min(tEnd, tSceneHit);
     } else {
-      let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+      let tSceneHit = eyeDist / max(dot(shellDir, cameraForward), 1e-6);
       tEnd = min(tEnd, tSceneHit);
     }
   }
@@ -1865,100 +1898,472 @@ fn marchDeck(
   if (cloud.maxRayDistance > 0.0) {
     tEnd = min(tEnd, cloud.maxRayDistance);
   }
+  let firstEntry = tStart;
+  let rayLimit = tEnd;
+  if (tInner.x > tStart && tInner.y > tInner.x) {
+    tEnd = min(tEnd, tInner.x);
+  }
   if (tStart >= tEnd || tEnd <= 0.0) {
     return result;
   }
   let steps = i32(cloud.maxSteps);
   let sunDir = normalize(cloud.sunDirection);
-  let cosTheta = dot(resolvedViewRay.dir, sunDir);
-//>>else
-  if (highPrecisionEnabled()) {
-    tInner = rayEllipsoidIntersectRTE(rayDir, centerHigh, centerLow, innerAxes);
-    tOuter = rayEllipsoidIntersectRTE(rayDir, centerHigh, centerLow, outerAxes);
-  } else {
-    tInner = rayEllipsoidIntersect(rayOrigin, rayDir, innerAxes);
-    tOuter = rayEllipsoidIntersect(rayOrigin, rayDir, outerAxes);
-  }
-
-  // No intersection with the shell — transparent (no contribution).
-  if (tOuter.x < 0.0 && tOuter.y < 0.0) {
-    return result;
-  }
-
-  // The CPU already has the f64 WGS84 Cartographic height. Reusing it avoids a
-  // per-deck GPU conversion, and avoids the polar misclassification a spherical
-  // `length(p) - planetRadius` height would produce.
-  let cameraAltitude = cloud.cameraGeodeticHeight;
-  var tStart: f32;
-  var tEnd: f32;
-
-  if (cameraAltitude < effDeckBottom) {
-    // Below clouds: cross the inner boundary before entering the cloud shell.
-    tStart = max(tInner.y, 0.0);
-    tEnd = tOuter.y;
-  } else if (cameraAltitude > effDeckTop) {
-    // A ray may cross the outer shell without reaching the inner boundary.
-    tStart = max(tOuter.x, 0.0);
-    tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
-  } else {
-    // Stop at the first forward boundary, whether the ray points in or out.
-    tStart = 0.0;
-    tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0);
-  }
-
-  // Depth occlusion. Stop the march at opaque scene geometry — globe, terrain,
-  // tiles — so clouds do not render through the Earth. `sceneDepth` is the
-  // renderer-wide log depth; convert its eye-axis distance to the normalized
-  // ray parameter before clamping tEnd. Sky pixels carry the cleared far depth,
-  // so no clamp applies and the full sky shell still marches. If terrain
-  // sits in front of the whole layer, tEnd clamps below tStart and the early-out
-  // below returns transparent. Nothing writes depth: clouds are a translucent
-  // over-composite.
-//>>ifdef CLOUD_REVERSE_Z_DEPTH
-  if (sceneDepth > 0.0) {
-    let cameraForward = normalize(-cloud.inverseView[2].xyz);
-    let safeNear = max(cloud.nearPlane, 1.0e-4);
-    let safeFar = max(cloud.farPlane, safeNear + 1.0);
-    let nearOverFar = safeNear / safeFar;
-    let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
-    let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
-    tEnd = min(tEnd, tSceneHit);
-  }
-//>>else
-  if (sceneDepth < 0.999999) {
-    let cameraForward = normalize(-cloud.inverseView[2].xyz);
-    let tSceneHit = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane) /
-      max(dot(rayDir, cameraForward), 1e-6);
-    tEnd = min(tEnd, tSceneHit);
-  }
-//>>endif
-
-  // Far cap. Stop the march past a distance where the cloud shell subtends a
-  // fraction of a pixel, since those samples cost full march budget for
-  // sub-pixel return. At 0 the guard is false and tEnd is untouched.
-  if (cloud.maxRayDistance > 0.0) {
-    tEnd = min(tEnd, cloud.maxRayDistance);
-  }
-
-  if (tStart >= tEnd || tEnd <= 0.0) {
-    return result; // transparent (this deck contributes nothing)
-  }
-
-  // Cloud march
-  let steps = i32(cloud.maxSteps);
-  let sunDir = normalize(cloud.sunDirection);
-  let cosTheta = dot(rayDir, sunDir);
-//>>endif
-  // Orbital fast path: smoothly reduce step budget from full volumetric march
-  // to <= 8 steps (ordinary) / <= 12 steps (hero storm) across 30..80 km altitude.
-  let orbitalBlend = smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
+  let cosTheta = dot(shellDir, sunDir);
+  // Reduce sampling only when the projected pixel can no longer resolve towers.
+  let orbitalBlend = cloudSatelliteWeight();
+  var highAltStepBlend = 0.0;
   var orbitalStormHero = false;
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
   orbitalStormHero = cloudClipmap.flagsAndStorms.y > 0.5;
 //>>endif
   let orbitalSteps = min(steps, select(8, 12, orbitalStormHero));
-  let effectiveSteps = max(i32(round(mix(f32(steps), f32(orbitalSteps), orbitalBlend))), 4);
   let layerThickness = effDeckTop - effDeckBottom;
+
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
+//>>ifdef CLOUD_WEATHER_VERTICAL
+//>>else
+//>>ifdef CLOUD_WEATHER_POPULATIONS
+//>>else
+  // Three-layer wind-tensor orbital cloud path and its debug visualizer
+  // (no cost and no change when debugWindMode == 0):
+  //   - Layer 0: coverage / genus / baseShift / opticalDensity (RK2 advected in Pass 2)
+  //   - Layer 1 (850 hPa): u_low, v_low, w_vert (+updraft/-downdraft), vort_conv
+  //   - Layer 2 (250 hPa): u_upper, v_upper, topHeight, cirrusOutflowApron
+  //   - Dual-phase periodic flowmap advection (bounded <= 35 km, ZERO folding at 1x-600x)
+  //   - Dynamics-driven 3-tap curved streamline LIC + updraft cauliflower turrets +
+  //     downdraft dry-slot clearing + post-frontal wind-aligned open-cell honeycombs.
+  if (
+    (orbitalBlend >= 0.99 || cloud.cameraGeodeticHeight >= 210000.0) &&
+    !orbitalStormHero &&
+    cloud.weatherMapEnabled > 0.5 &&
+    !multiDeckEnabled()
+  ) {
+    let tMidOrb = mix(tStart, tEnd, 0.36);
+    let pOrb = rayOrigin + rayDir * tMidOrb;
+    let uOrb = normalize(pOrb);
+    let wUv0 = worldToWeatherUV(pOrb);
+    let w0 = textureSampleLevel(weatherTex, weatherSampler, wUv0, 0, 0.0);
+    let numWeatherLayers = textureNumLayers(weatherTex);
+    let hasDualLayer = cloud.weatherMapEnabled > 1.5 && numWeatherLayers >= 2u;
+    let hasTriLayer = cloud.weatherMapEnabled > 1.5 && numWeatherLayers >= 3u;
+    var w1 = vec4<f32>(0.5, 0.5, clamp(w0.g * 0.72 + w0.r * 0.20, 0.12, 0.95), w0.b * 4.5);
+    var w2 = vec4<f32>(0.5, 0.5, clamp(w0.g * 0.72 + w0.r * 0.20, 0.12, 0.95), w0.b * 4.5);
+    if (hasTriLayer) {
+      w1 = textureSampleLevel(weatherTex, weatherSampler, wUv0, 1, 0.0);
+      w2 = textureSampleLevel(weatherTex, weatherSampler, wUv0, 2, 0.0);
+    } else if (hasDualLayer) {
+      w1 = textureSampleLevel(weatherTex, weatherSampler, wUv0, 1, 0.0);
+      w2 = w1;
+    }
+
+    // Decode 850 hPa lower wind, vertical velocity w, vorticity, 250 hPa jet, top height & cirrus apron.
+    let flowLow2 = (w1.rg - vec2<f32>(0.5)) * 2.083;
+    let flowLowMag = length(flowLow2);
+    let flowLowDir2 = select(vec2<f32>(0.92, 0.38), flowLow2 / max(flowLowMag, 1.0e-4), flowLowMag > 0.05);
+    let wVert = select(clamp((w0.g - 0.45) * 0.8, -0.6, 0.8), (w1.b - 0.5) * 2.083, hasTriLayer);
+    let vortConv = select(0.0, (w1.a - 0.5) * 2.083, hasTriLayer);
+    let flowUpp2 = select(flowLow2, (w2.rg - vec2<f32>(0.5)) * 2.083, hasTriLayer);
+    let flowUppMag = length(flowUpp2);
+    let flowUppDir2 = select(vec2<f32>(0.94, 0.34), flowUpp2 / max(flowUppMag, 1.0e-4), flowUppMag > 0.05);
+    let shear2 = flowUpp2 - flowLow2;
+    let shearMag = length(shear2);
+    let shearDir2 = select(flowUppDir2, shear2 / max(shearMag, 1.0e-4), shearMag > 0.06);
+    let topHeightNorm = select(w1.b, w2.b, hasTriLayer);
+
+    // Exact Nyquist surface pixel footprint (km) guarded for perspective vs ortho.
+    let isPersp = abs(cloud.inverseProjection[2].w) > 1.0e-6;
+    let viewCos = max(abs(dot(uOrb, rayDir)), 0.14);
+    let camPxMeters = select(
+      2.0 * abs(cloud.inverseProjection[1].y) / max(cloud.resolution.y, 1.0),
+      cloudViewPixelFootprint(tMidOrb, cloud.inverseProjection[1].y, cloud.resolution.y),
+      isPersp,
+    );
+    let pxKm = clamp((camPxMeters * 0.001) / max(viewCos, 0.25), 0.02, 25.0);
+
+    let debugWindMode = (u32(cloud.qualityFlags) >> 14u) & 7u;
+    let covMacro = clamp(w0.r * (0.45 + 1.10 * cloud.coverage), 0.0, 1.0);
+    if (covMacro <= 0.045 && debugWindMode == 0u) {
+      return result;
+    }
+
+    // Local tangent ENU & 3D synoptic vector basis.
+    let eRaw = vec3<f32>(-uOrb.y, uOrb.x, 0.0);
+    let eLen = length(eRaw);
+    let eOrb = select(vec3<f32>(1.0, 0.0, 0.0), eRaw / max(eLen, 1.0e-5), eLen > 1.0e-4);
+    let nOrb = normalize(cross(uOrb, eOrb));
+    let flowDir3 = normalize(eOrb * flowLowDir2.x + nOrb * flowLowDir2.y);
+    let flowVec3 = eOrb * flowLow2.x + nOrb * flowLow2.y;
+    let shearDir3 = normalize(eOrb * shearDir2.x + nOrb * shearDir2.y);
+
+    // Render base clouds when debugWindMode is OFF (0) or Composite + Clouds (1).
+    var baseCloudRgb = vec3<f32>(0.0);
+    var baseCloudAlpha = 0.0;
+    if ((debugWindMode == 0u || debugWindMode == 1u) && covMacro > 0.045) {
+      // Dual-phase periodic flowmap advection: a tangential pull of at most 35 km
+      // along the 850 hPa streamlines, crossfaded so vortices never fold.
+      let flowCycleT = cloud.time * (1.0 / 900.0);
+      let phaseA = fract(flowCycleT);
+      let phaseB = fract(flowCycleT + 0.5);
+      let phaseBlend = smoothstep(0.0, 1.0, abs(2.0 * phaseA - 1.0));
+      let dispA = (phaseA - 0.5) * 0.0105;
+      let dispB = (phaseB - 0.5) * 0.0105;
+      let driftRad = cloud.time * 0.00000035;
+      let cD = cos(driftRad);
+      let sD = sin(driftRad);
+      let uAdv = vec3<f32>(uOrb.x * cD - uOrb.y * sD, uOrb.x * sD + uOrb.y * cD, uOrb.z);
+      let uFlowA = normalize(uAdv - flowVec3 * dispA);
+      let uFlowB = normalize(uAdv - flowVec3 * dispB);
+
+      let lod1 = clamp(log2(max(pxKm / 1.45, 1.0)), 0.35, 3.0);
+      let s1A = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uFlowA * 24.0 + vec3<f32>(0.17, 0.31, 0.47), lod1);
+      let s1B = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uFlowB * 24.0 + vec3<f32>(0.17, 0.31, 0.47), lod1);
+      let varGain = mix(1.0, 1.32, 1.0 - abs(2.0 * phaseBlend - 1.0));
+      let s1Raw = mix(s1A, s1B, phaseBlend);
+      let s1 = clamp(vec4<f32>(0.44) + (s1Raw - vec4<f32>(0.44)) * varGain, vec4<f32>(0.0), vec4<f32>(1.0));
+      // Soft flow-sheared macro curl (kept strictly below Nyquist warp limit on p3
+      // so fine cumulus domes NEVER fold into marbled-paper fingerprint squiggles!).
+      let curlWarpMacro = (eOrb * (s1.g - 0.5) + nOrb * (s1.b - 0.5)) * 0.0036 - flowVec3 * (0.0024 * (s1.r - 0.44));
+      let curlWarpFine = (eOrb * (s1.g - 0.5) + nOrb * (s1.b - 0.5)) * 0.0013;
+      let uW = normalize(uAdv + curlWarpMacro);
+      let uWFine = normalize(uAdv + curlWarpFine);
+      let uWFlowA = normalize(uFlowA + curlWarpMacro * 0.55);
+      let uWFlowB = normalize(uFlowB + curlWarpMacro * 0.55);
+
+      // Dynamics-driven regime weights from 3-layer wind tensor (updraft, downdraft, shear, open-cell).
+      let updraftW = smoothstep(0.10, 0.62, wVert);
+      let downdraftErode = 1.0 - smoothstep(-0.44, -0.06, wVert);
+      let cellBand = smoothstep(0.08, 0.24, covMacro) * (1.0 - smoothstep(0.48, 0.68, covMacro))
+        * (1.0 - smoothstep(0.42, 0.62, w0.g)) * (1.0 - smoothstep(0.32, 0.52, topHeightNorm))
+        * (1.0 - updraftW * 0.85);
+      let convBand = clamp(max(smoothstep(0.56, 0.86, w0.g) * smoothstep(0.30, 0.74, covMacro), updraftW * smoothstep(0.28, 0.70, covMacro)), 0.0, 1.0);
+      let shearRibbonW = clamp(
+        (1.0 - convBand * 0.68) * (1.0 - cellBand * 0.88) *
+        smoothstep(0.10, 0.62, flowLowMag + shearMag * 0.50 + max(vortConv, 0.0) * 0.25),
+        0.0,
+        1.0,
+      );
+
+      // Octave 2 (F = 68, 93.7 km period): Nyquist-safe coherent 3-tap streamline LIC per
+      // flow phase along 850 hPa spiral + 250 hPa shear, smoothly blended by phaseBlend.
+      let lod2 = clamp(log2(max(pxKm / 0.62, 1.0)), 0.45, 2.4);
+      let p2A = uWFlowA * 68.0;
+      let p2B = uWFlowB * 68.0;
+      var s2: vec4<f32>;
+      if (shearRibbonW > 0.08) {
+        let licDir = normalize(flowDir3 + shearDir3 * (0.35 * clamp(shearMag, 0.0, 1.0)));
+        let licStep = licDir * 0.11;
+        let s2MA = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2A - licStep, lod2);
+        let s2CA = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2A, lod2);
+        let s2PA = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2A + licStep, lod2);
+        let s2MB = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2B - licStep, lod2);
+        let s2CB = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2B, lod2);
+        let s2PB = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2B + licStep, lod2);
+        let licA = s2MA * 0.27 + s2CA * 0.46 + s2PA * 0.27;
+        let licB = s2MB * 0.27 + s2CB * 0.46 + s2PB * 0.27;
+        let s2Lic = mix(licA, licB, phaseBlend);
+        s2 = mix(mix(s2CA, s2CB, phaseBlend), s2Lic, shearRibbonW);
+      } else {
+        let s2A = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2A, lod2);
+        let s2B = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2B, lod2);
+        s2 = mix(s2A, s2B, phaseBlend);
+      }
+
+      // Octave 3 (F = 165, 38.6 km period): Nyquist-clamped 2-tap symmetric sheared-ribbon LIC
+      // (strictly <= 2 fetches on shearRibbonW > 0.22, C0-continuous on both boundaries).
+      let lod3 = clamp(log2(max(pxKm / 0.34, 1.0)), 0.55, 3.2);
+      let p3 = uWFine * 165.0 + vec3<f32>(0.29, 0.53, 0.11);
+      let bandNyquistW = 1.0 - smoothstep(4.5, 11.0, pxKm);
+      let bandMix = shearRibbonW * bandNyquistW;
+      var s3: vec4<f32>;
+      var rainbandRidge = 0.5;
+      if (shearRibbonW > 0.22 && bandNyquistW > 0.01) {
+        let licDir3 = normalize(flowDir3 + shearDir3 * (0.30 * clamp(shearMag, 0.0, 1.0)));
+        let crossBand3 = normalize(cross(uOrb, licDir3));
+        let rampStep = smoothstep(0.22, 0.58, shearRibbonW) * smoothstep(0.01, 0.15, bandNyquistW);
+        let fineStep = (licDir3 * 0.095 + crossBand3 * ((s1.g - 0.5) * 0.020)) * rampStep;
+        let s3Raw = (textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p3 - fineStep * 0.5, lod3) + textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p3 + fineStep * 0.5, lod3)) * 0.5;
+        let s3Means = vec4<f32>(0.431, 0.54, 0.50, 0.50);
+        s3 = clamp(s3Means + (s3Raw - s3Means) * mix(1.0, 1.15, rampStep), vec4<f32>(0.0), vec4<f32>(1.0));
+        rainbandRidge = s3.r;
+      } else {
+        s3 = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p3, lod3);
+        rainbandRidge = s3.r;
+      }
+      var detailMod = 0.5;
+      if (pxKm < 0.35) {
+        let detailTexDim = f32(max(textureDimensions(cloudDetailTex, 0).x, 1u));
+        let detailTexelKm = (6371.0 / 1200.0) / detailTexDim;
+        let lod4 = clamp(log2(max(pxKm / max(detailTexelKm, 1.0e-4), 1.0)), 0.2, 2.5);
+        let s4 = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, uWFine * 1200.0, lod4);
+        let leoWeight = 1.0 - smoothstep(0.10, 0.35, pxKm);
+        detailMod = mix(0.5, s4.r * 0.55 + s4.g * 0.30 + s4.b * 0.15, leoWeight);
+      }
+
+      // Silky multi-scale GOES-16 cloud texture: broad mesoscale spiral bands (s1.r + s2.r)
+      // carry the wispy filament structure; fine FBM (s3.r) adds soft cotton granulation,
+      // while Worley dome bumps (s3.g) are gated strictly to convective updrafts.
+      let convUpW = convBand * updraftW;
+      let silkyGrain = s2.r * 0.50 + s3.r * mix(0.46, 0.32, convUpW) + s3.g * mix(0.04, 0.18, convUpW);
+      let mesoBand = s1.r * 0.38 + s2.r * 0.50 + s2.g * 0.12;
+      let granularBillow = smoothstep(0.16, 0.80, silkyGrain * 0.44 + mesoBand * 0.56 + (detailMod - 0.5) * 0.16);
+      let turretDome = smoothstep(0.14, 0.80, s3.r * 0.48 + s3.g * 0.28 + s2.r * 0.24 + (detailMod - 0.5) * 0.18);
+      let stratBand = smoothstep(0.18, 0.78, s2.r * 0.50 + s1.r * 0.26 + mix(s3.r, rainbandRidge, bandMix) * 0.24);
+
+      // Octave 5: Soft cottony post-frontal open-cell marine Sc honeycombs & cloud streets
+      var openCellDensity = 0.0;
+      if (cellBand > 0.02) {
+        let lodCell = clamp(log2(max(pxKm / 0.85, 1.0)), 0.45, 2.1);
+        let streetW = smoothstep(0.30, 0.88, flowLowMag) * 0.0022;
+        let uCellCoord = normalize(uWFine + flowDir3 * ((s2.r - 0.431) * streetW)) * 66.0 + vec3<f32>(0.41, 0.19, 0.63);
+        let sCell = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uCellCoord, lodCell);
+        let polyWall = 1.0 - smoothstep(0.22, 0.55, sCell.g);
+        let cellBeads = smoothstep(0.22, 0.80, s3.r * 0.56 + s2.r * 0.44);
+        let isolatedPuffs = smoothstep(0.62, 0.88, s3.r * 0.55 + s3.g * 0.45) * (1.0 - polyWall) * 0.32;
+        openCellDensity = clamp(polyWall * (0.26 + 1.12 * cellBeads) + isolatedPuffs, 0.0, 1.38);
+      }
+
+      // Carve organic spiral rainband gaps inside cyclone shields (mesoGapMod 0.62..1.28)
+      // so broad shields break into feathered curved filaments instead of white slabs.
+      let mesoGapMod = mix(0.62 + 0.66 * stratBand, 0.92 + 0.32 * turretDome, convBand * updraftW);
+      let frontMod = mix(
+        mix(0.30 + 0.98 * granularBillow, 0.24 + 1.06 * stratBand, shearRibbonW * 0.72) * mesoGapMod,
+        0.42 + 1.04 * turretDome,
+        convBand * 0.72,
+      );
+      let regimeCov = mix(
+        covMacro * frontMod,
+        covMacro * openCellDensity * 1.24,
+        cellBand * 0.88,
+      ) * (1.0 - downdraftErode * 0.64);
+      let effectiveCov = clamp(smoothstep(0.05, 0.90, regimeCov), 0.0, 1.0);
+      if (effectiveCov > 0.012) {
+        // Gentle powdery GOES-16 dome relief (strong strictly on convective updraft turrets,
+        // silky & low-contrast on stratiform shields — ZERO embossed Worley fish-scales!).
+        let baseTopKm = topHeightNorm * 15.0 + updraftW * 1.8;
+        let fineBumpKm = (turretDome * (1.1 + 2.4 * convBand * updraftW) + stratBand * 0.8) * effectiveCov;
+        let h0Km = baseTopKm * effectiveCov + fineBumpKm;
+        let sunElev = dot(uOrb, sunDir);
+        let sunTanRaw = sunDir - uOrb * sunElev;
+        let sunTanLen = length(sunTanRaw);
+        let sunTan = select(eOrb, sunTanRaw / max(sunTanLen, 1.0e-5), sunTanLen > 1.0e-4);
+        let tanSunElev = max(sunElev, 0.08) / max(sqrt(max(1.0 - sunElev * sunElev, 0.01)), 0.12);
+
+        let dMicroKm = clamp(pxKm * 3.0, 3.8, 7.2);
+        let dMesoKm = clamp(pxKm * 5.5, 8.0, 16.0);
+        let p2SunA = (uWFlowA + sunTan * (dMesoKm / 6371.0)) * 68.0;
+        let p2SunB = (uWFlowB + sunTan * (dMesoKm / 6371.0)) * 68.0;
+        let s2Sun = mix(
+          textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2SunA, lod2 + 0.35),
+          textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p2SunB, lod2 + 0.35),
+          phaseBlend,
+        );
+        let p3Sun = (uWFine + sunTan * (dMicroKm / 6371.0)) * 165.0 + vec3<f32>(0.29, 0.53, 0.11);
+        let s3Sun = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, p3Sun, lod3 + 0.35);
+        let domeSun = s2Sun.r * 0.50 + s3Sun.r * mix(0.46, 0.32, convUpW) + s3Sun.g * mix(0.04, 0.18, convUpW);
+        let reliefStrength = 0.54 + 1.28 * convUpW + 0.36 * bandMix;
+        let microRelief = clamp((silkyGrain - domeSun) * reliefStrength, -0.55, 0.65);
+
+        let distsKm = array<f32, 3>(8.0, 24.0, 64.0);
+        var hNearKm = h0Km;
+        var hMidKm = h0Km;
+        var maxShadowExcess = 0.0;
+        let topLayerIdx = select(1, 2, hasTriLayer);
+        for (var tap: i32 = 0; tap < 3; tap = tap + 1) {
+          let dKm = distsKm[tap];
+          let pUp = pOrb + sunTan * (dKm * 1000.0);
+          let uvUp = worldToWeatherUV(pUp);
+          let w0Up = textureSampleLevel(weatherTex, weatherSampler, uvUp, 0, 0.0);
+          var topUpKm = clamp(w0Up.g * 0.72 + w0Up.r * 0.20, 0.12, 0.95) * 15.0;
+          if (hasDualLayer) {
+            topUpKm = textureSampleLevel(weatherTex, weatherSampler, uvUp, topLayerIdx, 0.0).b * 15.0;
+          }
+          let covUp = clamp(w0Up.r * (0.45 + 1.10 * cloud.coverage), 0.0, 1.0);
+          let hUpKm = topUpKm * smoothstep(0.06, 0.72, covUp) + 1.55 * smoothstep(0.50, 0.84, w0Up.g) * covUp;
+          if (tap == 0) { hNearKm = hUpKm; }
+          if (tap == 1) { hMidKm = hUpKm; }
+          let rayHeightKm = h0Km + dKm * tanSunElev;
+          maxShadowExcess = max(maxShadowExcess, (hUpKm - rayHeightKm) * (1.0 - f32(tap) * 0.15));
+        }
+        let selfShadow = exp(-max(maxShadowExcess, 0.0) * 0.80);
+        let slopeMacro = clamp((h0Km - hNearKm) * 0.40 + (h0Km - hMidKm) * 0.22, -0.88, 0.96);
+        let sunSlope = clamp(microRelief * 0.46 + slopeMacro * 0.54, -0.94, 1.0);
+
+        var cirrusShadow = 1.0;
+        if (hasDualLayer && sunElev > 0.02 && h0Km < 10.5) {
+          let parallaxM = ((11.0 - h0Km) * 1000.0) / max(sunElev, 0.16);
+          let pCirUp = pOrb + sunDir * min(parallaxM, 95000.0);
+          let cirApron = textureSampleLevel(weatherTex, weatherSampler, worldToWeatherUV(pCirUp), topLayerIdx, 0.0).a;
+          cirrusShadow = 1.0 - clamp(cirApron * 0.34, 0.0, 0.34);
+        }
+
+        let localSun = cloudLocalSunlight(pOrb, sunDir);
+        let localDay = cloudLocalDaylight(pOrb, sunDir);
+        let sunUpPos = max(sunElev, 0.0);
+        let crestMix = clamp(
+          0.46 + sunSlope * 0.44 + smoothstep(2.4, 13.5, h0Km) * 0.24 + silkyGrain * 0.14 - (1.0 - selfShadow) * 0.50,
+          0.0,
+          1.0,
+        );
+        let leeCol = vec3<f32>(0.28, 0.39, 0.58);
+        let crestCol = vec3<f32>(1.0, 0.996, 0.988);
+        let albedoOrb = mix(leeCol, crestCol, crestMix);
+        let directFactor = (0.34 + 2.18 * pow(sunUpPos, 0.64)) * mix(0.48, 1.26, crestMix) * (0.40 + 0.60 * selfShadow) * cirrusShadow;
+        let directRad = albedoOrb * localSun * directFactor * cloud.sunIntensity;
+        let ambOrb = mix(cloud.groundAmbientColor, cloud.skyAmbientColor, clamp(h0Km / 14.0, 0.15, 1.0))
+          * cloud.ambientIntensity * 0.72 * localDay * (0.50 + 0.50 * selfShadow);
+        let twiW = smoothstep(-0.06, 0.04, sunElev) * (1.0 - smoothstep(0.08, 0.24, sunElev));
+        let twiGlow = vec3<f32>(0.92, 0.42, 0.20) * twiW * (0.42 + 0.58 * crestMix) * cloud.sunIntensity;
+        let nightHemi = (1.0 - smoothstep(-0.08, 0.04, sunElev)) * clamp(cloud.ambientIntensity / 1.5, 0.0, 1.0);
+        let nightGlow = vec3<f32>(0.08, 0.14, 0.28) * (1.0 / max(cloud.exposure, 0.08)) * nightHemi;
+        let rawOrbRad = directRad + ambOrb + twiGlow + nightGlow;
+        let shadedOrb = rawOrbRad / (vec3<f32>(1.0) + max(rawOrbRad, vec3<f32>(0.0)) * 0.032);
+
+        let optDenOrb = clamp(0.6 + w0.a * 0.8 + updraftW * 0.24, 0.35, 1.55) * max(cloud.densityMultiplier, 0.08);
+        let tauView = effectiveCov * optDenOrb * (1.42 + 0.98 * smoothstep(2.0, 12.0, h0Km)) / pow(viewCos, 0.55);
+        let orbTrans = exp(-tauView * 2.42);
+        let orbOpacity = clamp(1.0 - orbTrans, 0.0, 1.0);
+        let resolvedOrb = cloudResolveDeck(
+          rayOrigin,
+          rayDir,
+          sunDir,
+          tMidOrb,
+          tEnd,
+          deckBottom,
+          deckTop,
+          shadedOrb * orbOpacity,
+          orbTrans,
+          orbOpacity * tMidOrb,
+          orbOpacity * (deckBottom + h0Km * 1000.0),
+        );
+        baseCloudRgb = resolvedOrb.rgb;
+        baseCloudAlpha = resolvedOrb.a;
+      }
+    }
+
+    if (debugWindMode == 0u) {
+      result.hazed = baseCloudRgb;
+      result.alpha = baseCloudAlpha;
+//>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
+      // The orbital shortcut assigns the full deck opacity to one sample.
+      // Its moment must accompany that opacity when cirrus lies in front.
+      accumulateCloudDepth(&result, tMidOrb, baseCloudAlpha);
+//>>endif
+      return result;
+    }
+
+    // Live GPU Wind-Tensor Debug Visualizer (Modes 1..4, uniform equal-area spherical vector grid —
+    // cellDeg uses frame-uniform cameraGeodeticHeight instead of per-pixel pxKm so zero Moire stretch!).
+    let latD = asin(clamp(uOrb.z, -1.0, 1.0));
+    let lonD = atan2(uOrb.y, uOrb.x);
+    let cellDeg = clamp(cloud.cameraGeodeticHeight * 0.00000088, 1.25, 3.2);
+    let dLat = cellDeg * (3.14159265 / 180.0);
+    let latCenter = floor(latD / dLat + 0.5) * dLat;
+    let cosCenter = max(cos(latCenter), 0.16);
+    let dLon = dLat / cosCenter;
+    let lonCenter = floor(lonD / dLon + 0.5) * dLon;
+    let localP = vec2<f32>((lonD - lonCenter) * cosCenter / dLat, (latD - latCenter) / dLat);
+
+    // Evaluate crisp antialiased chevron arrows for 850 hPa low wind & 250 hPa upper jet.
+    let alongLow = dot(localP, flowLowDir2);
+    let perpLow = localP.x * (-flowLowDir2.y) + localP.y * flowLowDir2.x;
+    let halfLenLow = clamp(0.13 + flowLowMag * 0.24, 0.13, 0.38);
+    let shaftLow = smoothstep(0.044, 0.020, abs(perpLow))
+      * smoothstep(-halfLenLow - 0.03, -halfLenLow + 0.02, alongLow)
+      * smoothstep(halfLenLow + 0.01, halfLenLow - 0.03, alongLow);
+    let headLow = smoothstep(0.046, 0.018, abs(abs(perpLow) - (halfLenLow - alongLow) * 0.75))
+      * smoothstep(halfLenLow - 0.16, halfLenLow - 0.12, alongLow)
+      * smoothstep(halfLenLow + 0.02, halfLenLow - 0.01, alongLow);
+    let arrowLow = clamp(max(shaftLow, headLow) * smoothstep(0.05, 0.16, flowLowMag), 0.0, 1.0);
+
+    let alongUpp = dot(localP, flowUppDir2);
+    let perpUpp = localP.x * (-flowUppDir2.y) + localP.y * flowUppDir2.x;
+    let halfLenUpp = clamp(0.13 + flowUppMag * 0.24, 0.13, 0.38);
+    let shaftUpp = smoothstep(0.040, 0.018, abs(perpUpp))
+      * smoothstep(-halfLenUpp - 0.03, -halfLenUpp + 0.02, alongUpp)
+      * smoothstep(halfLenUpp + 0.01, halfLenUpp - 0.03, alongUpp);
+    let headUpp = smoothstep(0.042, 0.016, abs(abs(perpUpp) - (halfLenUpp - alongUpp) * 0.75))
+      * smoothstep(halfLenUpp - 0.15, halfLenUpp - 0.11, alongUpp)
+      * smoothstep(halfLenUpp + 0.02, halfLenUpp - 0.01, alongUpp);
+    let arrowUpp = clamp(max(shaftUpp, headUpp) * smoothstep(0.06, 0.18, flowUppMag), 0.0, 1.0);
+
+    // Diverging updraft (+w warm orange/crimson) vs downdraft (-w cyan/cobalt) palette.
+    let wUp = clamp(wVert * 1.35, 0.0, 1.0);
+    let wDn = clamp(-wVert * 1.35, 0.0, 1.0);
+    let vertMapCol = mix(
+      mix(vec3<f32>(0.08, 0.10, 0.14), vec3<f32>(0.04, 0.56, 1.00), wDn),
+      mix(vec3<f32>(1.00, 0.28, 0.06), vec3<f32>(1.00, 0.92, 0.22), smoothstep(0.45, 0.95, wUp)),
+      wUp,
+    );
+    // Speed heatmap for 850 hPa wind (navy -> teal -> emerald -> gold -> crimson).
+    let spdN = clamp(flowLowMag * 0.92, 0.0, 1.0);
+    let spdCol = mix(
+      mix(vec3<f32>(0.03, 0.08, 0.24), vec3<f32>(0.04, 0.58, 0.62), smoothstep(0.0, 0.35, spdN)),
+      mix(vec3<f32>(0.96, 0.80, 0.12), vec3<f32>(0.98, 0.18, 0.10), smoothstep(0.65, 1.0, spdN)),
+      smoothstep(0.35, 0.78, spdN),
+    );
+    // Shear heatmap for 250 hPa jet & vertical shear |v_upper - v_low|.
+    let shrN = clamp(shearMag * 0.78, 0.0, 1.0);
+    let shrCol = mix(
+      mix(vec3<f32>(0.06, 0.04, 0.22), vec3<f32>(0.62, 0.12, 0.68), smoothstep(0.0, 0.45, shrN)),
+      vec3<f32>(1.00, 0.86, 0.18),
+      smoothstep(0.45, 1.0, shrN),
+    );
+
+    // Scale debug luminance cleanly for HDR + AgX legibility.
+    let dbgGain = 1.45;
+    var dbgRgb = vec3<f32>(0.0);
+    var dbgAlpha = 0.0;
+    if (debugWindMode == 1u) {
+      // Mode 1: Composite + Clouds (clouds + translucent updraft/downdraft + 850 hPa gold/white & 250 hPa magenta arrows).
+      let tintA = clamp(max(wUp, wDn) * 0.36, 0.0, 0.38);
+      let arrowCol = mix(vec3<f32>(1.00, 0.92, 0.30), vec3<f32>(1.00, 0.35, 0.88), arrowUpp * 0.55) * dbgGain;
+      let arrowA = clamp(max(arrowLow * 0.95, arrowUpp * 0.55), 0.0, 1.0);
+      let fieldPremul = vertMapCol * (dbgGain * tintA);
+      let baseOverField = baseCloudRgb + fieldPremul * (1.0 - baseCloudAlpha);
+      let baseOverFieldA = baseCloudAlpha + tintA * (1.0 - baseCloudAlpha);
+      dbgRgb = mix(baseOverField, arrowCol, arrowA);
+      dbgAlpha = clamp(max(baseOverFieldA, arrowA), 0.0, 1.0);
+    } else if (debugWindMode == 2u) {
+      // Mode 2: 850 hPa Lower Spiral Wind Speed + Vorticity Rim + Crisp White Spiral Arrows.
+      let vortRing = vec3<f32>(1.0, 0.42, 0.18) * max(vortConv, 0.0) * 0.22
+        + vec3<f32>(0.18, 0.72, 1.0) * max(-vortConv, 0.0) * 0.22;
+      let field = (spdCol + vortRing) * dbgGain;
+      let col = mix(field, vec3<f32>(1.0, 1.0, 1.0) * (dbgGain * 1.4), arrowLow);
+      dbgAlpha = 0.84;
+      dbgRgb = col * dbgAlpha;
+    } else if (debugWindMode == 3u) {
+      // Mode 3: Vertical Motion w (Updrafts crimson/gold vs Downdrafts cyan/cobalt) + Wind Ticks.
+      let col = mix(vertMapCol * dbgGain, vec3<f32>(1.0, 1.0, 1.0) * (dbgGain * 1.25), arrowLow * 0.82);
+      dbgAlpha = 0.84;
+      dbgRgb = col * dbgAlpha;
+    } else {
+      // Mode 4: 250 hPa Upper Jet & Vertical Wind Shear (gold 250 hPa vs cyan 850 hPa arrows).
+      var col = shrCol * dbgGain;
+      col = mix(col, vec3<f32>(0.22, 0.94, 1.00) * (dbgGain * 1.25), arrowLow * 0.75);
+      col = mix(col, vec3<f32>(1.00, 0.94, 0.24) * (dbgGain * 1.45), arrowUpp * 0.95);
+      dbgAlpha = 0.86;
+      dbgRgb = col * dbgAlpha;
+    }
+    result.hazed = dbgRgb;
+    result.alpha = dbgAlpha;
+    return result;
+  }
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+//>>else
+//>>ifdef CLOUD_RESOLVED_COLUMN
+//>>else
+  if (!orbitalStormHero && cloud.weatherMapEnabled > 0.5 && !multiDeckEnabled()) { highAltStepBlend = smoothstep(80000.0, 200000.0, cloud.cameraGeodeticHeight); }
+//>>endif
+//>>endif
+//>>endif
+//>>endif
+//>>endif
+//>>endif
+  let lightOrbitalBlend = max(orbitalBlend, highAltStepBlend);
+  let baseEffectiveSteps = mix(f32(steps), f32(orbitalSteps), orbitalBlend);
+  let effectiveSteps = max(i32(round(mix(baseEffectiveSteps, min(baseEffectiveSteps, f32(min(steps, 16))), highAltStepBlend))), 4);
 
   // Adaptive coarse-to-fine march with empty-space skipping. The skip oracle is
   // a cheap, smooth, conservative low-detail density — the base shape, with no
@@ -1977,18 +2382,35 @@ fn marchDeck(
   var activeFrontDeck = false;
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
   stormActiveDeck = cloudClipmap.flagsAndStorms.y > 0.5 && orbitalBlend < 0.25;
-  activeFrontDeck = cloudClipmap.upAndWeight.w > 0.25 && effDeckTop > deckTop + 500.0 && orbitalBlend < 0.25;
+  activeFrontDeck = effDeckTop > deckTop + 500.0 && orbitalBlend < 0.70;
+  // Share the transition from a shallow deck to a resolved tower across density and sunlight.
+  let tower = smoothstep(500.0, 1000.0, effDeckTop - deckTop);
 //>>endif
-  let frontFineStep = stormActiveDeck;
-  if (activeFrontDeck) {
-    tEnd = min(tEnd, tStart + 145000.0);
-    marchLength = max(tEnd - tStart, 1.0);
+  let frontDetail = 1.0 - smoothstep(0.05, 0.70, orbitalBlend);
+  var interiorGain = 1.0;
+  if (activeFrontDeck && tStart < 650.0) {
+    let axes = cloudShellAxes(0.0);
+    let normal = rayOrigin / (axes * axes);
+    let localUp = normal / max(length(normal), 1e-12);
+    interiorGain = cloudInteriorLight(dot(rayDir, localUp), cosTheta);
   }
-  let rawGrowthExponent = clamp(log(max(cloud.marchStepGrowth, 1.0)) * f32(effectiveSteps), 0.0, 8.0);
-  let growthExponent = select(rawGrowthExponent, min(rawGrowthExponent, 1.15), activeFrontDeck);
+  var growthExponent = clamp(log(max(cloud.marchStepGrowth, 1.0)) * f32(effectiveSteps), 0.0, 8.0);
+  if (activeFrontDeck) {
+    // Stretching the lattice to every ray's shell exit paints horizontal
+    // bands across vertical walls. Clip intervals at the exit without moving
+    // earlier samples. About half the default intervals cover the first 16 km.
+    marchLength = mix(marchLength, 145000.0, frontDetail);
+    tEnd = min(tEnd, tStart + marchLength);
+    growthExponent = mix(growthExponent, mix(4.15, 8.0, growthExponent / 8.0), frontDetail);
+  }
   var interval = 0.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  var splitEnd = 0.0;
+  var wallSplit = false;
+//>>endif
   var processedInterval = 0.0;
-  // Coarse probes span four intervals of the same near-to-far distribution.
+  // A distance-dependent stride must rewind to the actual start of the last probe.
+  var previousCoarseInterval = 0.0;
 
   var transmittance: f32 = 1.0;
   var weightedColor = vec3<f32>(0.0);
@@ -2002,16 +2424,88 @@ fn marchDeck(
 //>>endif
 
   var t: f32 = tStart;
+  var bankContrast = 1.0;
+  var beforeGap = 1.0;
   var tProcessed: f32 = tStart; // furthest point already examined at fine resolution
   var fine: bool = tStart <= layerThickness || orbitalBlend > 0.25;
   var emptyRun: i32 = 0;
   var guard: i32 = 0;
-  // Uniform half-interval stepping throughout hero storm & active convective front
-  // decks eliminates step-size discontinuities and far-anvil diagonal stippling.
-  var nextFineStepFrac: f32 = select(1.0, 0.5, frontFineStep);
   let maxIter: i32 = steps * 3; // permanent loop sentinel (coarse skips + fine)
   let windOffset = cloudWindOffset();
   let usePlanetDensity = planetDensityEnabled() && noiseBakedEnabled();
+  // Only the plain single layer takes its full density from the column.
+  // Keep the complete march when another field contributes to extinction.
+  var columnOnly = true;
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  columnOnly = false;
+//>>endif
+//>>ifdef CLOUD_DENSITY_MOMENTS
+  columnOnly = false;
+//>>endif
+//>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
+  columnOnly = false;
+//>>endif
+  var canClassifyColumn = false;
+  var deckBillows = 0.0;
+  var rayHitsStorm = false;
+  var tStormEntry = 1.0e30;
+  var tStormExit = -1.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  // Conservative per-ray union of storm bounding spheres (sheared anvil and
+  // cirrus included; a camera inside a storm is handled; tornadoes are skipped).
+  let stormCountRay = min(cloudStormStamps.header.x, 32u);
+  if (stormCountRay > 0u) {
+    for (var si: u32 = 0u; si < stormCountRay; si = si + 1u) {
+      let st = cloudStormStamps.stamps[si];
+      let stype = st.eastAndType.w;
+      if (stype < 0.5 || abs(stype - STORM_TORNADO) < 0.5) {
+        continue;
+      }
+      let shearV = st.eastAndType.xyz * st.shearAndWind.x + st.northAndIntensity.xyz * st.shearAndWind.y;
+      let topA = max(st.altitudes.y, 6000.0);
+      let midRel = st.centerRelAndRadius.xyz + shearV * 0.45 + st.upAndTime.xyz * (topA * 0.5);
+      let anvilR = max(st.shearAndWind.w, st.altitudes.w * 2.2);
+      let hRad = max(st.centerRelAndRadius.w, anvilR * 1.35) + length(st.shearAndWind.xy) * 0.45;
+      let vRad = topA * 0.5 + 1500.0;
+      let sRad = sqrt(hRad * hRad + vRad * vRad) + 2000.0;
+      let oc = -midRel;
+      let b = dot(oc, rayDir);
+      let c = dot(oc, oc) - sRad * sRad;
+      let disc = b * b - c;
+      if (disc > 0.0) {
+        let hc = sqrt(disc);
+        let t0 = max(-b - hc, tStart);
+        let t1 = min(-b + hc, tEnd);
+        if (t1 > t0) {
+          rayHitsStorm = true;
+          tStormEntry = min(tStormEntry, t0);
+          tStormExit = max(tStormExit, t1);
+        }
+      }
+    }
+  }
+//>>ifdef CLOUD_RESOLVED_COLUMN
+  canClassifyColumn = columnOnly;
+//>>else
+  canClassifyColumn = columnOnly && !rayHitsStorm;
+//>>endif
+  // A stamp outside this ray can disable empty-space skips, but it cannot
+  // change how a distant sunlit wall is shaded. Test local stamp influence below.
+  var columnSunWeight = select(0.0, 1.0 - smoothstep(0.35, 0.45, orbitalBlend),
+    columnOnly && usePlanetDensity && !multiDeckEnabled());
+//>>ifdef CLOUD_DIRECTIONAL_LIGHTING
+  columnSunWeight = 0.0;
+//>>endif
+//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
+  columnSunWeight = 0.0;
+//>>endif
+  // Resolve the ordinary deck only where its single column owns the light.
+  if (!activeFrontDeck && highPrecisionEnabled()) {
+    deckBillows = columnSunWeight * (1.0 - smoothstep(0.05, 0.35, orbitalBlend));
+  }
+  let baseDeckBillows = deckBillows;
+//>>endif
+  let minColumnFactor = cloud.densityMultiplier * cloud.profileDensityScale;
   // The camera-relative density coordinate is affine along this view ray.
   // Transform each per-metre increment once per pixel, rather than paying three
   // mat3 multiplies on every (often empty) march probe.
@@ -2053,14 +2547,6 @@ fn marchDeck(
       CLOUD_DENSITY_DETAIL_ROTATION *
       (rayNoisePerMeter * CLOUD_DENSITY_DETAIL_RATIO);
   }
-//>>ifdef CLOUD_TOROIDAL_CLIPMAP
-  var sunShapePhasePerMeter = vec3<f32>(0.0);
-  if (usePlanetDensity && highPrecisionEnabled() && orbitalBlend < 0.35) {
-    sunShapePhasePerMeter =
-      CLOUD_DENSITY_SHAPE_ROTATION *
-      ((sunDir * CLOUD_DENSITY_WORLD_TO_NOISE) * cloud.puffSize);
-  }
-//>>endif
 //>>ifdef CLOUD_REGIONAL_CONDENSATE
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
   let rayReachesCondensate = cloudRayMayReachCondensate(resolvedViewRay.orthoOffset, resolvedViewRay.dir);
@@ -2069,97 +2555,143 @@ fn marchDeck(
 //>>endif
 //>>endif
 
+  let palette = cloudAmbientPalette(sunDir);
   // Hoisted once-per-ray orbital 3D ridge shading (sun-tangent synoptic +
   // mesoscale 6 km / 16 km relief) and wispy outflow classification.
   var orbitalRidgeOcc: f32 = 0.0;
   var orbitalRidgeFacing: f32 = 0.0;
   var orbitalWispMask: f32 = 0.0;
-  if (orbitalBlend > 0.001) {
+  var orbitalEntrySlope = 0.0;
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-    let orbitMidPos = resolvedViewRay.origin + resolvedViewRay.dir * (0.5 * (tStart + tEnd));
+  let orbitalOrigin = resolvedViewRay.origin;
+  let orbitalDir = resolvedViewRay.dir;
 //>>else
-    let orbitMidPos = rayOrigin + rayDir * (0.5 * (tStart + tEnd));
+  let orbitalOrigin = rayOrigin;
+  let orbitalDir = rayDir;
 //>>endif
-    let midLenSq = dot(orbitMidPos, orbitMidPos);
-    if (midLenSq > 1.0e8) {
-      let upMid = orbitMidPos * inverseSqrt(midLenSq);
-      let sunHorizRaw = sunDir - upMid * dot(sunDir, upMid);
-      let sunHorizLen = length(sunHorizRaw);
-      let sunHorizGate = smoothstep(0.02, 0.25, sunHorizLen);
-      let sunHoriz = select(
-        vec3<f32>(1.0, 0.0, 0.0),
-        sunHorizRaw / max(sunHorizLen, 1.0e-4),
-        sunHorizLen > 1.0e-4,
-      );
-      let advPhase = vec3<f32>(cloud.windDirection.x, cloud.windDirection.y, 0.35)
-        * (cloud.windSpeed * cloud.time * 1.0e-5);
-      let m0 = cloudOrbitalPlanetaryFbm(upMid, advPhase);
-      let m05 = cloudOrbitalPlanetaryFbm(normalize(orbitMidPos + sunHoriz * 6000.0), advPhase);
-      let m1 = cloudOrbitalPlanetaryFbm(normalize(orbitMidPos + sunHoriz * 16000.0), advPhase);
-      let mesoOcc = (max(0.0, m05 - m0) * 1.35 + max(0.0, m1 - m0) * 0.95) * sunHorizGate;
-      let mesoFacing = clamp((m0 - m05) * 2.1 + (m0 - m1) * 1.1, -0.55, 0.65) * sunHorizGate;
-      var synOcc: f32 = 0.0;
-      var synFacing: f32 = 0.0;
-      if (cloud.weatherMapEnabled > 0.5) {
-        let wuv0 = worldToWeatherUV(orbitMidPos);
-        let wuv1 = worldToWeatherUV(orbitMidPos + sunHoriz * 42000.0);
-        let wuv2 = worldToWeatherUV(orbitMidPos + sunHoriz * 95000.0);
-//>>ifdef CLOUD_WEATHER_TRANSITION
-        let ws0 = cloudWeatherTransitionSample(wuv0);
-        let ws1 = cloudWeatherTransitionSample(wuv1);
-        let ws2 = cloudWeatherTransitionSample(wuv2);
-//>>else
-        let ws0 = textureSampleLevel(weatherTex, weatherSampler, wuv0, 0, 0.0);
-        let ws1 = textureSampleLevel(weatherTex, weatherSampler, wuv1, 0, 0.0);
-        let ws2 = textureSampleLevel(weatherTex, weatherSampler, wuv2, 0, 0.0);
-//>>endif
-        let h0 = clamp(ws0.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws0.g);
-        let h1 = clamp(ws1.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws1.g);
-        let h2 = clamp(ws2.r * cloud.weatherStrength, 0.0, 1.0) * (0.45 + 0.55 * ws2.g);
-        synOcc = (max(0.0, h1 - h0) * 1.65 + max(0.0, h2 - h0) * 1.05) * sunHorizGate;
-        synFacing = clamp((h0 - h1) * 2.8, -0.55, 0.65) * sunHorizGate;
-        // Classify thin outflow, warm-front feather edges, and open-cell marine decks
-        // for two-regime wispy orbital extinction (alpha ~0.18..0.58 vs dense cores ~0.95).
-        let coreMass = clamp(ws0.r * cloud.weatherStrength, 0.0, 1.0) * (0.48 + 0.52 * ws0.g);
-        orbitalWispMask = 1.0 - smoothstep(0.18, 0.52, coreMass);
-      } else {
-        orbitalWispMask = 1.0 - smoothstep(0.45, 0.78, m0);
-      }
-      orbitalRidgeOcc = synOcc + mesoOcc;
-      orbitalRidgeFacing = clamp(synFacing * 0.7 + mesoFacing * 0.55, -0.55, 0.65);
+  if (lightOrbitalBlend > 0.001) {
+    let entryUp = normalize(orbitalOrigin + orbitalDir * tStart);
+    orbitalEntrySlope = -dot(entryUp, orbitalDir);
+    let midOffset = orbitalDir * (0.5 * (tStart + tEnd));
+    let mid = orbitalOrigin + midOffset;
+    if (dot(mid, mid) > 1e8) {
+      let relief = cloudOrbitalRelief(mid, 0.5 * (deckBottom + deckTop), sunDir);
+      orbitalRidgeOcc = relief.x;
+      orbitalRidgeFacing = relief.y;
+      orbitalWispMask = relief.z;
     }
   }
 
   loop {
-    if (t >= tEnd) { break; }
     if (transmittance < 0.01) { break; }
+    if (t >= tEnd) {
+      if (!cloudHasReturnInterval(tInner, tEnd, rayLimit)) { break; }
+      // A cleared depth pixel can still point through the planet.
+      // Reject that path before considering the second bank.
+      var ground: vec2<f32>;
+      if (highPrecisionEnabled()) {
+        ground = rayEllipsoidIntersectRTE(shellDir, centerHigh, shellLow, cloudShellAxes(0.0));
+      } else {
+        ground = rayEllipsoidIntersect(shellOrigin, shellDir, cloudShellAxes(0.0));
+      }
+      if (ground.y > 0.0) { break; }
+      // The clear chord can cross hundreds of kilometres of dense air.
+      // Use its curved column only on sky rays. A solid surface behind
+      // cloud must never show through because of this contrast correction.
+      beforeGap = transmittance;
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+      let sky = sceneDepth <= 0.0;
+//>>else
+      let sky = sceneDepth >= 0.999999;
+//>>endif
+      // Spectral air transport integrates the whole path without a cap.
+      let cappedAir = (u32(cloud.qualityFlags) & QF_AERIAL_LUT) == 0u;
+      if (sky && cappedAir && cloud.aerialStrength > 0.0) {
+        let axes = cloudShellAxes(0.0);
+        let up = normalize((shellOrigin + shellDir * tEnd) / (axes * axes));
+        let airColumn = cloudCurvedAirColumnMeters(
+          effDeckBottom, dot(up, shellDir), tInner.y - tEnd,
+          cloudAirCurvatureRadius(up, shellDir),
+        );
+        bankContrast = cloudBankContrast(airColumn * CLOUD_AERIAL_EXTINCTION_PER_M * cloud.aerialStrength);
+      }
+      // Reset only the sampling grid. Preserve the near optical integral,
+      // first hit, absolute distances and the original iteration budget.
+      tStart = tInner.y;
+      tEnd = rayLimit;
+      marchLength = tEnd - tStart;
+      interval = 0.0;
+      processedInterval = 0.0;
+      previousCoarseInterval = 0.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      splitEnd = 0.0;
+      wallSplit = false;
+//>>endif
+      t = tStart;
+      tProcessed = t;
+      fine = true;
+      emptyRun = 0;
+    }
     guard = guard + 1;
     if (guard > maxIter) { break; }
 
     // Perspective growth uses normalized interval boundaries so refinement
     // revisits the same samples and the finite budget reaches the far boundary.
-    let fineStepFrac = select(1.0, nextFineStepFrac, fine);
-    let coarseSpan = select(select(4.0, 3.5, activeFrontDeck), 2.5, stormActiveDeck);
+    // A multi-kilometre coarse stride can miss a whole turret. Let the
+    // distance field reject empty probes without moving the sample lattice.
+    let distantFront = smoothstep(28000.0, 68000.0, t);
+    let inStormSpan = stormActiveDeck && rayHitsStorm && t >= tStormEntry - 2000.0 && t <= tStormExit + 2000.0;
+    let coarseSpan = select(select(4.0, mix(1.25, 3.5, distantFront), activeFrontDeck), 2.5, inStormSpan);
+    // Compute the stride here for entry, resumed and rewound intervals alike.
+    // The first 150 m can be opaque. Resolve the local light gradient before
+    // a single jittered sample accounts for almost all of the radiance.
+    let localStep = mix(0.18, 0.54, smoothstep(0.0, 150.0, t));
+    let frontStep = mix(localStep, 1.0, distantFront);
+    let requestedStep = select(select(1.0, frontStep, activeFrontDeck), select(0.5, 1.0, emptyRun >= 2), inStormSpan);
+    let stepsLeft = i32(ceil(max(f32(effectiveSteps) - interval, 0.0)));
+    var fineStepFrac = select(1.0, requestedStep, fine && maxIter - guard >= stepsLeft + 8);
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    // A split spends one extra iteration. Complete its second half even
+    // when it crosses the refinement limit or consumes the last spare
+    // iteration. The remaining unsplit intervals retain their phase.
+    if (splitEnd > interval) {
+      fineStepFrac = splitEnd - interval;
+      splitEnd = 0.0;
+    } else if (fine && activeFrontDeck && !inStormSpan && highPrecisionEnabled() &&
+        columnSunWeight > 0.0 &&
+        cloudSplitFrontStep(t, steps, requestedStep, transmittance, emptyRun) &&
+        maxIter - guard >= stepsLeft + 9) {
+      wallSplit = t >= 480.0;
+      splitEnd = interval + fineStepFrac;
+      fineStepFrac *= 0.5;
+    } else {
+      wallSplit = false;
+    }
+//>>endif
     let fineBoundary = tStart + cloudMarchIntervalBoundary(
       interval + fineStepFrac, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
-    let coarseBoundary = tStart + cloudMarchIntervalBoundary(
-      interval + coarseSpan, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
+    var coarseBoundary = fineBoundary;
+//>>ifdef CLOUD_SPATIAL_OCCUPANCY
+    let needCoarse = true;
+//>>else
+    let needCoarse = !fine;
+//>>endif
+    if (needCoarse) {
+      coarseBoundary = tStart + cloudMarchIntervalBoundary(
+        interval + coarseSpan, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
+      if (!fine && rayHitsStorm && t < tStormEntry && coarseBoundary > tStormEntry) {
+        coarseBoundary = max(fineBoundary, tStormEntry);
+      }
+    }
     let curFineStep = max(min(fineBoundary, tEnd) - t, 0.0001);
     let curCoarseStep = max(min(coarseBoundary, tEnd) - t, curFineStep);
 
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-    if (cloudSpatialSpanEmpty(resolvedViewRay.dir, t, min(coarseBoundary, tEnd))) {
-      interval = min(interval + 4.0, f32(effectiveSteps));
-      processedInterval = interval;
-      t = min(coarseBoundary, tEnd);
-      tProcessed = t;
-      emptyRun = 0;
-      continue;
-    }
+    // Global coverage bounds cannot certify an empty interval on a regional page.
 //>>else
     if (cloudSpatialSpanEmpty(rayDir, t, min(coarseBoundary, tEnd))) {
-      interval = min(interval + 4.0, f32(effectiveSteps));
+      interval = min(interval + coarseSpan, f32(effectiveSteps));
       processedInterval = interval;
       t = min(coarseBoundary, tEnd);
       tProcessed = t;
@@ -2173,7 +2705,20 @@ fn marchDeck(
     // The sample phase shifts only the sample within the current interval. `t`,
     // `tProcessed`, the coarse backtracking and the interval bounds are
     // untouched, and the base and full density share this exact position.
-    let sampleDistance = t + marchSamplePhase * curStep;
+    // A large phase change through a nearby cell alternates which lobe
+    // occludes the sky. Narrow the phase on short, well-resolved intervals.
+    // Keep the jittered position common to density, wind, light and depth.
+    var samplePhase = marchSamplePhase;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    var resolvedCell = 0.0;
+    if (activeFrontDeck && fine && columnOnly && usePlanetDensity &&
+        highPrecisionEnabled() && !multiDeckEnabled()) {
+      resolvedCell = (1.0 - smoothstep(160.0, 480.0, t))
+        * (1.0 - smoothstep(60.0, 150.0, curStep)) * frontDetail;
+      samplePhase = mix(marchSamplePhase, 0.5, 0.90 * resolvedCell);
+    }
+//>>endif
+    let sampleDistance = t + samplePhase * curStep;
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
     let sampleOffset = resolvedViewRay.dir * sampleDistance;
     let sampleCameraRelOffset = resolvedViewRay.orthoOffset + sampleOffset;
@@ -2245,6 +2790,7 @@ fn marchDeck(
 //>>endif
     );
     var base: f32 = 0.0;
+    var columnAdded = 0.0;
     let sampleAltM = mix(effDeckBottom, effDeckTop, heightFraction);
     let deckHeightFraction = clamp(
       (sampleAltM - deckBottom) / max(deckTop - deckBottom, 1.0),
@@ -2279,57 +2825,94 @@ fn marchDeck(
 //>>else
 //>>endif
     if (usePlanetDensity) {
-      if (highPrecisionEnabled()) {
+      var readOverlay = true;
+//>>ifdef CLOUD_DENSITY_MOMENTS
+      readOverlay = distantDensity.blend < 1.0;
+//>>endif
+//>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
+      readOverlay = readOverlay && primaryDensity.y < 1.0;
+//>>endif
+      if (readOverlay) {
+        // Look up the column first. A fully weighted zero suppresses the
+        // macro field at this point. Other sources can still supply density.
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-        let relativeNoise = orthoNoiseOffset + rayNoisePerMeter * sampleDistance;
-        densityCoordinates = CloudDensityCoordinates(
-          relativeNoise,
-          wrapCloudDensityDomain(
-            cloud.densityShapeOriginPhase +
-            orthoShapePhaseOffset +
-            shapeRayPhasePerMeter * sampleDistance
-          ),
-          wrapCloudDensityDomain(
-            cloud.densityWarpOriginPhase +
-            orthoWarpPhaseOffset +
-            warpRayPhasePerMeter * sampleDistance
-          ),
-          vec3<f32>(0.0),
-
-//>>ifdef CLOUD_WEATHER_POPULATIONS
-0,
+        // A parent brick says nothing about a dated weather page.
+        clipmapSample = sampleCloudClipmapOverlay(samplePos, sampleAltM);
 //>>else
-//>>endif
-);
+//>>ifdef CLOUD_RESOLVED_COLUMN
+        // A direct atlas read costs less here than testing the brick first.
+        clipmapSample = sampleCloudClipmapOverlay(samplePos, sampleAltM);
 //>>else
-        let relativeNoise = rayNoisePerMeter * sampleDistance;
-        densityCoordinates = CloudDensityCoordinates(
-          relativeNoise,
-          wrapCloudDensityDomain(
-            cloud.densityShapeOriginPhase +
-            shapeRayPhasePerMeter * sampleDistance
-          ),
-          wrapCloudDensityDomain(
-            cloud.densityWarpOriginPhase +
-            warpRayPhasePerMeter * sampleDistance
-          ),
-          vec3<f32>(0.0),
-
-//>>ifdef CLOUD_WEATHER_POPULATIONS
-0,
-//>>else
+        // Preserve the normal coarse miss below, including its rewind
+        // position, budget and next distance-dependent stride.
+        if (!fine && canClassifyColumn &&
+            cloudProbeBrickEmpty(samplePos - cloud.cameraPosition, sampleAltM)) {
+          clipmapSample = CloudClipmapSample(0.0, 1.0, 1.0, 0.0);
+        } else {
+          clipmapSample = sampleCloudClipmapOverlay(samplePos, sampleAltM);
+        }
 //>>endif
-);
 //>>endif
-        morphologyCoordinate =
-          cloud.densityMorphologyOriginHigh +
-          (cloud.densityMorphologyOriginLow + relativeNoise);
-      } else {
-        densityCoordinates =
-          cloudDensityCoordinatesAtWorld(samplePos, windOffset);
-        morphologyCoordinate =
-          cloudMorphologyCoordinateAtWorld(samplePos, windOffset);
       }
+      if (canClassifyColumn && clipmapSample.weight == 1.0 &&
+          (clipmapSample.density == 0.0 ||
+           (!fine && clipmapSample.density >= 0.055 && minColumnFactor >= 0.01))) {
+        // A coarse hit only requests refinement. At the gate shoulder the
+        // clip target is at least 0.42 * pow(0.055, 1.08). Even at the minimum
+        // factor this exceeds 0.0001. Fine samples retain full erosion.
+        base = clipmapSample.density;
+      } else {
+        if (highPrecisionEnabled()) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+          let relativeNoise = orthoNoiseOffset + rayNoisePerMeter * sampleDistance;
+          densityCoordinates = CloudDensityCoordinates(
+            relativeNoise,
+            wrapCloudDensityDomain(
+              cloud.densityShapeOriginPhase +
+              orthoShapePhaseOffset +
+              shapeRayPhasePerMeter * sampleDistance
+            ),
+            wrapCloudDensityDomain(
+              cloud.densityWarpOriginPhase +
+              orthoWarpPhaseOffset +
+              warpRayPhasePerMeter * sampleDistance
+            ),
+            vec3<f32>(0.0),
+
+//>>ifdef CLOUD_WEATHER_POPULATIONS
+  0,
+//>>else
+//>>endif
+  );
+//>>else
+          let relativeNoise = rayNoisePerMeter * sampleDistance;
+          densityCoordinates = CloudDensityCoordinates(
+            relativeNoise,
+            wrapCloudDensityDomain(
+              cloud.densityShapeOriginPhase +
+              shapeRayPhasePerMeter * sampleDistance
+            ),
+            wrapCloudDensityDomain(
+              cloud.densityWarpOriginPhase +
+              warpRayPhasePerMeter * sampleDistance
+            ),
+            vec3<f32>(0.0),
+
+//>>ifdef CLOUD_WEATHER_POPULATIONS
+  0,
+//>>else
+//>>endif
+  );
+//>>endif
+          morphologyCoordinate =
+            cloud.densityMorphologyOriginHigh +
+            (cloud.densityMorphologyOriginLow + relativeNoise);
+        } else {
+          densityCoordinates =
+            cloudDensityCoordinatesAtWorld(samplePos, windOffset);
+          morphologyCoordinate =
+            cloudMorphologyCoordinateAtWorld(samplePos, windOffset);
+        }
 //>>ifdef CLOUD_DENSITY_MOMENTS
       if (distantDensity.blend < 1.0) {
 //>>else
@@ -2338,82 +2921,74 @@ fn marchDeck(
       if (primaryDensity.y < 1.0) {
 //>>else
 //>>endif
-//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-      macroSample = cloudMacroSampleAt(
-        samplePos,
-        densityCoordinates,
-        morphologyCoordinate,
-        deckHeightFraction,
-        deckBottom,
-        deckTop,
-        select(
-          cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
-          min(max(2.0 * abs(cloud.inverseProjection[1].y) / max(cloud.resolution.y, 1.0), 0.0), max(curFineStep, 0.0)),
-          abs(cloud.inverseProjection[3][3] - 1.0) < 1.0e-3 && abs(cloud.inverseProjection[2][3]) < 1.0e-5 && abs(cloud.inverseProjection[2][2]) > 1.0e-3 && cloud.inverseProjection[3][2] < 0.0,
-        ),
-      );
-//>>else
-      macroSample = cloudMacroSampleAt(
-        samplePos,
-        densityCoordinates,
-        morphologyCoordinate,
-        deckHeightFraction,
-        deckBottom,
-        deckTop,
-        // The pixel footprint, clamped to the fine interval: from orbit the pixel
-        // is far wider than the interval and would blur the noise to its mean
-        // before the coverage gate (see cloudDensityLodFootprint).
-        cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
-      );
-//>>endif
-      // Keep non-convective background cumulus strictly within [deckBottom, deckTop]
-      // BEFORE merging 3D clipmap cold-front towers (up to 12.5 km) so convective
-      // fronts survive cleanly when effDeckTop > deckTop.
-      if (effDeckTop > deckTop + 1.0 || effDeckBottom < deckBottom - 1.0) {
-        let bgInBand = smoothstep(deckBottom - 150.0, deckBottom + 150.0, sampleAltM)
-          * (1.0 - smoothstep(deckTop - 150.0, deckTop + 150.0, sampleAltM));
-        macroSample.preErosion *= bgInBand;
-      }
-      base = cloudBaseFromMacro(macroSample);
-      // Authoritatively fuse 3-ring 128x128x32 Nubis3 Dimensional-Profile clipmap
-      // once on the primary view march (avoids 6x duplication inside lightMarchCone).
-      // Inside the authoritative Ring 0/1 footprint (weight -> 1.0), clipGate guarantees
-      // clipmap == 0 => nonStormBase == 0 so metric 3D SDF sphere-tracing never carves clouds.
-      clipmapSample = sampleCloudClipmapOverlay(
-        samplePos,
-        sampleAltM,
-      );
-      if (clipmapSample.weight > 0.001) {
-        let clipGate = smoothstep(0.0, 0.055, clipmapSample.density);
-        // Preserve full high-frequency Worley cauliflower detail from macroSample
-        // while softening the outer 625 m clipmap skin (0 extra base fetches).
-        var towerMacroMod = 1.0;
-        if (clipmapSample.density > 0.001) {
-          macroSample.densityFactor = max(
-            macroSample.densityFactor,
-            cloud.densityMultiplier * cloud.profileDensityScale,
-          );
-          if (activeFrontDeck) {
-            towerMacroMod = clamp(0.74 + 0.54 * clipmapSample.detailMask, 0.65, 1.22);
-          }
-        }
-        let clipSoft = pow(clamp(clipmapSample.density, 0.0, 1.0), 1.08);
-        let billowEnvelope = clamp(0.42 + 0.74 * macroSample.preErosion, 0.25, 1.12);
-        let clipTarget = clamp(
-          max(
-            macroSample.preErosion * 0.86 + clipSoft * 0.42,
-            clipSoft * 0.92 * billowEnvelope * towerMacroMod,
-          ),
-          0.0,
+        // Skip the 3D macro noise in empty storm-anvil air above deckTop; convective
+        // towers (clipmapSample.density > 0.001) keep it.
+        let bgInBand = select(
           1.0,
-        ) * clipGate;
-        macroSample.preErosion = mix(
-          macroSample.preErosion,
-          clipTarget,
-          clipmapSample.weight,
+          smoothstep(deckBottom - 150.0, deckBottom + 150.0, sampleAltM) *
+            (1.0 - smoothstep(deckTop - 150.0, deckTop + 150.0, sampleAltM)),
+          effDeckTop > deckTop + 1.0 || effDeckBottom < deckBottom - 1.0,
         );
+        if (bgInBand > 0.001 || (clipmapSample.weight > 0.001 && clipmapSample.density > 0.001)) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+        macroSample = cloudMacroSampleAt(
+          samplePos,
+          densityCoordinates,
+          morphologyCoordinate,
+          deckHeightFraction,
+          deckBottom,
+          deckTop,
+          select(
+            cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
+            min(max(2.0 * abs(cloud.inverseProjection[1].y) / max(cloud.resolution.y, 1.0), 0.0), max(curFineStep, 0.0)),
+            abs(cloud.inverseProjection[3][3] - 1.0) < 1.0e-3 && abs(cloud.inverseProjection[2][3]) < 1.0e-5 && abs(cloud.inverseProjection[2][2]) > 1.0e-3 && cloud.inverseProjection[3][2] < 0.0,
+          ),
+        );
+//>>else
+        macroSample = cloudMacroSampleAt(
+          samplePos,
+          densityCoordinates,
+          morphologyCoordinate,
+          deckHeightFraction,
+          deckBottom,
+          deckTop,
+          // The pixel footprint, clamped to the fine interval: from orbit the pixel
+          // is far wider than the interval and would blur the noise to its mean
+          // before the coverage gate (see cloudDensityLodFootprint).
+          cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
+        );
+//>>endif
+        macroSample.preErosion *= bgInBand;
+        if (clipmapSample.weight > 0.001) {
+          let clipGate = smoothstep(0.0, 0.055, clipmapSample.density);
+          // Preserve full high-frequency Worley cauliflower detail from macroSample
+          // while softening the outer 625 m clipmap skin (0 extra base fetches).
+          var towerMacroMod = 1.0;
+          if (clipmapSample.density > 0.001) {
+            macroSample.densityFactor = max(
+              macroSample.densityFactor,
+              cloud.densityMultiplier * cloud.profileDensityScale,
+            );
+            if (activeFrontDeck) {
+              towerMacroMod = clamp(0.74 + 0.54 * clipmapSample.detailMask, 0.65, 1.22);
+            }
+          }
+          let clipSoft = pow(clamp(clipmapSample.density, 0.0, 1.0), 1.08);
+          let billowEnvelope = clamp(0.42 + 0.74 * macroSample.preErosion, 0.25, 1.12);
+          let clipTarget = clamp(
+            max(
+              macroSample.preErosion * 0.86 + clipSoft * 0.42,
+              clipSoft * 0.92 * billowEnvelope * towerMacroMod,
+            ),
+            0.0,
+            1.0,
+          ) * clipGate;
+          let preGrid = macroSample.preErosion;
+          macroSample.preErosion = mix(preGrid, clipTarget, clipmapSample.weight);
+          columnAdded = max(0.0, macroSample.preErosion - preGrid);
+        }
         base = cloudBaseFromMacro(macroSample);
-      }
+        }
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
       }
       // Positive filtered mass retains integration support; it never permits
@@ -2429,10 +3004,14 @@ fn marchDeck(
       }
 //>>else
 //>>endif
+      }
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
     } else {
       base = legacyCloudBaseDensity(
         samplePos, heightFraction, deckBottom, deckTop
       );
+//>>endif
     }
 //>>ifdef CLOUD_REGIONAL_CONDENSATE
     var condSample = vec2<f32>(0.0);
@@ -2450,65 +3029,39 @@ fn marchDeck(
     }
 //>>endif
 
-    let stormSample = evaluateCloudStormStamps(
-      samplePos,
-      heightFraction,
-      effDeckBottom,
-      effDeckTop,
-    );
+//>>ifdef CLOUD_RESOLVED_COLUMN
+    let stormSample = CloudStormStampSample(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+//>>else
+    var stormSample = CloudStormStampSample(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    if (rayHitsStorm && sampleDistance >= tStormEntry - 2000.0 && sampleDistance <= tStormExit + 2000.0) {
+      stormSample = evaluateCloudStormStamps(
+        samplePos,
+        heightFraction,
+        effDeckBottom,
+        effDeckTop,
+      );
+    }
+//>>endif
     if (stormSample.overrideWeight > 0.001) {
       base = mix(base, stormSample.densityOverride, stormSample.overrideWeight);
     }
     base = max(base, stormSample.densityAdd);
 
     if (!fine) {
-      // Metric anisotropic 3D SDF empty-space sphere-trace jump when outside
-      // storms and inside the authoritative clipmap volume.
-      if (base <= 0.0001) {
-//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
-        let sdfRayDir = resolvedViewRay.dir;
-//>>else
-        let sdfRayDir = rayDir;
-//>>endif
-        let sdfJumpM = sampleCloudClipmapSafeJumpMeters(samplePos, sampleAltM, sdfRayDir);
-        if (sdfJumpM > curCoarseStep) {
-          let jumpedInterval = max(
-            floor(cloudMarchIntervalForDistance(
-              (t - tStart) + sdfJumpM,
-              f32(effectiveSteps),
-              marchLength,
-              tStart,
-              layerThickness,
-              growthExponent,
-            )),
-            interval + 4.0,
-          );
-          interval = min(jumpedInterval, f32(effectiveSteps));
-          processedInterval = interval;
-          t = min(
-            tStart + cloudMarchIntervalBoundary(
-              interval, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent),
-            tEnd,
-          );
-          tProcessed = t;
-          continue;
-        }
-      }
       // Coarse skip. On the first base hit, step back one coarse step (clamped to
       // tStart so the near cloud edge isn't read before the layer) and refine.
       if (base > 0.0001) {
         fine = true;
         emptyRun = 0;
-        let nearFrontFrac = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
-        nextFineStepFrac = select(select(1.0, nearFrontFrac, activeFrontDeck), 0.5, stormActiveDeck);
         // Back up one coarse step to catch the cloud edge the coarse sample
         // stepped over — but never below tProcessed, so the march can't stall by
         // re-entering an already-examined span (the cause of early-out + empty).
-        interval = max(interval - 4.0, processedInterval);
+        interval = max(previousCoarseInterval, processedInterval);
         t = max(tStart + cloudMarchIntervalBoundary(
           interval, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent), tProcessed);
         continue;
       }
+      previousCoarseInterval = interval;
       interval = min(interval + coarseSpan, f32(effectiveSteps));
       t = min(coarseBoundary, tEnd);
       continue;
@@ -2519,16 +3072,8 @@ fn marchDeck(
     // thin flanks never stair-step on coarse boundaries).
     if (base <= 0.0001) {
       emptyRun = emptyRun + 1;
-      let remItersEmpty = maxIter - guard;
-      let remStepsEmpty = i32(ceil(max(f32(effectiveSteps) - interval, 0.0)));
-      let nearFrontFracEmpty = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
-      nextFineStepFrac = select(
-        select(1.0, nearFrontFracEmpty, activeFrontDeck && remItersEmpty > remStepsEmpty + 8),
-        0.5,
-        stormActiveDeck && remItersEmpty > remStepsEmpty + 8,
-      );
       let snapBackLimit = select(2, 4, activeFrontDeck);
-      if (!frontFineStep && emptyRun >= snapBackLimit && t - tStart >= layerThickness * 0.5) {
+      if (!stormActiveDeck && emptyRun >= snapBackLimit && t - tStart >= layerThickness * 0.5) {
         fine = false;
         emptyRun = 0;
       }
@@ -2538,14 +3083,64 @@ fn marchDeck(
       tProcessed = t;
       continue;
     }
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    if (inStormSpan && emptyRun >= 2 && fineStepFrac > 0.55 && maxIter - guard >= stepsLeft + 10) {
+      if (emptyRun >= 3) {
+        interval = max(interval - 0.5, 0.0);
+        t = tStart + cloudMarchIntervalBoundary(interval, f32(effectiveSteps), marchLength, tStart, layerThickness, growthExponent);
+        emptyRun = -1;
+      } else { emptyRun = 0; }
+      continue;
+    }
+//>>endif
     emptyRun = 0;
 
     // Inside the cloud shape — integrate the full eroded density. An erosion
     // pocket, where that is 0, contributes nothing but stays in the fine phase.
     var density: f32;
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    // A negative reference uses the ordinary detailed-density selector.
+    var providerDensity = -1.0;
+//>>endif
+//>>endif
+    var localIrradiance = 1.0;
+    var ambientFill = 0.0;
+    var bounceCorrection = 0.0;
+    var surfaceWeight = select(0.0, 1.0, activeFrontDeck);
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+    // Resolved fraction and mass multiplier of the current view sample.
+    var viewScale = vec2<f32>(0.0, 1.0);
+    // Resolve directional light over half the distance to the first sun tap.
+    // In the first view interval the surrounding cell supplies the remainder.
+    let stampInfluence = max(stormSample.densityAdd, stormSample.overrideWeight);
+    let unstamped = 1.0 - smoothstep(0.0, 0.005, stampInfluence);
+    let towerWeight = columnSunWeight * clipmapSample.weight * unstamped *
+      smoothstep(0.06, 0.24, clipmapSample.density) *
+      smoothstep(650.0, 1300.0, sampleDistance) *
+      smoothstep(0.08, 0.42, transmittance);
+    let halfInterval = 95.0;
+    let centre = t + 0.5 * curFineStep;
+    let footprint = smoothstep(0.0, halfInterval, centre);
+    let directFraction = transmittance * footprint;
+    let scatteredCell = resolvedCell * (1.0 - directFraction);
+    let localFill = scatteredCell * smoothstep(0.08, 0.42, clipmapSample.density);
+    // The parent coordinate is periodic. An integer harmonic keeps both
+    // sides of each wrap continuous for the view and the solar difference.
+    let turretScale = 2.0;
+    // Share a wider footprint across the view and both sunlight taps when
+    // individual lobes on a distant tower no longer resolve on screen.
+    let wall = select(0.0, unstamped, activeFrontDeck && highPrecisionEnabled());
+    let wallWeight = towerWeight * wall;
+    let turretMip = clamp(
+      log2(max(sampleDistance * mix(0.00008, 0.00048, wall), 1.0)),
+      0.0, mix(1.4, 3.5, wall),
+    );
+    // Filter unresolved erosion before it displaces the billow and its solar taps.
+    macroSample.detailMipLevel = max(macroSample.detailMipLevel, wall * min(1.5 * turretMip, 2.75));
     var localCauliFbm = 0.5;
     var cauliDomeFacing = 0.5;
+    deckBillows = baseDeckBillows * (1.0 - smoothstep(36000.0, 64000.0, sampleDistance));
 //>>endif
 //>>ifdef CLOUD_DENSITY_MOMENTS
     var detailedDensity = 0.0;
@@ -2569,15 +3164,10 @@ fn marchDeck(
         );
 //>>endif
         densityCoordinates.detail = detailCoordinate;
-//>>ifdef CLOUD_GEOGRAPHIC_WIND
-        // The deferred detail input was zero when the shared macro evaluator
-        // applied transport; its result contains only the material phase.
+        // The coarse sample already holds the material shift in this domain.
         macroSample.coordinates.detail = wrapCloudDensityDomain(
           detailCoordinate + macroSample.coordinates.detail
         );
-//>>else
-        macroSample.coordinates.detail = detailCoordinate;
-//>>endif
       }
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
       if (primaryDensity.y < 1.0) {
@@ -2591,39 +3181,68 @@ fn marchDeck(
       }
 //>>else
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      var surfaceDetail = vec4<f32>(0.0);
+      var hasSurfaceDetail = false;
       let erosionH = select(
         deckHeightFraction,
         heightFraction * 0.82,
         activeFrontDeck && sampleAltM > deckTop - 600.0,
       );
-      if (activeFrontDeck && clipmapSample.weight > 0.05 && stormSample.densityAdd <= 0.005) {
-        // Carve bold 350-1,100 m cumulonimbus cauliflower turrets on the occupied
-        // fine branch using crisp MIP-filtered cloudShapeTex (5.6x domain scale).
-        let cauliMip = clamp(log2(max(sampleDistance * 0.00008, 1.0)), 0.0, 1.4);
-        let shTurret = textureSampleLevel(
-          cloudShapeTex,
-          cloudNoiseSampler,
-          wrapCloudDensityDomain(densityCoordinates.shape * 5.6),
-          cauliMip,
-        );
-        localCauliFbm = shTurret.r * 0.50 + shTurret.g * 0.34 + shTurret.b * 0.16;
-        let skinW = mix(0.88, 0.16, smoothstep(0.16, 0.72, clipmapSample.density));
-        let turretCarve = (1.0 - smoothstep(0.28, 0.62, localCauliFbm)) * 0.58 * skinW * clipmapSample.weight;
-        macroSample.preErosion = clamp(remap(macroSample.preErosion, turretCarve, 1.0, 0.0, 1.0), 0.0, 1.0);
+      if (deckBillows > 0.0) {
+        surfaceWeight = deckBillows * smoothstep(0.05, 0.20, clipmapSample.weight) * unstamped;
       }
+      if (surfaceWeight > 0.0 && clipmapSample.weight > 0.05 && stormSample.densityAdd <= 0.005) {
+        let shTurret = cloudTurretShapeSample(macroSample, turretScale, turretMip, &surfaceDetail);
+        hasSurfaceDetail = true;
+        localCauliFbm = mix(0.5, cloudTurretFbm(shTurret), surfaceWeight);
+        if (activeFrontDeck) {
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+          let uncarvedBase = macroSample.preErosion;
+//>>endif
+          // The coarse profile can supply more condensate than the resolved
+          // weather field. Remove only that addition in entrained air.
+          let dryWeight = tower * frontDetail * smoothstep(0.05, 0.20, clipmapSample.weight)
+            * unstamped;
+          macroSample.preErosion -= columnAdded * dryWeight
+            * cloudColumnDryFraction(shTurret.a, clipmapSample.density);
+          let skinW = mix(0.88, 0.16, smoothstep(0.16, 0.72, clipmapSample.density));
+          let turretCarve = (1.0 - smoothstep(0.28, 0.62, localCauliFbm)) * 0.58 * skinW * clipmapSample.weight * frontDetail;
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+          if (condSample.y > 0.0 && macroSample.densityFactor > 0.0 && uncarvedBase > macroSample.preErosion) {
+            providerDensity = cloudClipmapErode(uncarvedBase, turretCarve);
+          }
+          macroSample.preErosion = cloudClipmapErode(macroSample.preErosion, turretCarve);
+//>>else
+          macroSample.preErosion = clamp(remap(macroSample.preErosion, turretCarve, 1.0, 0.0, 1.0), 0.0, 1.0);
+//>>endif
+        }
+      }
+      let cellWeight = resolvedCell * clipmapSample.weight
+        * smoothstep(0.12, 0.42, clipmapSample.density) * unstamped
+        * (1.0 - smoothstep(0.1, 0.6, macroSample.detailMipLevel));
       density = cloudDensityFromMacroClipmap(
+        &viewScale,
         macroSample,
         erosionH,
         clipmapSample.density,
         clipmapSample.weight,
         orbitalBlend,
         activeFrontDeck,
+        cellWeight,
+        surfaceDetail,
+        hasSurfaceDetail,
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+        &providerDensity,
+//>>endif
       );
       if (activeFrontDeck) {
         // Keep close/mid convective cold-front walls opaque and sculpted
         // without hard density cliffs that introduce raymarch shell banding.
         let coreBodyBoost = mix(1.04, 1.36, smoothstep(0.10, 0.56, clipmapSample.density));
-        density *= coreBodyBoost;
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+        providerDensity *= mix(1.0, coreBodyBoost, frontDetail);
+//>>endif
+        density *= mix(1.0, coreBodyBoost, frontDetail);
       }
 //>>else
       density = cloudDensityFromMacro(macroSample, heightFraction);
@@ -2634,17 +3253,24 @@ fn marchDeck(
       } else { density = primaryDensity.x; }
 //>>else
 //>>endif
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
     } else {
       density = legacyCloudDensity(
         samplePos, deckHeightFraction, deckBottom, deckTop
       );
+//>>endif
     }
 //>>ifdef CLOUD_REGIONAL_CONDENSATE
     if (condSample.y > 0.0) {
       let targetCondDensity = select(
         condSample.x,
         max(density, condSample.x * 0.65),
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+        select(density, providerDensity, providerDensity >= 0.0) > 0.001,
+//>>else
         density > 0.001,
+//>>endif
       );
       density = mix(density, targetCondDensity, condSample.y);
     }
@@ -2665,246 +3291,46 @@ fn marchDeck(
 //>>else
 //>>endif
     if (contributes) {
-      // Light contribution. The multi-scatter octaves fold the phase in per
-      // octave, so the returned value already carries it.
-      let sunlight = cloudLocalSunlight(samplePos, sunDir);
-      var lightOpticalDepth = 0.0;
-      if (dot(sunlight, sunlight) > 0.0) {
-        if (orbitalBlend < 0.99) {
-//>>ifdef CLOUD_TOROIDAL_CLIPMAP
-          let clipmapOwnsLighting =
-            activeFrontDeck &&
-            clipmapSample.weight > 0.72 &&
-            orbitalBlend < 0.35 &&
-            transmittance > 0.04 &&
-            stormSample.densityAdd <= 0.005;
-          if (!clipmapOwnsLighting) {
-//>>endif
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-//>>ifdef CLOUD_DENSITY_MOMENTS
-          let lightingWeight = 1.0;
-//>>else
-          let lightingWeight = cloudLightingBudgetWeight(density, curFineStep, transmittance, cosTheta);
-//>>endif
-//>>else
-//>>endif
-//>>ifdef CLOUD_DIRECTIONAL_LIGHTING
-          lightOpticalDepth = cloudDirectionalLight(
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-            lightingWeight,
-//>>else
-//>>endif
-            deckHeightFraction, deckBottom, deckTop, densityCoordinates, morphologyCoordinate);
-//>>else
-          lightOpticalDepth = lightMarch(
-//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
-            lightingWeight,
-//>>else
-//>>endif
-            samplePos, deckHeightFraction, deckBottom, deckTop,
-            densityCoordinates, morphologyCoordinate,
-          );
-//>>endif
-//>>ifdef CLOUD_TOROIDAL_CLIPMAP
-          }
-          if (
-            clipmapSample.weight > 0.05 &&
-            orbitalBlend < 0.45 &&
-            transmittance > 0.04 &&
-            stormSample.densityAdd <= 0.005
-          ) {
-            let sunUpClip = dot(normalize(samplePos), sunDir);
-            let dClip1 = sampleCloudClipmapDensityFast(
-              sampleOffset + sunDir * 750.0,
-              sampleAltM + sunUpClip * 750.0,
-            );
-            let dClip2 = sampleCloudClipmapDensityFast(
-              sampleOffset + sunDir * 2400.0,
-              sampleAltM + sunUpClip * 2400.0,
-            );
-            // 3rd far clipmap tap (5.8 km) gives towering 12 km cold-front walls
-            // authentic multi-kilometer tower-on-tower self-shadowing.
-            let dClip3 = sampleCloudClipmapDensityFast(
-              sampleOffset + sunDir * 5800.0,
-              sampleAltM + sunUpClip * 5800.0,
-            );
-            // Subtract outer trilinear voxel skirt (0.18) so sun-facing turret
-            // skins stay luminous warm-white while shadowed leeward walls & canyons
-            // drop into deep cobalt-indigo occlusion.
-            let clipMacroTau = clamp(
-              (max(dClip1 - 0.18, 0.0) * 24.0 + max(dClip2 - 0.14, 0.0) * 82.0 + max(dClip3 - 0.12, 0.0) * 125.0)
-                * cloud.densityMultiplier * 0.21 * clipmapSample.weight,
-              0.0,
-              26.0,
-            );
-            var cauliSunTau = 0.0;
-            if (
-              usePlanetDensity &&
-              highPrecisionEnabled() &&
-              orbitalBlend < 0.35 &&
-              transmittance > 0.12 &&
-              density > 0.01
-            ) {
-              // Directional sun-slope + self-shadow across 2 MIP-filtered cauliflower
-              // taps at 5.6x domain scale (matching localCauliFbm exactly so fbm0 - localCauliFbm
-              // is a true directional finite-difference dome gradient with 0 extra fetches).
-              let sunMip = clamp(log2(max(sampleDistance * 0.00009, 1.0)), 0.0, select(2.2, 1.3, activeFrontDeck));
-              let shBase = densityCoordinates.shape * 5.6;
-              let shStep = sunShapePhasePerMeter * 5.6;
-              let st0 = textureSampleLevel(
-                cloudShapeTex,
-                cloudNoiseSampler,
-                wrapCloudDensityDomain(shBase + shStep * 190.0),
-                sunMip,
-              );
-              let st1 = textureSampleLevel(
-                cloudShapeTex,
-                cloudNoiseSampler,
-                wrapCloudDensityDomain(shBase + shStep * 880.0),
-                min(sunMip + 0.5, 3.0),
-              );
-              let fbm0 = st0.r * 0.50 + st0.g * 0.34 + st0.b * 0.16;
-              let fbm1 = st1.r * 0.50 + st1.g * 0.34 + st1.b * 0.16;
-              cauliDomeFacing = clamp(0.5 + (localCauliFbm - fbm0) * 4.2, 0.0, 1.0);
-              let slopeOcc0 = clamp((fbm0 - localCauliFbm) * 5.4, 0.0, 1.0);
-              let lobe1 = smoothstep(0.38, 0.76, fbm1) * smoothstep(0.08, 0.48, dClip1);
-              let occScale = (0.34 + 0.66 * max(clipmapSample.density, dClip1))
-                * max(cloud.densityMultiplier, 0.25) * clipmapSample.weight;
-              cauliSunTau = (slopeOcc0 * select(22.0, 26.0, activeFrontDeck) + lobe1 * select(18.0, 20.0, activeFrontDeck)) * occScale;
-            }
-            let fusedClipTau = cauliSunTau + clipMacroTau;
-            let aboveDeckW = select(
-              smoothstep(deckTop - 500.0, deckTop + 300.0, sampleAltM),
-              smoothstep(deckBottom, deckBottom + 1100.0, sampleAltM),
-              activeFrontDeck,
-            );
-            if (clipmapOwnsLighting) {
-              lightOpticalDepth = fusedClipTau;
-            } else {
-              lightOpticalDepth = mix(
-                max(lightOpticalDepth * 0.65, fusedClipTau * 0.75),
-                fusedClipTau,
-                aboveDeckW * 0.92,
-              );
-            }
-          }
-//>>endif
-        }
-        if (orbitalBlend > 0.001) {
-          let sunUp = max(dot(normalize(samplePos), sunDir), 0.08);
-          let deckThick = max(deckTop - deckBottom, 500.0);
-          let distToTop = min(max((1.0 - deckHeightFraction) * deckThick / max(sunUp, 0.22), 0.0), 1400.0);
-          let ridgeTau = orbitalRidgeOcc * (0.55 + 0.95 * (1.0 - sunUp)) * 34.0;
-          let orbitalOpticalDepth = density * (distToTop * 0.095 + min(curFineStep, 500.0) * 0.055) + ridgeTau;
-          lightOpticalDepth = mix(lightOpticalDepth, orbitalOpticalDepth, orbitalBlend);
-        }
-        if (stormSample.densityAdd > 0.005 || stormSample.overrideWeight > 0.05) {
-          // True 3D directional storm extinction (anvil-on-updraft & eyewall self-shadow)
-          // blended cleanly with analytic vertical fallback outside the extinction box.
-          let stormSunUp = max(dot(normalize(samplePos), sunDir), 0.16);
-          let stormRemaining = max((1.0 - heightFraction) * layerThickness, 0.0);
-          let altCurve = pow(max(1.0 - heightFraction, 0.0), 1.15);
-          let analyticStormTau = density * min(stormRemaining / stormSunUp, 14000.0) * (0.048 + 0.055 * altCurve);
-          let ext3d = sampleCloudStormExtinction(samplePos);
-          let stormOptical = mix(
-            analyticStormTau,
-            max(ext3d.x * 0.42, analyticStormTau * 0.28),
-            ext3d.y,
-          );
-          lightOpticalDepth = max(lightOpticalDepth, stormOptical);
-        }
-      }
-      // `powder` is the resolved tier's `powderStrength`, slot 172.
-      // It was the literal 0.5 here while `CloudTierPreset.powderStrength`
-      // existed with no reader, which made the tier table's lighting column
-      // decorative and pinned every tier to one powder signature. A preset
-      // carrying 0.5 reproduces this line exactly; any other value moves the
-      // image. The slot declaration at 172 carries why the neutral value is left
-      // to the preset table rather than defaulted here.
-      let msLight = multiScatterLight(
-        lightOpticalDepth, cosTheta, cloud.powderStrength, msOctaves,
-//>>ifdef CLOUD_WEATHER_MATERIAL
-        cloudWeatherMaterialAt(samplePos, -1, vec2<f32>(0.0)).fibrePhase.w,
-//>>else
-//>>endif
-      );
-
-      // Directional optical-depth silver lining: bright forward-scattering rim
-      // around optically thin cloud edges facing the sun, instead of uniform flat glow.
-      let fwdRimCone = pow(max(cosTheta, 0.0), 8.0);
-      let opticalRim = exp(-lightOpticalDepth * effectiveAbsorption() * 1.45);
-      let densityRim = clamp(1.0 - density * 2.2, 0.12, 1.0);
-      let silverLining = cloud.silverLiningIntensity
-                       * (0.22 + 1.65 * fwdRimCone) * opticalRim * densityRim;
-
-      // Nubis3 calibrated multi-scatter relief with soft-shoulder crown rolloff:
-      // blazing warm-ivory sunlit cauliflower crowns (~0.94-0.98) with modeled
-      // mid-lit slopes (0.58-0.82) and deep dramatic cobalt-indigo undersides (~0.18-0.32).
-      let effAbsBounce = effectiveAbsorption();
-      let bounceHeight = select(deckHeightFraction, heightFraction, activeFrontDeck);
-      let directSunLobe = exp(-lightOpticalDepth * effAbsBounce * select(1.95, 2.40, activeFrontDeck));
-      let multiScatterBleed = exp(-lightOpticalDepth * effAbsBounce * 0.42);
-      var cauliLobeRelief = 1.0;
-//>>ifdef CLOUD_TOROIDAL_CLIPMAP
-      if (activeFrontDeck) {
-        let turretPeak = smoothstep(0.22, 0.74, localCauliFbm);
-        cauliLobeRelief = mix(0.32, 1.58, clamp(turretPeak * 0.46 + cauliDomeFacing * 0.66, 0.0, 1.0));
-      }
-//>>endif
-      let nubisPowderDarken = 1.0 - 0.36 * exp(-density * curFineStep * 0.055);
-      let rawDirectBounce = select(13.5, 14.5, activeFrontDeck) * directSunLobe * cauliLobeRelief * nubisPowderDarken;
-      let shapedDirectBounce = rawDirectBounce / (1.0 + rawDirectBounce * 0.068);
-      let sunlitBackscatterBounce = (1.0 - orbitalBlend)
-        * (shapedDirectBounce + select(0.56, 0.34, activeFrontDeck) * multiScatterBleed)
-        * (0.14 + 0.86 * smoothstep(0.05, 0.54, bounceHeight));
-      let scatteredLight = (msLight + silverLining + sunlitBackscatterBounce) * cloud.sunIntensity;
-
-      // Height-based color gradient (darker base, brighter top)
-//>>ifdef CLOUD_WEATHER_VERTICAL
-      var shadingHeight = macroSample.profileHeight;
-      if (usePlanetDensity == false) {
-        shadingHeight = cloudRegionalProfile(samplePos, mix(deckBottom, deckTop, deckHeightFraction),
-          makeWeatherChannels(1.0, 0.0, cloud.profileShape)).x;
-      }
-      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, shadingHeight);
-//>>else
-      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, bounceHeight);
-//>>endif
-      if (activeFrontDeck) {
-        var frontLobeContrast = 0.0;
-//>>ifdef CLOUD_TOROIDAL_CLIPMAP
-        frontLobeContrast = (localCauliFbm - 0.44) * 0.30 + (cauliDomeFacing - 0.5) * 0.44;
-//>>endif
-        let frontCol = mix(
-          vec3<f32>(0.11, 0.19, 0.37),
-          vec3<f32>(1.0, 0.992, 0.972),
-          clamp(smoothstep(0.05, 0.68, bounceHeight) * 0.24 + directSunLobe * 0.86 + frontLobeContrast, 0.0, 1.0),
-        );
-        cloudColor = mix(cloudColor, frontCol, 0.92);
-      }
-      // From orbit, top-down viewing observes sunlit upper cloud decks with
-      // sculpted 3D relief: cool sky-blue valley shadow on leeward slopes and
-      // crisp warm-white crests on sun-facing convective ridges.
-      let orbitalCrestMix = clamp(
-        smoothstep(0.08, 0.84, deckHeightFraction) * 0.46
-        + 0.54 * clamp(0.48 + orbitalRidgeFacing * 1.48 - orbitalRidgeOcc * 1.15, 0.0, 1.0),
-        0.0,
-        1.0,
-      );
-      let orbitalReliefColor = mix(
-        vec3<f32>(0.36, 0.49, 0.72),
-        vec3<f32>(1.0, 0.996, 0.988),
-        orbitalCrestMix,
-      );
-      cloudColor = mix(cloudColor, orbitalReliefColor, orbitalBlend * 0.88);
-
       // Accumulate. The view-ray extinction carries the same per-genus
       // profileExtinction the light march uses, so a genus that absorbs more is
       // also more opaque along the view ray: denser genera read consistently
       // darker and more opaque, thin genera wispier.
+      // View-ray-resolution orbital mesoscale synthesizer (0 extra texture bindings,
+      // 0 low-altitude cost): carves crisp open-cell marine stratocumulus honeycomb
+      // walls, gossamer semi-transparent outflow veils, and bumpy convective cold-front
+      // cauliflower tops straight at screen resolution from the synoptic weather state.
+      var orbitalDetailScale = 1.0;
+      var orbitalReliefAmp = 1.0;
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
+      if (orbitalBlend > 0.02 && cloud.weatherMapEnabled > 0.5) {
+        let orbWs = textureSampleLevel(weatherTex, weatherSampler, worldToWeatherUV(samplePos), 0, 0.0);
+        let orbUnit = normalize(samplePos);
+        let orbWarpN = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, orbUnit * 16.0 + vec3<f32>(0.17, 0.31, 0.47), 0.5);
+        let orbWarp = (orbWarpN.rgb - vec3<f32>(0.5)) * 0.018;
+        let orbCellN = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, (orbUnit + orbWarp) * 78.0, 0.0);
+        let orbFineN = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, (orbUnit + orbWarp * 0.5) * 190.0, 0.0);
+        // 1. Interconnected polygonal open-cell marine stratocumulus honeycomb rings
+        // (softly carved across continuous post-frontal sheets, never chunky isolated dots).
+        let cellBand = smoothstep(0.14, 0.32, orbWs.r) * (1.0 - smoothstep(0.56, 0.78, orbWs.r))
+          * (1.0 - smoothstep(0.52, 0.74, orbWs.g)) * (1.0 - smoothstep(0.025, 0.065, orbWs.b));
+        let ringWall = smoothstep(0.42, 0.20, orbCellN.g);
+        let ringBeads = smoothstep(0.24, 0.76, orbFineN.r * 0.58 + orbCellN.b * 0.42);
+        let honeycombMask = clamp(0.06 + ringWall * (0.42 + 1.24 * ringBeads), 0.05, 1.48);
+        // 2. Gossamer semi-transparent warm-front / cyclone outflow veils.
+        let veilBand = smoothstep(0.022, 0.085, orbWs.b) * smoothstep(0.58, 0.18, orbWs.g);
+        let veilStreaks = mix(0.22, 0.78, smoothstep(0.26, 0.76, orbCellN.r * 0.58 + orbFineN.g * 0.42));
+        // 3. Convective cold-front cauliflower turrets & crisp cyclone-canopy filament relief.
+        let convBand = smoothstep(0.56, 0.86, orbWs.g) * smoothstep(0.40, 0.82, orbWs.r);
+        let convTurret = mix(0.68, 1.38, smoothstep(0.24, 0.74, orbCellN.r * 0.52 + orbFineN.r * 0.48));
+        let regScale = mix(mix(1.0, honeycombMask, cellBand * 0.78), veilStreaks, veilBand * 0.62);
+        orbitalDetailScale = mix(1.0, mix(regScale, convTurret, convBand * 0.74), orbitalBlend);
+        orbitalReliefAmp = mix(1.0, 1.0 + convBand * 0.78 + cellBand * 0.32, orbitalBlend);
+      }
+//>>endif
       // Two-regime wispy orbital extinction: thin outflow & open-cell marine decks
       // stay gossamer translucent (alpha ~0.12..0.52) while frontal cores stay crisp.
-      let viewExtDensity = density * mix(
+      let viewExtDensity = density * orbitalDetailScale * mix(
         1.0,
         mix(0.14, 0.64, clamp(density * 2.8, 0.0, 1.0)),
         orbitalBlend * orbitalWispMask * 0.88,
@@ -2927,7 +3353,382 @@ fn marchDeck(
       }
 //>>else
 //>>endif
-      let sampleWeight = (1.0 - sampleTransmittance) * transmittance;
+      // Light contribution. The multi-scatter octaves fold the phase in per
+      // octave, so the returned value already carries it.
+      let sampleSunDot = dot(normalize(samplePos), sunDir);
+      let directSource = cloudDirectSource(
+        samplePos, cloudLocalSunlight(samplePos, sunDir), sampleSunDot, orbitalBlend, sampleAltM,
+      );
+      let lunar = directSource.w > 0.0;
+      let lightDirection = select(sunDir, cloud.moonDirection, lunar);
+      let lightCosine = select(cosTheta, dot(orbitalDir, cloud.moonDirection), lunar);
+      var lightOpticalDepth = 0.0;
+      let diffuseScale = 0.38;
+      var orbitalDiffuseDepth = 0.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      let shadeSurfaceWeight = select(baseDeckBillows * smoothstep(0.05, 0.20, clipmapSample.weight) * unstamped, surfaceWeight, activeFrontDeck);
+//>>endif
+      if (dot(directSource.xyz, directSource.xyz) > 0.0) {
+        if (lightOrbitalBlend < 0.99) {
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+          var skipBgLightForStorm = false;
+//>>ifdef CLOUD_RESOLVED_COLUMN
+          // Resolved single-deck columns carry weight one even beyond the
+          // grid. The draw excludes the orbital fade and any active stamps.
+          let columnWeight = 1.0;
+//>>else
+          let stormWeight = max(stormSample.densityAdd, stormSample.overrideWeight);
+          let columnWeight = columnSunWeight * clipmapSample.weight
+            * (1.0 - smoothstep(0.0, 0.005, stormWeight));
+//>>ifdef CLOUD_WEATHER_VERTICAL
+//>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+//>>else
+          skipBgLightForStorm = stormWeight > 0.005 && !lunar && cloudClipmap.reserved1.w > 0.5 &&
+            ((sampleAltM <= deckBottom - 150.0 && stormSample.overrideWeight > 0.05) ||
+             (sampleAltM >= deckTop + (deckTop - deckBottom) * 0.75 && sampleSunDot >= 0.0) ||
+             stormSample.overrideWeight >= 0.55);
+//>>endif
+//>>endif
+//>>endif
+          if (columnWeight < 1.0 && !skipBgLightForStorm) {
+//>>endif
+//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
+//>>ifdef CLOUD_DENSITY_MOMENTS
+          let lightingWeight = 1.0;
+//>>else
+          let lightingWeight = cloudLightingBudgetWeight(density, curFineStep, transmittance, lightCosine);
+//>>endif
+//>>else
+//>>endif
+//>>ifdef CLOUD_DIRECTIONAL_LIGHTING
+          lightOpticalDepth = cloudDirectionalLight(
+//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
+            lightingWeight,
+//>>else
+//>>endif
+            deckHeightFraction, deckBottom, deckTop, densityCoordinates, morphologyCoordinate,
+            lightDirection, lunar,
+          );
+//>>else
+          lightOpticalDepth = lightMarch(
+//>>ifdef CLOUD_CONTRIBUTION_LIGHTING
+            lightingWeight,
+//>>else
+//>>endif
+            samplePos, deckHeightFraction, deckBottom, deckTop,
+            densityCoordinates, morphologyCoordinate, lightDirection, marchSamplePhase,
+          );
+//>>endif
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+          }
+          if (columnWeight > 0.0) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+            let lightOffset = sampleCameraRelOffset;
+//>>else
+            let lightOffset = sampleOffset;
+//>>endif
+            let sunColumns = cloudSunColumns(samplePos, lightOffset, sampleAltM, lightDirection);
+            let dClip1 = sunColumns.x;
+            let openProfile = max(sunColumns - vec3<f32>(0.18, 0.14, 0.12), vec3<f32>(0.0));
+            var clipMacroTau = min(26.0, dot(openProfile, vec3<f32>(24.0, 82.0, 125.0))
+              * cloud.densityMultiplier * 0.21);
+            if (activeFrontDeck && !lunar && towerWeight > 0.0) {
+              clipMacroTau = cloudTowerSunDepth(
+                openProfile, cloudTowerTransport(), effectiveAbsorption(), clipMacroTau, towerWeight,
+              );
+            }
+            var cauliSunTau = 0.0;
+            let cauliDistFade = 1.0 - smoothstep(select(32000.0, 16000.0, lunar), select(56000.0, 32000.0, lunar), sampleDistance);
+            if (usePlanetDensity && highPrecisionEnabled() && orbitalBlend < 0.35 && transmittance > 0.12 && density > 0.01) {
+              if (cauliDistFade > 0.0) {
+              // Match the visible surface's frequency and mip at the near tap.
+              let sunMip = mix(clamp(log2(max(sampleDistance * 0.00009, 1.0)), 0.0, 2.2),
+                turretMip, surfaceWeight);
+              let savedSurfaceWeight = surfaceWeight;
+              surfaceWeight *= 1.0 - smoothstep(14000.0, 26000.0, sampleDistance);
+              let shBase = densityCoordinates.shape * turretScale;
+              // Keep both offsets local to the occupied sample. The selected
+              // source drives the shape, material and wind along the same ray.
+              let shapeStep = CLOUD_DENSITY_SHAPE_ROTATION *
+                ((lightDirection * CLOUD_DENSITY_WORLD_TO_NOISE) * cloud.puffSize);
+              let nearOffset = cloudTurretSunDetailOffset(lightDirection, 190.0);
+              let farOffset = cloudTurretSunDetailOffset(lightDirection, 880.0);
+              let shStep = shapeStep * turretScale;
+              let nearShift = cloudSampleWindNoise(samplePos + lightDirection * 190.0);
+              let farShift = cloudSampleWindNoise(samplePos + lightDirection * 880.0);
+              let shapeScale = cloud.puffSize * turretScale;
+              var nearShape = wrapCloudDensityDomain(shBase + shStep * 190.0 +
+                CLOUD_DENSITY_SHAPE_ROTATION * (nearShift * shapeScale));
+              var farShape = wrapCloudDensityDomain(shBase + shStep * 880.0 +
+                CLOUD_DENSITY_SHAPE_ROTATION * (farShift * shapeScale));
+              if (surfaceWeight > 0.0) {
+                let nearPhase = cloudTurretSunDetailPhase(densityCoordinates.detail, nearOffset, nearShift);
+                let farPhase = cloudTurretSunDetailPhase(densityCoordinates.detail, farOffset, farShift);
+                let nearDetail = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, nearPhase, macroSample.detailMipLevel);
+                let farDetail = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, farPhase, macroSample.detailMipLevel);
+                // Fade the displacement before wrapping across a texture seam.
+                nearShape = cloudTurretSurfaceCoordinate(
+                  nearShape, mix(vec4<f32>(0.5), nearDetail, surfaceWeight));
+                farShape = cloudTurretSurfaceCoordinate(
+                  farShape, mix(vec4<f32>(0.5), farDetail, surfaceWeight));
+              }
+              let st0 = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, nearShape, sunMip);
+              let st1 = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, farShape, min(sunMip + 0.5, 3.0));
+              let fbm0 = cloudTurretFbm(st0);
+              surfaceWeight = savedSurfaceWeight;
+              let fbm1 = cloudTurretFbm(st1);
+              let relief = (1.0 - smoothstep(0.25, 0.35, orbitalBlend)) * cauliDistFade;
+              cauliDomeFacing = 0.5 + columnWeight * relief
+                * clamp((localCauliFbm - fbm0) * mix(4.2, 2.1, wallWeight * (1.0 - 0.75 * min(turretMip, 1.0))), -0.5, 0.5);
+              let slopeOcc0 = cloudLobeOcclusion(
+                fbm0 - localCauliFbm, dClip1, max(localFill, 0.6 * wallWeight),
+              );
+              let lobe1 = smoothstep(0.38, 0.76, fbm1) * smoothstep(0.08, 0.48, dClip1);
+              let occScale = (0.34 + 0.66 * max(clipmapSample.density, dClip1))
+                * max(cloud.densityMultiplier, 0.25) * relief;
+              cauliSunTau = (slopeOcc0 * select(22.0, 26.0, activeFrontDeck) + lobe1 * select(18.0, 20.0, activeFrontDeck)) * occScale;
+              if (!activeFrontDeck) {
+                cauliSunTau += cloudHollowDepth(localCauliFbm, cauliDomeFacing, surfaceWeight) * occScale;
+              }
+              }
+              if (cauliDistFade < 1.0) {
+                let meanOccScale = (0.34 + 0.66 * max(clipmapSample.density, dClip1)) * max(cloud.densityMultiplier, 0.25) * (1.0 - smoothstep(0.25, 0.35, orbitalBlend));
+                let meanSlopeOcc0 = select(0.15, 0.115 * (0.75 + 0.25 * clamp(dClip1, 0.0, 1.0)), activeFrontDeck);
+                let meanLobe1 = 0.18 * smoothstep(0.08, 0.48, dClip1);
+                let meanHollow = select(cloudHollowDepth(0.47, 0.45, shadeSurfaceWeight), 0.0, activeFrontDeck);
+                cauliSunTau += (meanSlopeOcc0 * select(22.0, 26.0, activeFrontDeck) + meanLobe1 * select(18.0, 20.0, activeFrontDeck) + meanHollow) * meanOccScale * (1.0 - cauliDistFade);
+              }
+            }
+            // The first lobe tap is 190 m away. In a resolved front the
+            // nearest erosion sample can cover most of the screen. Estimate
+            // the occupied part of the first 95 m from the surrounding cell
+            // so one hollow cannot open the entire light path. Preserve the
+            // view multiplier for the solar replacement below.
+            let core = smoothstep(0.12, 0.74, clipmapSample.density);
+            let exposed = smoothstep(0.05, 0.85, clipmapSample.density - dClip1);
+            let cellMass = halfInterval * clipmapSample.density * cloud.densityMultiplier * core;
+            let resolvedSun = lunar == false && viewScale.x > 0.0
+              && cloud.curlAmplitude == 0.0 && stampInfluence == 0.0;
+            let occupied = viewScale.y * cloudCellIncidentMass(cellMass, resolvedSun);
+            let support = resolvedCell * unstamped * smoothstep(0.08, 0.42, clipmapSample.density);
+            let nearDepth = mix(halfInterval * density * core, occupied, support);
+            var localColumn = cloudLocalColumnDepth(nearDepth, exposed);
+            // Centre the near footprint on the view interval and evaluate
+            // wind at that point on the solar ray. Keep the texture offset
+            // camera relative. Fade out before curl can warp it by a texel.
+            let curlFade = 1.0 - smoothstep(0.0, 1.0 / 32.0, 2.0 * cloud.curlAmplitude);
+            if (activeFrontDeck && highPrecisionEnabled() && curlFade > 0.0 &&
+                t < 650.0 && curFineStep < 150.0) {
+              let sunOffset = lightDirection * (0.5 * halfInterval);
+              let nearOffset = rayNoisePerMeter * (centre - sampleDistance)
+                + sunOffset * CLOUD_DENSITY_WORLD_TO_NOISE;
+              let shift = cloudSampleWindNoise(samplePos + nearOffset / CLOUD_DENSITY_WORLD_TO_NOISE);
+              let nearPhase = CLOUD_DENSITY_DETAIL_ROTATION *
+                ((nearOffset + shift) * CLOUD_DENSITY_DETAIL_RATIO);
+              // Average the incident light over a finite footprint. A point
+              // measurement here can darken the whole image as the eye crosses
+              // a single erosion texel. Extinction still resolves that texel.
+              let detailTexelsPerMetre = f32(textureDimensions(cloudDetailTex).x)
+                * CLOUD_DENSITY_WORLD_TO_NOISE * CLOUD_DENSITY_DETAIL_RATIO;
+              let lightMip = max(macroSample.detailMipLevel,
+                log2(max(1.0, 0.5 * halfInterval * detailTexelsPerMetre)));
+              let nearDetail = textureSampleLevel(
+                cloudDetailTex, cloudNoiseSampler,
+                wrapCloudDensityDomain(densityCoordinates.detail + nearPhase),
+                lightMip,
+              );
+              // The broad octave already shapes the visible surface. The
+              // shorter two bands cover the 42-84 m solar footprint here.
+              let billow = cloudBillowFbm(nearDetail, lightMip, vec2<f32>(0.40, 0.50));
+              // Bound the change relative to the mean diffuse transmission.
+              let meanDepth = halfInterval * clipmapSample.density * minColumnFactor;
+              let deltaTau = min(1.2, meanDepth * effectiveAbsorption())
+                * (2.0 * smoothstep(0.30, 0.70, billow) - 1.0);
+              let response = 2.0 / (1.0 + exp(deltaTau));
+              let influence = columnWeight * curlFade * (1.0 - smoothstep(50.0, 150.0, curFineStep))
+                * (1.0 - smoothstep(0.1, 0.6, macroSample.detailMipLevel));
+              // Average across this interval. The view integral already
+              // accounts for the light lost on the way to its front face.
+              let throughStep = 0.5 * (1.0 + sampleTransmittance);
+              localIrradiance = mix(1.0, response, influence * footprint * throughStep);
+              if (resolvedSun) {
+                ambientFill = resolvedCell;
+                let solarBillow = cloudBillowFbm(nearDetail, lightMip, vec2<f32>(0.24, 0.08));
+                let solarColumn = cloudCellSunDepth(nearDepth, exposed, viewScale, solarBillow, localFill);
+                localColumn = mix(localColumn, solarColumn, resolvedCell);
+              }
+            }
+            // The broad bounce represents the last scattering order. The
+            // long solar column has already scattered the direct beam, so
+            // transport the bounce with the remaining extinction fraction.
+            // Keep the resolved near lobe and its finite footprint intact.
+            if (activeFrontDeck && !lunar && towerWeight > 0.0) {
+              // A sun-facing slope can leave the billow before the first 95 m.
+              // Shorten only that segment. Keep every shadow farther up the ray.
+              localColumn *= 1.0 - tower * towerWeight * smoothstep(0.5, 1.0, cauliDomeFacing);
+              bounceCorrection = -columnWeight * towerWeight * clipMacroTau *
+                cloudTowerReturn(
+                  clipmapSample.density, dClip1, clipMacroTau * effectiveAbsorption(),
+                  lightCosine, cloud.phaseG1, cloudTowerBounceReturn(cloud.msDecayB, msOctaves),
+                );
+            }
+            let columnDepth = cauliSunTau + clipMacroTau + localColumn;
+            lightOpticalDepth = mix(lightOpticalDepth, columnDepth, columnWeight);
+          }
+//>>endif
+        }
+        if (lightOrbitalBlend > 0.001) {
+          let up = normalize(samplePos);
+          let sunUp = max(dot(up, lightDirection), 0.08);
+          // The mean inward slope estimates the vertical column across the
+          // curved shell. At tangency the prefix still contains sunward cloud.
+          let viewUp = max(0.0, 0.5 * (orbitalEntrySlope - dot(up, orbitalDir)));
+          let pathRatio = viewUp / max(sunUp, 0.22);
+          let columnDepth = cloudOrbitalSunDepth(transmittance, sampleTransmittance, pathRatio);
+          let ridgeTau = orbitalRidgeOcc * (0.55 + 0.95 * (1.0 - sunUp)) * 34.0;
+          let absorb = effectiveAbsorption();
+          // Integrate the broader diffuse lobe at its own extinction. Raising
+          // the already averaged direct light to this power overlights ridges.
+          let diffuseColumn = cloudOrbitalSunDepth(
+            transmittance, sampleTransmittance, diffuseScale * pathRatio,
+          );
+          orbitalDiffuseDepth = mix(
+            diffuseScale * lightOpticalDepth * absorb,
+            diffuseColumn + diffuseScale * ridgeTau * absorb,
+            lightOrbitalBlend,
+          );
+          let orbitalOpticalDepth = columnDepth / max(absorb, 1e-6) + ridgeTau;
+          lightOpticalDepth = mix(lightOpticalDepth, orbitalOpticalDepth, lightOrbitalBlend);
+        }
+        if (stormSample.densityAdd > 0.005 || stormSample.overrideWeight > 0.05) {
+          // True 3D directional storm extinction (anvil-on-updraft & eyewall self-shadow)
+          // blended cleanly with analytic vertical fallback outside the extinction box.
+          let stormSunUp = max(dot(normalize(samplePos), lightDirection), 0.16);
+          let stormRemaining = max((1.0 - heightFraction) * layerThickness, 0.0);
+          let altCurve = pow(max(1.0 - heightFraction, 0.0), 1.15);
+          let analyticStormTau = density * min(stormRemaining / stormSunUp, 14000.0) * (0.048 + 0.055 * altCurve);
+          // The extinction volume is solar. Use the analytic slant column
+          // when the direction follows the Moon.
+          let ext3d = sampleCloudStormExtinction(samplePos);
+          let stormExtScale = mix(0.42, 0.82, clamp(stormSample.supercellBaseDarken, 0.0, 1.0));
+          let stormOptical = mix(
+            analyticStormTau,
+            max(ext3d.x * stormExtScale, analyticStormTau * 0.28),
+            select(ext3d.y, 0.0, lunar),
+          );
+          lightOpticalDepth = max(lightOpticalDepth, stormOptical);
+        }
+      }
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      surfaceWeight = shadeSurfaceWeight;
+//>>endif
+      // `powder` is the resolved tier's `powderStrength`, slot 172.
+      // It was the literal 0.5 here while `CloudTierPreset.powderStrength`
+      // existed with no reader, which made the tier table's lighting column
+      // decorative and pinned every tier to one powder signature. A preset
+      // carrying 0.5 reproduces this line exactly; any other value moves the
+      // image. The slot declaration at 172 carries why the neutral value is left
+      // to the preset table rather than defaulted here.
+      let msLight = multiScatterLight(
+        lightOpticalDepth, lightCosine, cloud.powderStrength, msOctaves,
+//>>ifdef CLOUD_WEATHER_MATERIAL
+        cloudWeatherMaterialAt(samplePos, -1, vec2<f32>(0.0)).fibrePhase.w,
+//>>else
+//>>endif
+      );
+
+      // Directional optical-depth silver lining: bright forward-scattering rim
+      // around optically thin cloud edges facing the sun, instead of uniform flat glow.
+      let fwdRimCone = pow(max(lightCosine, 0.0), 8.0);
+      let opticalRim = exp(-lightOpticalDepth * effectiveAbsorption() * 1.45);
+      let densityRim = clamp(1.0 - density * 2.2, 0.12, 1.0);
+      let silverLining = cloud.silverLiningIntensity
+                       * (0.22 + 1.65 * fwdRimCone) * opticalRim * densityRim;
+
+      // Nubis3 calibrated multi-scatter relief with soft-shoulder crown rolloff:
+      // blazing warm-ivory sunlit cauliflower crowns (~0.94-0.98) with modeled
+      // mid-lit slopes (0.58-0.82) and deep dramatic cobalt-indigo undersides (~0.18-0.32).
+      let effAbsBounce = effectiveAbsorption();
+      let bounceHeight = select(deckHeightFraction, heightFraction, activeFrontDeck);
+      let bounceDepth = lightOpticalDepth + bounceCorrection;
+      let directSunLobe = exp(-bounceDepth * effAbsBounce * mix(1.95, 1.58, surfaceWeight));
+      let multiScatterBleed = exp(-lightOpticalDepth * effAbsBounce * 0.38);
+      var cauliLobeRelief = 1.0;
+      var powderSpan = curFineStep;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      // Keep the same solar footprint through both halves of a wall
+      // sample, including the one that crosses the refinement boundary.
+      powderSpan = mix(curFineStep, halfInterval, select(resolvedCell, 1.0, wallSplit));
+      // The finer integral already smooths point shadows. Preserve
+      // more of the broad shading across the cloud face.
+      let reliefWeight = (1.0 - 0.4 * wallWeight) - 0.375 * localFill
+        * (1.0 - smoothstep(0.5, 1.0, cauliDomeFacing));
+      if (surfaceWeight > 0.0) {
+        let turretPeak = smoothstep(0.20, 0.74, localCauliFbm);
+        let relief = mix(0.24, 1.66, clamp(turretPeak * 0.48 + cauliDomeFacing * 0.68, 0.0, 1.0));
+        cauliLobeRelief = mix(1.0, relief, surfaceWeight * reliefWeight);
+      }
+//>>endif
+      let nubisPowderDarken = 1.0 - 0.36 * exp(-density * powderSpan * 0.055);
+      let rawDirectBounce = mix(8.2, 6.0, surfaceWeight) * directSunLobe * cauliLobeRelief * nubisPowderDarken;
+      let shapedDirectBounce = rawDirectBounce / (1.0 + rawDirectBounce * 0.105);
+      let sunlitBackscatterBounce = (1.0 - orbitalBlend)
+        * (shapedDirectBounce + mix(0.56, 0.76, surfaceWeight) * multiScatterBleed)
+        * (0.16 + 0.84 * smoothstep(0.04, 0.48, bounceHeight));
+      // Resolve the diffuse light near the eye. Keep the direct rim separate.
+      let embeddedScatter = (1.0 - smoothstep(120.0, 650.0, sampleDistance))
+        * smoothstep(0.08, 0.42, clipmapSample.density) * frontDetail;
+      // The midpoint faces the Sun. In a resolved cell the sky and ground
+      // illuminate a hemisphere and retain their mean transmission instead.
+      let cellLight = mix(1.0, localIrradiance, embeddedScatter);
+      let angularGain = mix(1.0, interiorGain, embeddedScatter);
+      let diffuseGain = angularGain * cellLight;
+      let ambientGain = angularGain * mix(cellLight, 1.0, ambientFill);
+      let scatteredLight = (msLight * diffuseGain
+        + silverLining + sunlitBackscatterBounce * cellLight) * cloud.sunIntensity;
+
+      // Height-based color gradient (darker base, brighter top)
+//>>ifdef CLOUD_WEATHER_VERTICAL
+      var shadingHeight = macroSample.profileHeight;
+      if (usePlanetDensity == false) {
+        shadingHeight = cloudRegionalProfile(samplePos, mix(deckBottom, deckTop, deckHeightFraction),
+          makeWeatherChannels(1.0, 0.0, cloud.profileShape)).x;
+      }
+      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, shadingHeight);
+//>>else
+      var cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, bounceHeight);
+//>>endif
+      if (surfaceWeight > 0.0) {
+        var frontLobeContrast = 0.0;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+        frontLobeContrast = reliefWeight * (
+          (localCauliFbm - 0.44) * 0.30 + (cauliDomeFacing - 0.5) * 0.44);
+//>>endif
+        let frontCol = mix(
+          vec3<f32>(0.11, 0.17, 0.34),
+          vec3<f32>(1.0, 0.992, 0.972),
+          clamp(smoothstep(0.04, 0.56, bounceHeight) * 0.24 + directSunLobe * 0.94 + multiScatterBleed * 0.22 + frontLobeContrast, 0.0, 1.0),
+        );
+        cloudColor = mix(cloudColor, frontCol, 0.90 * surfaceWeight);
+      }
+      // From orbit, top-down viewing observes sunlit upper cloud decks with
+      // sculpted 3D relief: cool slate-blue leeward shadows contrasting against
+      // warm-ivory sunlit convective ridges (no flat white washout).
+      let orbitalCrestMix = clamp(
+        smoothstep(0.06, 0.88, deckHeightFraction) * 0.34
+        + 0.66 * clamp(0.38 + (orbitalRidgeFacing * 1.95 - orbitalRidgeOcc * 1.55) * orbitalReliefAmp, 0.0, 1.0),
+        0.0,
+        1.0,
+      );
+      let orbitalReliefColor = mix(
+        vec3<f32>(0.18, 0.29, 0.50),
+        vec3<f32>(1.0, 0.994, 0.980),
+        orbitalCrestMix,
+      );
+      cloudColor = mix(cloudColor, orbitalReliefColor, orbitalBlend * 0.90);
+
+      let sampleWeight = (1.0 - sampleTransmittance) * transmittance * bankContrast;
       // The representative distance takes the interval this sample stands for,
       // not the jittered point inside it: the sample phase dithers where the
       // density is read, and must not also move the range the air light is
@@ -2935,68 +3736,33 @@ fn marchDeck(
       visibleDistanceSum += sampleWeight * cloudVisibleIntervalDistance(t, curStep);
       visibleAltitudeSum += sampleWeight * (deckBottom + heightFraction * layerThickness);
 //>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION
-      // Accumulate the reconstruction depth from the weight the radiance uses,
-      // at the same sample position. Nothing here re-derives a distance or
-      // re-samples the density: the emission is a running sum over work the
-      // march already did, which is why the added cost is two fused multiply-adds
-      // and a compare rather than another traversal.
-      if (result.frontDistance < 0.0) {
-        result.frontDistance = sampleDistance;
-      }
-      result.weightedDistanceSum =
-        result.weightedDistanceSum + sampleWeight * sampleDistance;
+      accumulateCloudDepth(&result, sampleDistance, sampleWeight);
 //>>endif
 
-      // Sky-ambient gradient and ground bounce. The blue sky lights the cloud
-      // tops, at heightFraction 1, and the warm ground bounce lights the bottoms,
-      // at 0, so the anti-sun shadow side reads as soft grey-blue instead of
-      // near-black. It is part of the HDR radiance, so it tone-maps with the sun
-      // term.
-      //
-      // When `ambientLutMode` is set and the multiple-scattering sky LUT is
-      // baked, the constant blue/grey lerp is replaced by real time-of-day sky
-      // radiance: the LUT is sampled in the up hemisphere for the sky fill on
-      // cloud tops and in the down hemisphere for the ground bounce on their
-      // bottoms, then lerped by heightFraction as the constant path does. It
-      // falls back to the constant lerp when the LUT reads ~0.
-      var skyAmbColor = cloud.skyAmbientColor;
-      var groundAmbColor = cloud.groundAmbientColor;
-      if ((u32(cloud.qualityFlags) & QF_AMBIENT_LUT) != 0u) {
-        let localUp = normalize(samplePos);
-        let ambientLutWeight = cloudAmbientSkyViewWeight(localUp, sunDir);
-        if (ambientLutWeight > 0.0) {
-          // Total sky radiance in each hemisphere is the sun-relative
-          // single-scatter sky-view term plus the multiple-scattering residual,
-          // which share a sky-view domain. The single-scatter term carries the
-          // warm sunset and cool noon color; multiple scattering adds the diffuse
-          // fill. The up hemisphere lights the cloud tops, down the bottoms.
-          let skyHDR =
-            cloudSampleSkyViewLut(localUp, localUp, sunDir)
-            + cloudSampleMultipleScatterLut(localUp, localUp, sunDir);
-          let skyLum = cloudLutLuminance(skyHDR);
-          if (skyLum > 1e-5) {
-            let groundHDR =
-              cloudSampleSkyViewLut(localUp, -localUp, sunDir)
-              + cloudSampleMultipleScatterLut(localUp, -localUp, sunDir);
-            let groundLum = max(cloudLutLuminance(groundHDR), 1e-5);
-            // Replace only the ambient hue and chroma with the real sky's, keeping
-            // each constant ambient's nominal brightness, so `ambientIntensity`
-            // remains the magnitude knob and the energy cannot blow out while the
-            // tint tracks the true time-of-day sky: warm undersides at sunset,
-            // blue at noon.
-            skyAmbColor = mix(skyAmbColor,
-              (skyHDR / skyLum) * cloudLutLuminance(cloud.skyAmbientColor), ambientLutWeight);
-            groundAmbColor = mix(groundAmbColor,
-              (groundHDR / groundLum) * cloudLutLuminance(cloud.groundAmbientColor), ambientLutWeight);
-          }
-        }
-      }
+      let ambientColors = cloudAmbientColorsAt(palette, samplePos, sunDir);
+      let groundAmbColor = ambientColors[0];
+      let skyAmbColor = ambientColors[1];
 //>>ifdef CLOUD_WEATHER_VERTICAL
-      var ambient = mix(groundAmbColor, skyAmbColor, shadingHeight)
+      let ambientHeight = shadingHeight;
 //>>else
-      var ambient = mix(groundAmbColor, skyAmbColor, heightFraction)
+      let ambientHeight = heightFraction;
 //>>endif
-                  * cloud.ambientIntensity;
+      var ambient = mix(groundAmbColor, skyAmbColor, ambientHeight) * cloud.ambientIntensity;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      // Near the eye the resolved cell already estimates diffuse light.
+      // Overhead samples belong to the same single column as the sun ray.
+      if (activeFrontDeck && towerWeight > 0.0) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+        let skyOffset = sampleCameraRelOffset;
+//>>else
+        let skyOffset = sampleOffset;
+//>>endif
+        let skyFraction = cloudTowerSkylight(
+          samplePos, skyOffset, sampleAltM, ambientHeight, towerWeight,
+        );
+        ambient += skyAmbColor * (cloud.ambientIntensity * (skyFraction - ambientHeight));
+      }
+//>>endif
       // Ambient floor, slot 174. Both ambient sources can reach zero —
       // the constant path when `ambientIntensity` is dialled down, and the
       // `QF_AMBIENT_LUT` path wherever the sky-view LUT is dark — and a cloud
@@ -3021,7 +3787,7 @@ fn marchDeck(
       // origin, never a wrapped or rotated texture domain.
       var specialShadeCoordinate = samplePos * 0.0003;
       if (usePlanetDensity) {
-        specialShadeCoordinate = morphologyCoordinate;
+        specialShadeCoordinate = macroSample.morphologyCoordinate;
       }
       let specialTint = specialShadeTint(
         specialShadeCoordinate,
@@ -3033,26 +3799,37 @@ fn marchDeck(
       var innerEdgeGlow = 0.0;
       if (clipmapSample.weight > 0.05) {
         let dp = clamp(clipmapSample.density, 0.0, 1.0);
-        let vertAo = mix(0.46, 1.06, pow(clamp(bounceHeight, 0.0, 1.0), 0.72));
-        let coreAo = mix(0.48, 1.08, pow(clamp(1.0 - dp * 0.85, 0.0, 1.0), 0.72));
+        let vertAo = mix(0.32, 1.06, pow(clamp(bounceHeight, 0.0, 1.0), 0.72));
+        let coreAo = mix(0.34, 1.08, pow(clamp(1.0 - dp * 0.85, 0.0, 1.0), 0.72));
         dimAo = mix(1.0, coreAo * vertAo, clipmapSample.weight);
-        innerEdgeGlow = smoothstep(0.34, 0.05, dp) * clipmapSample.weight
-          * pow(max(cosTheta, 0.0), 3.0) * opticalRim * 0.24 * cloud.sunIntensity;
+        innerEdgeGlow = smoothstep(0.36, 0.04, dp) * clipmapSample.weight
+          * pow(max(lightCosine, 0.0), 3.0) * opticalRim * 0.34 * cloud.sunIntensity;
       }
       let lightningRadiance = vec3<f32>(0.74, 0.86, 1.48) * stormSample.lightningGlow;
+      let rainCurtainW = smoothstep(0.02, 0.34, stormSample.rainShaft);
+      if (rainCurtainW > 0.001) {
+        let virgaTint = mix(vec3<f32>(0.34, 0.40, 0.50), vec3<f32>(0.15, 0.20, 0.29), rainCurtainW);
+        cloudColor = mix(cloudColor, virgaTint, rainCurtainW * 0.76);
+        dimAo *= mix(1.0, 0.52, rainCurtainW);
+      }
+      // Supercell-scoped brooding slate-indigo underside shadow (leaves hurricanes & lenticulars sunlit).
+      let scBaseDarkW = clamp(stormSample.supercellBaseDarken * (1.0 - directSunLobe * 0.65), 0.0, 1.0);
+      if (scBaseDarkW > 0.001) {
+        cloudColor = mix(cloudColor, vec3<f32>(0.08, 0.12, 0.20), scBaseDarkW * 0.72);
+        dimAo *= mix(1.0, 0.38, scBaseDarkW);
+      }
       // Daylight-gated satellite cloud-top scattering in orbit: multi-scattered
       // optically thick cloud tops reflect sunlit Lambertian radiance toward the
       // spaceborne camera while smoothly crossing the sunset terminator to dark.
       let localDaylight = cloudLocalDaylight(samplePos, sunDir);
-      let sampleSunDot = dot(normalize(samplePos), sunDir);
       let sampleSunUp = max(sampleSunDot, 0.0);
-      let topRelief = mix(0.26, 1.48, deckHeightFraction)
-        * clamp(1.0 + 0.95 * orbitalRidgeFacing - 0.82 * orbitalRidgeOcc, 0.14, 2.25)
-        * exp(-lightOpticalDepth * effectiveAbsorption() * 0.38);
-      let orbitalDiffuseTop = orbitalBlend
-        * (0.22 + 1.55 * pow(sampleSunUp, 0.62))
-        * topRelief
-        * cloud.sunIntensity;
+      let topRelief = mix(0.22, 1.38, deckHeightFraction)
+        * clamp(0.92 + 1.05 * orbitalRidgeFacing - 0.92 * orbitalRidgeOcc, 0.14, 2.15)
+        * exp(-max(orbitalDiffuseDepth, lightOpticalDepth * effectiveAbsorption() * diffuseScale));
+      // Smooth orbital highlight shoulder under linear HDR: sunlit cloud tops keep
+      // their relief (0.20 lee -> 0.85 stratus -> 1.85 crown) instead of clipping.
+      let rawOrbitalTop = (0.16 + 1.02 * pow(sampleSunUp, 0.68)) * topRelief * cloud.sunIntensity;
+      let orbitalDiffuseTop = orbitalBlend * (rawOrbitalTop / (1.0 + max(rawOrbitalTop, 0.0) * 0.042));
       let orbitalTwilightW = orbitalBlend
         * smoothstep(-0.06, 0.04, sampleSunDot)
         * (1.0 - smoothstep(0.08, 0.24, sampleSunDot));
@@ -3060,7 +3837,7 @@ fn marchDeck(
         * orbitalTwilightW * topRelief * cloud.sunIntensity;
       let orbitalSatelliteLift = mix(
         1.0,
-        1.05,
+        0.96,
         orbitalBlend * smoothstep(0.05, 0.35, localDaylight),
       );
       // Subtle nocturnal starlight / moonlit airglow floor on orbital nightside
@@ -3075,38 +3852,68 @@ fn marchDeck(
         vec3<f32>(0.092, 0.162, 0.315) * invCloudExp *
         nightHemisphereW *
         mix(0.75, 1.25, deckHeightFraction);
-      weightedColor += ((cloudColor * sunlight * (scatteredLight + innerEdgeGlow + orbitalDiffuseTop) +
-                       orbitalTwilightGlow +
-                       ambient * dimAo * localDaylight + nocturnalAirglow) * orbitalSatelliteLift
+      // Optical-depth-gated gold rim scatter on thin sun-facing cloud edges at
+      // sunset; deep shadowed cores keep the twilight colour.
+      let sunsetRimW = (1.0 - orbitalBlend) * select(1.0, 0.0, lunar)
+        * smoothstep(-0.04, 0.03, sampleSunDot) * (1.0 - smoothstep(0.08, 0.22, sampleSunDot));
+      let thinRimGate = smoothstep(0.58, 0.05, clamp(clipmapSample.density, 0.0, 1.0)) * opticalRim;
+      let sunsetRimGlow = mix(vec3<f32>(1.0, 0.38, 0.10), vec3<f32>(1.0, 0.72, 0.26), fwdRimCone)
+        * sunsetRimW * thinRimGate * (0.18 + 0.82 * directSunLobe) * (0.28 + 1.45 * fwdRimCone)
+        * cloud.sunIntensity * 0.48;
+      let sunsetCoreShade = mix(
+        vec3<f32>(1.0),
+        vec3<f32>(0.68, 0.56, 0.92),
+        sunsetRimW * (1.0 - directSunLobe) * smoothstep(0.18, 0.62, clamp(clipmapSample.density, 0.0, 1.0)) * 0.55,
+      );
+      ambient *= sunsetCoreShade;
+      // Low-altitude nocturnal lunar hemisphere bounce + Linear-HDR calibration:
+      // when sun is below the horizon (localDaylight -> 0), moonlit marine clouds
+      // still receive cool twilight/lunar sky bounce and silver rim scattering so
+      // they remain clearly legible above AgX's dark toe without affecting daylight.
+      let lunarNightW = (1.0 - smoothstep(-0.14, -0.02, sampleSunDot))
+        * (1.0 - orbitalBlend) * clamp(cloud.moonStrength * 5.0, 0.0, 1.0);
+      let lunarSkyBounce = mix(
+        vec3<f32>(0.016, 0.028, 0.062),
+        vec3<f32>(0.064, 0.098, 0.168),
+        clamp(bounceHeight, 0.0, 1.0),
+      ) * lunarNightW * dimAo * (0.55 + 0.45 * multiScatterBleed);
+      // Cool forward-scattering rim glow on thin moonlit cloud flanks, only under
+      // lunar illumination (zero in daylight).
+      let lunarRimGlow = vec3<f32>(0.78, 0.88, 1.06)
+        * select(0.0, 1.0, lunar) * lunarNightW * thinRimGate
+        * (0.22 + 0.78 * directSunLobe) * (0.35 + 1.65 * fwdRimCone)
+        * cloud.moonStrength * 0.85;
+//>>ifdef CLOUD_LINEAR_HDR
+      let lunarDirectScale = select(1.0, 2.25, lunar);
+      let lunarBounceScale = 0.92;
+//>>else
+      let lunarDirectScale = 1.0;
+      let lunarBounceScale = 0.35;
+//>>endif
+      weightedColor += ((cloudColor * directSource.xyz * lunarDirectScale * (scatteredLight + innerEdgeGlow + orbitalDiffuseTop) +
+                       orbitalTwilightGlow + sunsetRimGlow + lunarRimGlow +
+                       ambient * dimAo * ambientGain * localDaylight + nocturnalAirglow +
+                       lunarSkyBounce * lunarBounceScale) * orbitalSatelliteLift
                      * specialTint + lightningRadiance) * sampleWeight;
       transmittance *= sampleTransmittance;
     }
 
-    // Budget-safe uniform fine stepping: keeps 0.5-interval storm & active front
-    // resolution consistent across entry and interior (zero anvil stipple/banding).
-    let nextInterval = min(interval + fineStepFrac, f32(effectiveSteps));
-    let remainingIters = maxIter - guard;
-    let remainingSteps = i32(ceil(max(f32(effectiveSteps) - nextInterval, 0.0)));
-    let nearFrontFracNext = mix(0.62, 1.0, smoothstep(12000.0, 26000.0, t));
-    nextFineStepFrac = select(
-      select(1.0, nearFrontFracNext, activeFrontDeck && remainingIters > remainingSteps + 8),
-      0.5,
-      stormActiveDeck && remainingIters > remainingSteps + 8,
-    );
-    interval = nextInterval;
+    interval = min(interval + fineStepFrac, f32(effectiveSteps));
     processedInterval = interval;
     t = min(fineBoundary, tEnd);
     tProcessed = t;
   }
 
+  // Apply the same far-bank weight to opacity, radiance and depth.
+  transmittance = mix(beforeGap, transmittance, bankContrast);
 //>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
   let resolved = cloudResolveDeck(
-    resolvedViewRay.origin, resolvedViewRay.dir, sunDir, tStart, tEnd, deckBottom, deckTop,
+    resolvedViewRay.origin, resolvedViewRay.dir, sunDir, firstEntry, tEnd, deckBottom, deckTop,
     weightedColor, transmittance, visibleDistanceSum, visibleAltitudeSum
   );
 //>>else
   let resolved = cloudResolveDeck(
-    rayOrigin, rayDir, sunDir, tStart, tEnd, deckBottom, deckTop,
+    rayOrigin, rayDir, sunDir, firstEntry, tEnd, deckBottom, deckTop,
     weightedColor, transmittance, visibleDistanceSum, visibleAltitudeSum
   );
 //>>endif
@@ -3114,16 +3921,19 @@ fn marchDeck(
   result.alpha = resolved.a;
   return result;
 }
-//>>endif
 
 // Is the multi-deck shell march active? (qualityFlags bit 11). When clear, which
 // is the default, fragmentMain marches exactly one shell from
 // cloud.cloudLayerBottom/Top and composites it over the scene directly.
 fn multiDeckEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_PLANET
+  return false;
+//>>else
 //>>ifdef CLOUD_SINGLE_DECK_FULL
   return false;
 //>>else
   return (u32(cloud.qualityFlags) & QF_MULTI_DECK) != 0u;
+//>>endif
 //>>endif
 }
 
@@ -3141,9 +3951,7 @@ struct CloudMarchOutput {
 };
 
 // Resolve one deck's emission into the attachment's (front, weighted) pair.
-// `Σwᵢ = α` by construction, so the division is the exact weighted mean of the
-// marched sample distances; the floor only keeps a zero-alpha deck, already
-// screened by the sentinel, from dividing by zero.
+// Each depth weight is the same opacity contribution used for radiance.
 fn deckReconstructionDepth(result: DeckResult) -> vec2<f32> {
   if (result.frontDistance < 0.0 || result.alpha <= 0.0) {
     return vec2<f32>(-1.0, -1.0);
@@ -3154,11 +3962,10 @@ fn deckReconstructionDepth(result: DeckResult) -> vec2<f32> {
   );
 }
 
-// Alpha floor for the emission division. Well below the `transmittance < 0.01`
-// early-out and below any alpha that survives `density > 0.001`, so it never
-// participates in a value the attachment publishes — it exists so a deck that
-// set `frontDistance` and then had its weight cancel cannot produce a NaN.
-const CLOUD_EMIT_MIN_ALPHA: f32 = 1.0e-6;
+// Preserve the full opacity of faint cirrus. Only guard against a divisor
+// small enough for f32 hardware to flush to zero. A larger floor would place
+// the weighted position in front of the first contributing sample.
+const CLOUD_EMIT_MIN_ALPHA: f32 = 1.1754943508222875e-38;
 //>>endif
 
 // Sun-view beer shadow map.
@@ -3206,6 +4013,7 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   // The same oblate boundaries the visible march intersects. Expand when tall
   // storm stamps are active so Supercells and Hurricanes cast shadows cleanly.
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  deckTop = max(deckTop, cloudClipmap.reserved5.x);
   if (cloudClipmap.flagsAndStorms.y > 0.5) {
     if (cloudClipmap.flagsAndStorms.w > deckTop) {
       deckTop = cloudClipmap.flagsAndStorms.w;
@@ -3215,13 +4023,6 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
     }
   }
 //>>endif
-  let innerAxes = cloudShellAxes(deckBottom);
-  let outerAxes = cloudShellAxes(deckTop);
-  let innerInverseAxes = vec3<f32>(1.0) / innerAxes;
-  let outerInverseAxes = vec3<f32>(1.0) / outerAxes;
-  let centerHigh = -cloud.encodedCameraHigh;
-  let centerLow = -cloud.encodedCameraLow;
-
   // Reconstruct the column this shadow texel covers. NDC z = 0 is an arbitrary
   // plane in the orthographic frustum, and only a ray origin on the column is
   // needed: intersecting the sun ray with the boundaries re-anchors it onto the
@@ -3229,6 +4030,125 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   let ndc = vec3<f32>(input.uv.x * 2.0 - 1.0, 1.0 - input.uv.y * 2.0, 0.0);
   let columnH = cloudShadow.sunViewInvVpRelativeToEye * vec4<f32>(ndc, 1.0);
   let columnRelative = columnH.xyz / columnH.w;
+  // Compute screen-space derivatives unconditionally in uniform control flow
+  // before any early-return shadow branch (WGSL uniformity requirement).
+  let dx = dpdx(columnRelative);
+  let dy = dpdy(columnRelative);
+
+  // Fast analytic orbital shadow (sunDirAndSteps.w <= 1.5): one visible-cap
+  // optical-depth step (about 2-3 fetches per texel) instead of the 3D noise march.
+  if (cloudShadow.sunDirAndSteps.w <= 1.5 && cloud.weatherMapEnabled > 0.5) {
+    let midAxes = cloudShellAxes(mix(deckBottom, deckTop, 0.45));
+    let rayDirS = -normalize(cloudShadow.sunDirAndSteps.xyz);
+    let centerHighS = -cloud.encodedCameraHigh;
+    let centerLowS = -cloud.encodedCameraLow;
+    var tHit: vec2<f32>;
+    if (highPrecisionEnabled()) {
+      tHit = rayEllipsoidIntersectRTE(rayDirS, centerHighS, centerLowS - columnRelative, midAxes);
+    } else {
+      tHit = rayEllipsoidIntersect(cloud.cameraPosition + columnRelative, rayDirS, midAxes);
+    }
+    if (tHit.y < 0.0) {
+      return 0.0;
+    }
+    let tMid = max(tHit.x, 0.0);
+    let hitPos = cloud.cameraPosition + columnRelative + rayDirS * tMid;
+    let wUv = worldToWeatherUV(hitPos);
+    let w0 = textureSampleLevel(weatherTex, weatherSampler, wUv, 0, 0.0);
+    let cov = clamp(w0.r * (0.45 + 1.10 * cloud.coverage), 0.0, 1.0);
+    if (cov <= 0.04) {
+      return 0.0;
+    }
+    // Correlated orbital ocean shadow: octave 1 (F=42), octave 2 (F=190) and the
+    // gated open-cell walls (F=72) match the visible march, so shadows align with it.
+    let unitHit = normalize(hitPos);
+    let eRawS = vec3<f32>(-unitHit.y, unitHit.x, 0.0);
+    let eLenS = length(eRawS);
+    let eHit = select(vec3<f32>(1.0, 0.0, 0.0), eRawS / max(eLenS, 1.0e-5), eLenS > 1.0e-4);
+    let nHit = normalize(cross(unitHit, eHit));
+    var topShadowNorm = clamp(w0.g * 0.72 + w0.r * 0.20, 0.12, 0.95);
+    var wVertShadow = 0.0;
+    var flowLow2S = vec2<f32>(0.0);
+//>>ifdef CLOUD_WEATHER_VERTICAL
+//>>else
+    let shadowLayers = textureNumLayers(weatherTex);
+    if (cloud.weatherMapEnabled > 1.5 && shadowLayers >= 3u) {
+      let w1S = textureSampleLevel(weatherTex, weatherSampler, wUv, 1, 0.0);
+      flowLow2S = (w1S.rg - vec2<f32>(0.5)) * 2.083;
+      wVertShadow = (w1S.b - 0.5) * 2.083;
+      topShadowNorm = textureSampleLevel(weatherTex, weatherSampler, wUv, 2, 0.0).b;
+    } else if (cloud.weatherMapEnabled > 1.5 && shadowLayers >= 2u) {
+      let w1S = textureSampleLevel(weatherTex, weatherSampler, wUv, 1, 0.0);
+      flowLow2S = (w1S.rg - vec2<f32>(0.5)) * 2.083;
+      topShadowNorm = w1S.b;
+    }
+//>>endif
+    let flowVec3S = eHit * flowLow2S.x + nHit * flowLow2S.y;
+    let flowCycleTS = cloud.time * (1.0 / 900.0);
+    let phaseAS = fract(flowCycleTS);
+    let phaseBS = fract(flowCycleTS + 0.5);
+    let phaseBlendS = smoothstep(0.0, 1.0, abs(2.0 * phaseAS - 1.0));
+    let dispAS = (phaseAS - 0.5) * 0.0105;
+    let dispBS = (phaseBS - 0.5) * 0.0105;
+    let driftRadS = cloud.time * 0.00000035;
+    let cDS = cos(driftRadS);
+    let sDS = sin(driftRadS);
+    let uAdvS = vec3<f32>(unitHit.x * cDS - unitHit.y * sDS, unitHit.x * sDS + unitHit.y * cDS, unitHit.z);
+    let uFlowAS = normalize(uAdvS - flowVec3S * dispAS);
+    let uFlowBS = normalize(uAdvS - flowVec3S * dispBS);
+    let s1SA = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uFlowAS * 24.0 + vec3<f32>(0.17, 0.31, 0.47), 1.0);
+    let s1SB = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uFlowBS * 24.0 + vec3<f32>(0.17, 0.31, 0.47), 1.0);
+    let s1S = mix(s1SA, s1SB, phaseBlendS);
+    let curlWarpS = (eHit * (s1S.g - 0.5) + nHit * (s1S.b - 0.5)) * 0.0036 - flowVec3S * (0.0024 * (s1S.r - 0.44));
+    let uWFlowAS = normalize(uFlowAS + curlWarpS * 0.55);
+    let uWFlowBS = normalize(uFlowBS + curlWarpS * 0.55);
+    let s2S = mix(
+      textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uWFlowAS * 68.0, 1.0),
+      textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uWFlowBS * 68.0, 1.0),
+      phaseBlendS,
+    );
+    let uWFineS = normalize(uAdvS + (eHit * (s1S.g - 0.5) + nHit * (s1S.b - 0.5)) * 0.0013);
+    let cellBandS = smoothstep(0.08, 0.24, cov) * (1.0 - smoothstep(0.48, 0.68, cov))
+      * (1.0 - smoothstep(0.42, 0.62, w0.g)) * (1.0 - smoothstep(0.32, 0.52, topShadowNorm));
+    var shadowMod = 0.42 + 0.88 * smoothstep(0.18, 0.78, s2S.r * 0.56 + s1S.r * 0.30 + s2S.g * 0.14);
+    if (cellBandS > 0.02) {
+      let sCellS = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, uWFineS * 66.0 + vec3<f32>(0.41, 0.19, 0.63), 0.6);
+      let polyWallS = 1.0 - smoothstep(0.22, 0.55, sCellS.g);
+      shadowMod = mix(shadowMod, polyWallS * (0.28 + 1.12 * s2S.r), cellBandS * 0.88);
+    }
+    let downdraftShadowCut = 1.0 - (1.0 - smoothstep(-0.44, -0.06, wVertShadow)) * 0.64;
+    let effectiveCov = smoothstep(0.05, 0.84, cov * shadowMod * downdraftShadowCut);
+    let sunCos = max(dot(unitHit, -rayDirS), 0.16);
+    let pathM = min((deckTop - deckBottom) / sunCos, 22000.0);
+    let optDen = clamp(0.6 + w0.a * 0.8, 0.35, 1.55) * max(cloud.densityMultiplier, 0.05);
+    return clamp(effectiveCov * optDen * pathM * 0.0115, 0.0, 80.0);
+  }
+
+  // One planetary texel spans about 25 km. Integrating the central ray and
+  // interpolating its optical depth would give a single tower that footprint.
+  // Average transmitted sunlight first, then encode it for existing receivers.
+  if (cloudShadow.sunDirAndSteps.w == 2.0 && dot(dx, dx) > 4000.0 * 4000.0) {
+    var sun = 0.0;
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        let offset = (f32(x) * dx + f32(y) * dy) / 3.0;
+        let depth = cloudShadowColumnDepth(columnRelative + offset, deckBottom, deckTop);
+        sun += exp(-0.04 * depth);
+      }
+    }
+    return -log(max(sun / 9.0, 1e-5)) / 0.04;
+  }
+  return cloudShadowColumnDepth(columnRelative, deckBottom, deckTop);
+//>>endif
+}
+
+fn cloudShadowColumnDepth(columnRelative: vec3<f32>, deckBottom: f32, deckTop: f32) -> f32 {
+  let innerAxes = cloudShellAxes(deckBottom);
+  let outerAxes = cloudShellAxes(deckTop);
+  let innerInverseAxes = vec3<f32>(1.0) / innerAxes;
+  let outerInverseAxes = vec3<f32>(1.0) / outerAxes;
+  let centerHigh = -cloud.encodedCameraHigh;
+  let centerLow = -cloud.encodedCameraLow;
 
   let sunDir = normalize(cloudShadow.sunDirAndSteps.xyz);
   // `sunDir` points at the sun, so the sun ray travels toward the surface as
@@ -3250,15 +4170,9 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
     tInner = rayEllipsoidIntersect(columnPoint, rayDir, innerAxes);
   }
 
-  if (tOuter.y < 0.0) {
-    // Column misses the shell entirely (sun grazing past the limb) — no shadow.
-    return 0.0;
-  }
-  // Enter at the near outer-shell crossing (clamped to in-front), exit at the far
-  // outer crossing OR the near inner crossing if the ray dips below the inner shell.
-  var tStart = max(tOuter.x, 0.0);
-  var tEnd = tOuter.y;
-  if (tInner.x > 0.0) { tEnd = min(tEnd, tInner.x); }
+  let span = cloudShadowSunwardInterval(tOuter, tInner);
+  let tStart = span.x;
+  let tEnd = span.y;
   if (tEnd <= tStart) {
     return 0.0;
   }
@@ -3274,38 +4188,6 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   }
 //>>endif
 //>>endif
-  // Fast 1-tap planetary synoptic shadow path when camera is in orbit (> 250 km)
-  // with weather map active and no active hero storm stamps.
-  if (cloudShadow.sunDirAndSteps.w <= 1.5 && cloud.weatherMapEnabled > 0.5) {
-    let tMid = 0.5 * (tStart + tEnd);
-    let sampleRelative = columnRelative + rayDir * tMid;
-    let shadowWorldPos = (sampleRelative - centerHigh) - centerLow;
-    let shUnit = normalize(shadowWorldPos);
-    let sunElevS = dot(shUnit, sunDir);
-    let sunGateS = smoothstep(0.03, 0.24, sunElevS);
-    if (sunGateS <= 0.001) {
-      return 0.0;
-    }
-    let wuvS = worldToWeatherUV(shadowWorldPos);
-//>>ifdef CLOUD_WEATHER_TRANSITION
-    let wsS = cloudWeatherTransitionSample(wuvS);
-//>>else
-    let wsS = textureSampleLevel(weatherTex, weatherSampler, wuvS, 0, 0.0);
-//>>endif
-    let effCovS = clamp(wsS.r * cloud.weatherStrength, 0.0, 1.0);
-    let synCovS = smoothstep(0.03, 0.94, effCovS);
-    let advPhaseS = vec3<f32>(cloud.windDirection.x, cloud.windDirection.y, 0.35)
-      * (cloud.windSpeed * cloud.time * 1.0e-5);
-    let fbmS = cloudOrbitalPlanetaryFbm(shUnit, advPhaseS);
-    let fbmShadowMask = smoothstep(1.0 - synCovS, min(1.0 - synCovS + 0.35, 1.0), fbmS)
-      * smoothstep(0.12, 0.48, synCovS);
-    let colThickS = min(tEnd - tStart, 3600.0);
-    // Output true density-length optical depth matching the non-orbital path
-    // so consumers applying exp(-tau * 0.04) render crisp 25-55% orbital drop-shadows.
-    let planetaryTau = fbmShadowMask * fbmShadowMask * (0.45 + 0.55 * wsS.g)
-      * colThickS * cloud.densityMultiplier * 0.036 * sunGateS;
-    return clamp(planetaryTau, 0.0, 90.0);
-  }
   let steps = max(2, i32(cloudShadow.sunDirAndSteps.w));
   let stepSize = (tEnd - tStart) / f32(steps);
   var opticalDepth: f32 = 0.0;
@@ -3317,31 +4199,66 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
         sampleRelative, centerHigh, centerLow,
         innerInverseAxes, outerInverseAxes
       );
-      var baseD = cloudDensityRelativeWithFootprint(
-        sampleRelative,
-        centerHigh,
-        centerLow,
-        hf,
-        deckBottom,
-        deckTop,
-        stepSize,
-      );
-      let shadowWorldPos = cloud.cameraPosition + sampleRelative;
+      let shadowWorldPos = (sampleRelative - centerHigh) - centerLow;
       let shadowAltM = mix(deckBottom, deckTop, hf);
-      let shadowClip = sampleCloudClipmapOverlay(shadowWorldPos, shadowAltM);
-      if (shadowClip.weight > 0.001) {
-        let clipGateS = smoothstep(0.0, 0.06, shadowClip.density);
-        let clipTargetD = mix(baseD, shadowClip.density * cloud.densityMultiplier * 0.86, 0.42) * clipGateS;
-        baseD = mix(baseD, clipTargetD, shadowClip.weight);
+      var baseD = 0.0;
+      var usedClipFast = false;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+//>>ifdef CLOUD_WEATHER_VERTICAL
+//>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+//>>else
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+//>>else
+      if (!multiDeckEnabled() && planetDensityEnabled() && noiseBakedEnabled() && cloudClipmap.flagsAndStorms.y < 0.5) {
+        let clipFast = cloudReadCachedColumnDensityOnly(sampleRelative, shadowAltM, cloudClipmap, cloudClipmapAtlas, cloudClipmapSampler, true);
+        if (clipFast.y >= 0.99) {
+          usedClipFast = true;
+          if (clipFast.x > 0.0) {
+            baseD = clipFast.x * cloud.densityMultiplier * max(cloud.profileDensityScale, 0.0)
+              * mix(0.46, 0.72, smoothstep(0.06, 0.55, clipFast.x)) * smoothstep(0.0, 0.06, clipFast.x);
+          }
+        }
       }
-      let shadowStorm = evaluateCloudStormStamps(
-        shadowWorldPos,
-        hf,
-        deckBottom,
-        deckTop,
-      );
-      let combinedD = max(mix(baseD, shadowStorm.densityOverride, shadowStorm.overrideWeight), shadowStorm.densityAdd);
+//>>endif
+//>>endif
+//>>endif
+//>>endif
+      if (!usedClipFast) {
+        let shadowClip = sampleCloudClipmapOverlay(shadowWorldPos, shadowAltM);
+        if (shadowClip.weight != 1.0 || shadowClip.density != 0.0) {
+          baseD = cloudDensityRelativeWithFootprint(
+            sampleRelative,
+            centerHigh,
+            centerLow,
+            hf,
+            deckBottom,
+            deckTop,
+            stepSize,
+          );
+          if (shadowClip.weight > 0.001) {
+            let clipGateS = smoothstep(0.0, 0.06, shadowClip.density);
+            let clipTargetD = mix(baseD, shadowClip.density * cloud.densityMultiplier * 0.86, 0.42) * clipGateS;
+            baseD = mix(baseD, clipTargetD, shadowClip.weight);
+          }
+        }
+      }
+      var combinedD = baseD;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      if (cloudClipmap.flagsAndStorms.y > 0.5) {
+        let shadowStorm = evaluateCloudStormStamps(
+          shadowWorldPos,
+          hf,
+          deckBottom,
+          deckTop,
+        );
+        combinedD = max(mix(baseD, shadowStorm.densityOverride, shadowStorm.overrideWeight), shadowStorm.densityAdd);
+      }
+//>>endif
       opticalDepth += combinedD * stepSize;
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+      if (opticalDepth >= 400.0) { break; }
+//>>endif
     } else {
       let samplePos = cloud.cameraPosition + sampleRelative;
       let hf = ellipsoidShellHeightFraction(
@@ -3364,7 +4281,6 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   return clamp(mix(opticalDepth, cachedColumn.x, cachedColumn.y), 0.0, 8000.0);
 //>>else
   return clamp(opticalDepth, 0.0, 8000.0);
-//>>endif
 //>>endif
 }
 //>>endif

@@ -17,7 +17,10 @@
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
 import { resolveLiveToroidalClipmapView } from "./WebGPUOceanToroidalClipmap.js";
-import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
+import {
+  releaseOceanReflectionProbeResources,
+  resolveOceanReflectionProbeBinding,
+} from "./WebGPUOceanReflectionProbe.js";
 import {
   isDeviceReverseZ,
   resolveSceneDepthStencil,
@@ -176,6 +179,7 @@ export function safeDestroyGpuHandle(
 }
 
 export function destroyOceanDrawHandles(cache: OceanDrawState): void {
+  releaseOceanReflectionProbeResources(cache);
   cache.renderPipelineGeneration++;
   cache.logicalView = undefined;
   safeDestroyGpuHandle(cache.cameraUniformBuffer);
@@ -333,6 +337,7 @@ export function destroyOceanGpuHandles(cache: OceanCache): void {
   (
     cache as { _destroySpindriftAndWakes?: () => void }
   )._destroySpindriftAndWakes?.();
+  (cache as { _destroyShoreRibbons?: () => void })._destroyShoreRibbons?.();
   destroyShallowWaterComputeHandles(cache);
   safeDestroyGpuHandle(cache.noiseTexture);
   safeDestroyGpuHandle(cache.h0Texture);
@@ -513,7 +518,7 @@ export function createOceanDrawState(
     cameraUniformData,
     oceanUniformBuffer: null,
     oceanUniformData,
-    oceanAtmoData: new Float32Array(48),
+    oceanAtmoData: new Float32Array(52),
     vesselEmitterBuffer: null,
     renderShaderModule: null,
     renderBindGroup: null,
@@ -713,29 +718,59 @@ export function rebuildOceanRenderPipelineState(
 }
 
 /**
- * Derive the two-sided submerged wave-ceiling render pipeline descriptor from
- * the active airborne descriptor (`planar` or `wholeEarthCdlod`) with
- * `/submerged=1`, `cullMode: "none"`, and `depthWriteEnabled: false`.
+ * Derive the underside submerged wave-ceiling render pipeline descriptor with
+ * `/submerged=1` (+ `/ez=1` for Hardware Early-Z under Reverse-Z single-frustum
+ * `View.js:636` paired with `depthTestAgainstTerrain`), underside culling
+ * (`frontFace: "cw"`, `cullMode: "front"`), and `depthWriteEnabled: true`.
  */
 export function buildOceanSubmergedPipelineDescriptor(
   airborneDescriptor: WebGPURenderPipelineDescriptor,
 ): WebGPURenderPipelineDescriptor {
+  const airFrag = airborneDescriptor.fragment;
+  const useEarlyZ =
+    airFrag?.constants?.OVR_REVERSE_Z === 1 ||
+    airFrag?.entryPoint === "fragmentMainEarlyZ" ||
+    airFrag?.entryPoint === "fragmentMainMrtEarlyZ";
+  const tag = useEarlyZ ? "/submerged=1/ez=1" : "/submerged=1";
   const base = airborneDescriptor.name ?? "Ocean pipeline";
   const name = base.endsWith("]")
-    ? `${base.slice(0, -1)}/submerged=1]`
-    : `${base}/submerged=1`;
+    ? `${base.slice(0, -1)}${tag}]`
+    : `${base}${tag}`;
   const baseDepthStencil = airborneDescriptor.depthStencil ?? {
     format: "depth24plus-stencil8" as GPUTextureFormat,
     depthWriteEnabled: true,
     depthCompare: "less-equal" as GPUCompareFunction,
   };
+  const subFrag = airFrag
+    ? {
+        ...airFrag,
+        entryPoint:
+          airFrag.entryPoint === "fragmentMain" ||
+          airFrag.entryPoint === "fragmentMainEarlyZ"
+            ? useEarlyZ
+              ? "fragmentMainSubmergedEarlyZ"
+              : "fragmentMainSubmerged"
+            : airFrag.entryPoint === "fragmentMainMrt" ||
+                airFrag.entryPoint === "fragmentMainMrtEarlyZ"
+              ? useEarlyZ
+                ? "fragmentMainMrtSubmergedEarlyZ"
+                : "fragmentMainMrtSubmerged"
+              : airFrag.entryPoint,
+      }
+    : airFrag;
   return {
     ...airborneDescriptor,
     name,
-    primitive: { topology: "triangle-list", cullMode: "none" },
+    fragment: subFrag,
+    primitive: {
+      ...(airborneDescriptor.primitive ?? {}),
+      topology: "triangle-list",
+      frontFace: "cw",
+      cullMode: "front",
+    },
     depthStencil: {
       ...baseDepthStencil,
-      depthWriteEnabled: false,
+      depthWriteEnabled: true,
     },
   };
 }
@@ -908,6 +943,6 @@ export function hasOceanCdlodViewHandlesChanged(
     draw._lastCdlodToroidalClipmapView !==
       resolveLiveToroidalClipmapView(wgpuContext) ||
     draw._lastCdlodSkyCloudProbeView !==
-      resolveOceanReflectionProbeBinding(device).probeView
+      resolveOceanReflectionProbeBinding(device, draw).probeView
   );
 }

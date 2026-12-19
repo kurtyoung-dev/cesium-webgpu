@@ -167,13 +167,16 @@ fn jonswapTma(k: vec2<f32>, layer: i32, lengthM: f32, cascadeCount: i32) -> f32 
   let upwindLeak = select(1.0, params.dirDamp * 0.08, kDotW < 0.0);
   let cP = g / max(omegaP, 1.0e-3);
   let waveAgeRatio = u10 / max(cP, 1.0e-3);
-  let sMax = select(6.97, 9.77, omega >= omegaP);
-  let muSpread = select(4.06, -2.33 - 1.45 * (waveAgeRatio - 1.17), omega >= omegaP);
+  // Hasselmann (1980) directional spreading: coherent primary swells near omegaP
+  // broadening into crisp multi-directional 3D cross-chop facets at high omega
+  // without parallel horizontal banding (JONSWAP spectrumModel==1 stays exact).
+  let sMax = select(5.4, 7.6, omega >= omegaP);
+  let muSpread = select(3.85, -2.55 - 1.45 * (waveAgeRatio - 1.17), omega >= omegaP);
   let youngGain = max(select(1.0, params._pad3, params._pad3 > 0.0), 0.1);
   let sHasselmann = clamp(
     sMax * pow(clamp(omega / max(omegaP, 1.0e-3), 0.1, 8.0), muSpread) * youngGain,
-    0.5,
-    32.0
+    0.45,
+    24.0
   );
   let activeSpreadExp = select(spreadExp, 2.0 * sHasselmann, i32(params.spectrumModel) == 2);
   let dirNorm = 0.5 * sqrt((activeSpreadExp + 1.0) / (2.0 * PI));

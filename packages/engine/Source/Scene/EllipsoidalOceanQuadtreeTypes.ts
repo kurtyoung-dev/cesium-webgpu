@@ -72,6 +72,8 @@ export interface EllipsoidalOceanSelectionOptions {
   maxLevel?: number;
   maxLeaves?: number;
   cullingVolume?: OceanCullingVolumeLike;
+  maxDistanceMeters?: number;
+  sortFrontToBack?: boolean;
 }
 
 export interface CandidateNode {

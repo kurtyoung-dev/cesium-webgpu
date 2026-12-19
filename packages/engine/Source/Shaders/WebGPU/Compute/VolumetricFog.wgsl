@@ -148,7 +148,7 @@ struct VolumetricFogParams {
   //       already-clamped `altitude`, so the default density field is unchanged.
   //       This datum is SEA LEVEL (the ellipsoid surface along the camera's
   //       radial), not terrain: the base fog is an atmospheric column.
-  //   w = pad
+  //   w = polar radius of the cloud shell (m).
   altitudeCurvature: vec4<f32>,
 
   // Cloud shadows in volumetric fog. Each froxel's sun in-scatter term is
@@ -165,13 +165,8 @@ struct VolumetricFogParams {
   //   z = cloudLayerTop    (m above surface, default 4000)
   //   w = cloudCoverage    (0..1)
   cloudShadow: vec4<f32>,
-  // cloudWindAndTime:
-  //   xy = wind direction in horizontal plane (XZ tangent, normalized)
-  //   z  = wind speed (m/s) — together with `time` produces a moving
-  //        offset applied before noise sampling so cloud-cast shadows
-  //        drift over time matching the cloud render.
-  //   w  = time (seconds since scene start)
-  cloudWindAndTime: vec4<f32>,
+  // xy = east/north cloud material displacement in metres; zw = reserved.
+  cloudDisplacementEnu: vec4<f32>,
   // cloudDensityShape:
   //   x = densityMultiplier (matches the cloud render's density scale
   //       so the shadow strength tracks the visible cloud thickness)
@@ -217,13 +212,10 @@ struct VolumetricFogParams {
   // instead of a flat grey.
   //
   // iblAmbient:
-  //   x = enable (0/1) — gate. When < 0.5 the scattering kernel takes the
-  //       existing constant branch byte-for-byte (parity default).
-  //   y = atmosphereThickness (m) — MUST match the value the transmittance
-  //       LUT was baked with (SkyAtmosphere ATMOSPHERE_THICKNESS = 111e3)
-  //       so the LUT `v = altitude / thickness` lookup is correct.
+  //   x = use atmosphere lighting and the directional ambient probe.
+  //   y = transmittance table altitude extent in metres.
   //   z = ambientScale — reuses `ambientStrength` as the brightness knob.
-  //   w = reserved.
+  //   w = directional sky disabled (0), display (1) or linear HDR (2).
   iblAmbient: vec4<f32>,
 
   // Blue-noise jitter for the integrate pass.
@@ -256,7 +248,7 @@ struct VolumetricFogParams {
   //   y = absorption — so the map's optical depth → transmittance matches the
   //       cloud render's exp(-depth·absorption).
   //   z = strength (0..1 darkening scale).
-  //   w = reserved.
+  //   w = use direct cloud transmission for light shafts.
   cloudShadowHiFi: vec4<f32>,
   // Sun-view clip matrix RELATIVE TO THE CAMERA (`worldToSunClip *
   // translate(camera)`, column-major) for the beer-shadow-map lookup. Identity
@@ -296,8 +288,10 @@ struct VolumetricFogParams {
   //       of the absolute density value. Thinner (higher-altitude) froxels scale
   //       down proportionally → gain ~1 there (no change), so MS only bites the
   //       dense core.
-  //   w = reserved.
+  //   w = published solar intensity after the eclipse, or -1 if unavailable.
   multiScatterPhase: vec4<f32>,
+  // Camera ECEF residual (m), then cloud-shell equatorial radius (m).
+  cloudShellRTE: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: VolumetricFogParams;
@@ -367,17 +361,17 @@ fn froxelWorldPosition(gid: vec3<u32>) -> vec3<f32> {
 // clamp the phase to a sane maximum. A fog mist only needs a gentle forward
 // bias; the raw glory-peak is not wanted here and would alias into fireflies
 // anyway at froxel resolution.
-fn henyeyGreenstein(cosTheta: f32, g: f32) -> f32 {
+fn henyeyGreensteinPeak(cosTheta: f32, g: f32, maxPeak: f32) -> f32 {
   let gc = clamp(g, -0.95, 0.95);
   let g2 = gc * gc;
-  // Physical minimum of the denominator is (1-|g|)² (at cosθ=1); never let
-  // it drop below that, and keep a small absolute floor for safety.
   let physMin = (1.0 - abs(gc)) * (1.0 - abs(gc));
   let denom = max(1.0 + g2 - 2.0 * gc * cosTheta, max(physMin, 1e-3));
   let phase = (1.0 - g2) / (4.0 * PI * pow(denom, 1.5));
-  // Clamp the phase so the forward peak can't dominate the in-scatter
-  // source radiance (energy-conserving fog wants a bounded source).
-  return min(phase, 4.0);
+  return min(phase, maxPeak);
+}
+
+fn henyeyGreenstein(cosTheta: f32, g: f32) -> f32 {
+  return henyeyGreensteinPeak(cosTheta, g, 4.0);
 }
 
 // Frostbite/Wrenninge energy-conserving MULTIPLE-SCATTERING octaves. Mirrors
@@ -584,6 +578,33 @@ fn sampleSunShadow(worldPos: vec3<f32>) -> f32 {
   return mix(darkness, 1.0, lit);
 }
 
+// The cloud march and the fog volume share the same oblate horizon.
+fn cloudShellAxes(height: f32) -> vec3<f32> {
+  let equatorial = u.cloudShellRTE.w;
+  return vec3<f32>(equatorial, equatorial, u.altitudeCurvature.w) + vec3<f32>(height);
+}
+
+fn fogCloudMidpointDistance(offsetFromCamera: vec3<f32>, sunDir: vec3<f32>, height: f32) -> f32 {
+  let axes = cloudShellAxes(height);
+  let roots = rayEllipsoidIntersectRTE(
+    sunDir, -u.cameraAndPlanet.xyz, -(u.cloudShellRTE.xyz + offsetFromCamera), axes,
+  );
+  return select(roots.y, roots.x, roots.x > 0.0);
+}
+
+// The sky and the beam share one scene-linear exposure. The display
+// composite rolls off bright in-scatter once the background is known.
+const FOG_LINEAR_EXPOSURE: f32 = 0.2;
+
+fn fogBeamTransmission(depth: f32, absorption: f32, shafts: bool) -> f32 {
+  let beam = exp(-depth * absorption);
+  return select(max(beam, 0.35), beam, shafts);
+}
+
+fn fogBeamScale(intensity: f32) -> f32 {
+  return select(1.0, intensity * FOG_LINEAR_EXPOSURE, intensity >= 0.0);
+}
+
 // Phase 6c — sample cloud-density along the sun ray at a single point
 // to approximate cloud extinction for the volumetric fog scattering
 // term. Cheap: 1 fbm sample per froxel. Returns 1.0 (fully lit) when:
@@ -605,7 +626,6 @@ fn sampleSunShadow(worldPos: vec3<f32>) -> f32 {
 // per-froxel cloud shape is much coarser than the screen-pixel cloud
 // render anyway, and reusing the local hash keeps the WGSL slim.
 fn sampleCloudShadow(
-  worldPos: vec3<f32>,
   offsetFromCamera: vec3<f32>,
   froxelBaseAltitude: f32,
 ) -> f32 {
@@ -630,14 +650,16 @@ fn sampleCloudShadow(
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
       return 1.0;
     }
+    let edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    let footprintFade = select(1.0, smoothstep(0.0, 0.12, edgeDist), godRaysMode);
     let opticalDepth = textureSampleLevel(
       cloudShadowMapTex, cloudShadowMapSampler, uv, 0.0).r;
     let absorption = u.cloudShadowHiFi.y;
     let strength = u.cloudShadowHiFi.z;
-    let minTrans = select(0.35, 0.02, godRaysMode);
-    let contrastScale = select(1.0, 2.25, godRaysMode);
-    let transmittance = max(exp(-opticalDepth * absorption * contrastScale), minTrans);
-    return mix(1.0, transmittance, clamp(strength, 0.0, 1.0));
+    // A partial opening transmits the same fraction of the beam to the
+    // air and the surface. Keep the legacy floor outside the shaft path.
+    let transmittance = fogBeamTransmission(opticalDepth, absorption, godRaysMode);
+    return mix(1.0, transmittance, clamp(strength, 0.0, 1.0) * footprintFade);
   }
 
   // NOTE: `enable` is a WGSL reserved keyword (used in `enable <ext>;`
@@ -658,36 +680,18 @@ fn sampleCloudShadow(
   }
 
   let sunDir = u.sunDirectionAndIntensity.xyz;
-  // Find t such that |worldPos + sunDir × t| = innerRadius + cloudLayerMid.
-  // For grazing sun angles the ray may never reach the layer in front
-  // of us — in that case `disc < 0` and we bail to fully-lit.
-  let innerRadius = u.cameraAndPlanet.w;
-  let cloudMid = innerRadius + 0.5 * (cloudLayerBottom + cloudLayerTop);
-  let b = dot(worldPos, sunDir);
-  let c = dot(worldPos, worldPos) - cloudMid * cloudMid;
-  let disc = b * b - c;
-  if (disc < 0.0) {
+  let midpointHeight = 0.5 * (cloudLayerBottom + cloudLayerTop);
+  let t = fogCloudMidpointDistance(offsetFromCamera, sunDir, midpointHeight);
+  if (t <= 0.0 || cloudLayerTop < cloudLayerBottom) {
     return 1.0;
   }
-  // Take the FORWARD intersection (along sun) — `−b + sqrt(disc)` is
-  // the far root, `−b − sqrt(disc)` is the near root. We want the
-  // smaller positive `t` so the sample point is the closest cloud-layer
-  // crossing along the sun direction.
-  let sqrtD = sqrt(disc);
-  let tNear = -b - sqrtD;
-  let tFar = -b + sqrtD;
-  let t = select(tFar, tNear, tNear > 0.0);
-  if (t <= 0.0) {
-    return 1.0;
-  }
-  let samplePos = worldPos + sunDir * t;
+  let samplePos = u.cameraAndPlanet.xyz +
+    (u.cloudShellRTE.xyz + (offsetFromCamera + sunDir * t));
 
-  // Wind-offset noise sample. Matches the cloud render's wind-drift so
-  // the cast shadows track the visible cloud motion.
-  let windDir2 = u.cloudWindAndTime.xy;
-  let windSpeed = u.cloudWindAndTime.z;
-  let timeS = u.cloudWindAndTime.w;
-  let windOffset = vec3<f32>(windDir2.x, 0.0, windDir2.y) * windSpeed * timeS;
+  // Sample the wind in the tangent frame at the sun ray's cloud-shell crossing.
+  let basis = cloudEnuBasis(samplePos);
+  let windOffset = basis.east * u.cloudDisplacementEnu.x +
+    basis.north * u.cloudDisplacementEnu.y;
   let noiseScale = u.cloudDensityShape.z;
   let p = (samplePos + windOffset) * noiseScale;
 
@@ -724,14 +728,8 @@ fn sampleCloudShadow(
   );
   density = density * u.cloudDensityShape.x;
 
-  // Height shaping: weaker shadow when sample lands above the layer
-  // top (sun ray exits cloud quickly) — gentler than the cloud render's
-  // anvil curve but cheap.
-  let altitudeAtSample = length(samplePos) - innerRadius;
+  // The selected intersection lies on the layer midpoint by construction.
   let layerThickness = max(cloudLayerTop - cloudLayerBottom, 1.0);
-  let inLayer = step(cloudLayerBottom, altitudeAtSample) *
-                step(altitudeAtSample, cloudLayerTop);
-  density = density * inLayer;
 
   // Beer-Lambert transmittance along the cloud-layer step.
   let absorption = u.cloudDensityShape.y;
@@ -813,22 +811,22 @@ fn evalFogSH(N: vec3<f32>) -> vec3<f32> {
   return max(c, vec3<f32>(0.0)) * fogSH.control.w;
 }
 
-// Sample the atmosphere TRANSMITTANCE LUT for the optical path from a
-// point at `altitude` (m above the inner radius) looking along `cosZenith`
-// (cos of the angle between the ray and local up) to the top of
-// atmosphere. Mirrors AtmosphereLUT.wgsl::computeTransmittance's UV layout
-// EXACTLY (and AerialPerspective.wgsl::sampleTransmittance):
-//   u = (cosZenith + 1) / 2 ,  v = altitude / thickness .
-// This is the warm-low / cool-high sky color the fog ambient picks up:
-// near the horizon at sunset the path-to-TOA transmittance is reddened
-// (blue scattered out), high up it stays bluer.
-fn sampleFogTransmittance(altitude: f32, cosZenith: f32) -> vec3<f32> {
-  let thickness = u.iblAmbient.y;
-  let uvx = clamp(cosZenith * 0.5 + 0.5, 0.0, 1.0);
-  let uvy = clamp(altitude / max(thickness, 1.0), 0.0, 1.0);
-  return textureSampleLevel(
-    fogTransmittanceLut, fogLutSampler, vec2<f32>(uvx, uvy), 0.0
-  ).rgb;
+// Sample the Sun table in the producer's altitude and zenith coordinates.
+// Below the tangent, the table stores the path to the ground. Keep the
+// lookup on the sky side even when only the upper limb is visible.
+fn sampleFogTransmittance(altitude: f32, cosZenith: f32, radius: f32) -> vec3<f32> {
+  let dims = vec2<f32>(textureDimensions(fogTransmittanceLut));
+  let thickness = max(u.iblAmbient.y, 1.0);
+  let v = clamp(altitude / thickness, 0.0, 1.0);
+  let lowRow = max(0.0, floor(v * dims.y - 0.5)) + 0.5;
+  let lowHeight = lowRow * thickness / dims.y;
+  let ratio = radius / (radius + lowHeight);
+  let tangent = -sqrt(max(0.0, 1.0 - ratio * ratio));
+  let firstSky = (ceil((tangent * 0.5 + 0.5) * dims.x - 0.5) + 0.5) / dims.x;
+  let uv = vec2<f32>(clamp(cosZenith * 0.5 + 0.5, firstSky, 1.0), v);
+  let sample = textureSampleLevel(fogTransmittanceLut, fogLutSampler, uv, 0.0);
+  // The placeholder passes all light. An allocated but unwritten table has zero alpha.
+  return select(vec3<f32>(1.0), clamp(sample.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), sample.a > 0.5);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1011,7 +1009,33 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
       froxDist * froxDist * (1.0 - froxCosG * froxCosG) * u.altitudeCurvature.x,
   );
   let froxBaseAlt = max(0.0, froxAltRaw - u.altitudeCurvature.z);
-  let cloudShadowFactor = sampleCloudShadow(worldPos, froxelOffset, froxBaseAlt);
+  let godRaysActive = u.cloudShadowHiFi.w > 0.5;
+  var cloudShadowFactor = sampleCloudShadow(froxelOffset, froxBaseAlt);
+  // With god rays on, integrate the cloud shadow over 4 blue-noise sub-slice
+  // taps so diagonal beams cross deep Z slices without stair-stepping.
+  if (godRaysActive && froxDist > 1.0e-3) {
+    let resZ = max(f32(u.resolution.z), 1.0);
+    let ignSub = select(
+      0.0,
+      (interleavedGradientNoise(f32(gid.x), f32(gid.y), u.temporal.y + f32(gid.z) * 1.618) - 0.5) * 0.18,
+      u.temporal.x > 0.5,
+    );
+    let subOffsets = array<f32, 3>(-0.36, -0.12, 0.28);
+    var subSum = cloudShadowFactor;
+    for (var st: i32 = 0; st < 3; st = st + 1) {
+      let kSub = clamp(f32(gid.z) + 0.5 + subOffsets[st] + ignSub, 0.05, resZ - 0.05);
+      let dSub = sliceToLinearDepth(kSub, resZ);
+      let offSub = viewDir * dSub;
+      let altRawSub = max(
+        0.0,
+        u.cameraAltitudeRTE.w + dSub * froxCosG +
+          dSub * dSub * (1.0 - froxCosG * froxCosG) * u.altitudeCurvature.x,
+      );
+      let altSub = max(0.0, altRawSub - u.altitudeCurvature.z);
+      subSum += sampleCloudShadow(offSub, altSub);
+    }
+    cloudShadowFactor = subSum * 0.25;
+  }
   let effectiveSunShadow = sunShadowFactor * cloudShadowFactor;
 
   // Decide once whether the multi-octave path runs.
@@ -1050,26 +1074,20 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (useMS) {
     sunMSGain = multiScatterFog(cosThetaSun, g, msOpticalDepth, msOctaves);
   }
-  // Opt-in crepuscular god-ray mode carves smooth ethereal diagonal shafts strictly
-  // through lit cloud gaps with dual-lobe aerosol phase while lowering extinction
-  // inside shadowed umbra so the ocean and its real cloud shadows stay crystal clear.
-  let godRaysActive = u.cloudShadowHiFi.w > 0.5;
-  let shaftContrast = select(effectiveSunShadow, smoothstep(0.22, 0.72, effectiveSunShadow), godRaysActive);
-  let grDualPhase = phaseSun * 0.48 + henyeyGreenstein(cosThetaSun, 0.52) * 0.52;
-  let effectivePhaseSun = select(
-    phaseSun,
-    min(grDualPhase * 18.0, 7.2),
-    godRaysActive,
-  );
-  let sunScatter = sunIntensity * effectivePhaseSun * shaftContrast * sunMSGain;
+  // Cloud shadows and the planet mask are independent. A high froxel can
+  // still see the Sun after it has set at the surface below.
+  let shaftContrast = effectiveSunShadow * fogBeamScale(u.multiScatterPhase.w);
+  let sunVisibility = cloudSunVisibility(worldPos, sunDir);
+  // With god rays on, a dual-lobe phase (g = 0.58 at 38 %, g = 0.84 at 62 %,
+  // forward peak 12.0) keeps both off-sun and low-sun shafts visible.
+  let grDualPhase =
+    henyeyGreensteinPeak(cosThetaSun, 0.84, 12.0) * 0.62 +
+    henyeyGreensteinPeak(cosThetaSun, 0.58, 12.0) * 0.38;
+  let effectivePhaseSun = select(phaseSun, grDualPhase * 2.85, godRaysActive);
+  let sunScatter = sunIntensity * sunVisibility * effectivePhaseSun * shaftContrast * sunMSGain;
 
-  // Moon contribution. The .w slot is already (phase × intensity), so
-  // a new moon (phase=0) zeroes the moon term naturally — no extra
-  // branch needed. Phase 5c does NOT sample a moon shadow map (the
-  // moon is dim enough that shadow precision wouldn't be visible);
-  // a future Phase 5e could add it if motivated. The moon has no shadow
-  // term, so the MS path passes occlusion = 1.0 (fully lit) — at octaves == 1
-  // that returns exactly `henyeyGreenstein(cosThetaMoon, g)` (parity).
+  // The Moon has nearly the same angular radius. Its intensity already
+  // includes the illuminated fraction. Terrain and cloud maps face the Sun.
   let moonDir = u.moonDirectionAndScale.xyz;
   let moonScale = u.moonDirectionAndScale.w;
   let cosThetaMoon = dot(viewDir, moonDir);
@@ -1078,182 +1096,32 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (useMS) {
     moonMSGain = multiScatterFog(cosThetaMoon, g, msOpticalDepth, msOctaves);
   }
-  let moonScatter = moonScale * phaseMoon * moonMSGain;
+  let moonVisibility = cloudSunVisibility(worldPos, moonDir);
+  let moonScatter = moonScale * moonVisibility * phaseMoon * moonMSGain;
 
-  // Phase 5c — ambient term. Without this, occlusion-cut shadow
-  // volumes become hard-edged + over-dark. The DEFAULT (parity) path uses
-  // a flat constant tinted by the fog albedo so shadowed froxels still
-  // receive a soft fill.
-  let ambientStrength = u.occlusion.y;
-  let ambientTerm = ambientStrength;
-
-  // ENERGY-CONSERVING SINGLE-SCATTER.
-  //
-  // This is the *source radiance* the slice would scatter toward the eye
-  // if it were fully opaque — it is DENSITY-INDEPENDENT (no `× density`
-  // factor here). The integrate pass turns this into the actual in-scatter
-  // contribution by weighting it with the slice's absorption fraction
-  // `(1 - exp(-σ·Δz))`, which is bounded to ≤ 1. That keeps the total
-  // accumulated in-scatter ≤ the source radiance (energy-conserving) and
-  // gives a smooth Beer-Lambert rolloff instead of the unbounded
-  // `density × thickness` accumulation that whited out over the long
-  // horizon path.
-  //
-  // Density is still packed in `.a` because the integrate pass needs it to
-  // compute the per-slice optical depth `σ·Δz`.
-  //
-  // When the opt-in flag is on, replace the flat-constant ambient with a
-  // sky-LUT / IBL ambient COLOR. The OFF path below is BYTE-IDENTICAL to the
-  // flat-ambient path (same scalar `ambientTerm`, same `albedo * (sunScatter +
-  // moonScatter + ambientTerm)` expression); the flag-on path takes a separate
-  // branch so the parity-default float arithmetic is untouched.
+  // Integration supplies the slice absorption. Keep source radiance
+  // independent of density, with the ambient probe separate from direct light.
   var sourceRadiance: vec3<f32>;
   if (u.iblAmbient.x < 0.5) {
-    sourceRadiance = albedo * (sunScatter + moonScatter + ambientTerm);
+    sourceRadiance = albedo * (sunScatter + moonScatter + u.occlusion.y);
   } else {
-    // ── Sky-LUT / IBL fog ambient ──
-    // 1) Reconstruct the froxel altitude (same RTE 2nd-order Taylor
-    //    expansion densityInjection uses — see cameraAltitudeRTE).
-    let camUp = u.cameraAltitudeRTE.xyz;
-    let camAlt = u.cameraAltitudeRTE.w;
-    let invDenom = u.altitudeCurvature.x;
-    let froxelOffset = worldPos - u.cameraAndPlanet.xyz;
-    let dLen = length(froxelOffset);
-    let cosGamma = select(
-      dot(froxelOffset, camUp) / max(dLen, 1e-6), 0.0, dLen < 1e-6
-    );
-    let altitude = max(
-      0.0,
-      camAlt + dLen * cosGamma
-        + dLen * dLen * (1.0 - cosGamma * cosGamma) * invDenom
-    );
-
-    // 2) Sky tint from the TRANSMITTANCE LUT along the SUN direction at this
-    //    altitude. cosZenith = dot(localUp, sunDir): at sunset the sun is
-    //    near the horizon (cosZenith ≈ 0 → long, reddened path) so the
-    //    ambient warms; at noon (cosZenith ≈ 1 → short white path) it stays
-    //    neutral. The result tracks time of day. Scaled by sun intensity so
-    //    night fog isn't lit by a stale daytime tint.
-    let cosSunZenith = dot(camUp, sunDir);
-    let skyTint = sampleFogTransmittance(altitude, cosSunZenith)
-                  * max(sunIntensity, 0.0);
-
-    // 3) Cool zenith ambient from the SH-L2 irradiance probe evaluated
-    //    along local up. Zero when the SH buffer is a placeholder
-    //    (control.w == 0) → transmittance-only ambient in that case.
-    let shAmbient = evalFogSH(camUp);
-
-    // 4) Blend: Hillaire sky-view transmittance × ambient-probe SH. The
-    //    skyTint carries the low-warm / high-cool gradient; the SH adds the
-    //    directional zenith fill. Both scaled by `ambientStrength` (the same
-    //    knob the constant path uses) so brightness stays user-controllable.
-    //    Bounded by the same implicit energy budget — skyTint <= 1 and the
-    //    SH ambient is clamped non-negative, so the source radiance can't
-    //    blow out.
-    let ambientScale = u.iblAmbient.z;
-    let iblAmbientColor = (skyTint + shAmbient) * ambientScale;
-    let sunTint = select(vec3<f32>(1.0), clamp(skyTint / max(sunIntensity, 1e-4) * 1.45, vec3<f32>(0.35), vec3<f32>(1.35)), godRaysActive);
-    sourceRadiance =
-      albedo * (sunScatter * sunTint + moonScatter) + albedo * iblAmbientColor;
+    let axes = cloudShellAxes(0.0);
+    let scaled = worldPos / axes;
+    let localUp = normalize(scaled / axes);
+    let altitude = max(0.0, (length(scaled) - 1.0) * axes.z);
+    let transmission = sampleFogTransmittance(altitude, dot(localUp, sunDir), axes.x);
+    let skyTint = transmission * (sunVisibility * max(sunIntensity, 0.0));
+    let ambShadowGate = select(1.0, 0.08 + 0.92 * effectiveSunShadow, godRaysActive);
+    let ambient = (skyTint + evalFogSH(localUp)) * u.iblAmbient.z * ambShadowGate;
+    sourceRadiance = albedo * (sunScatter * transmission + moonScatter + ambient);
   }
 
-  let outDensity = select(density, density * mix(0.012, 1.0, shaftContrast), godRaysActive);
+  // A shadow changes illumination. Extinction belongs to the air itself.
   textureStore(
     scatteringOut,
     vec3<i32>(gid),
-    vec4<f32>(sourceRadiance, outDensity),
+    vec4<f32>(sourceRadiance, density),
   );
-}
-
-// ─────────────────────────────────────────────────────────────────────
-// Pass 3 — Front-to-back integration
-// ─────────────────────────────────────────────────────────────────────
-
-// Single thread per (x, y), serial walk over z. Dispatched as
-// (ceil(W/8), ceil(H/8), 1) — note z=1 unlike the other two passes.
-@compute @workgroup_size(8, 8, 1)
-fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= u.resolution.x || gid.y >= u.resolution.y) {
-    return;
-  }
-
-  let res = vec3<f32>(u.resolution.xyz);
-  let depthCount = u.resolution.z;
-
-  var accumScattered = vec3<f32>(0.0);
-  var transmittance = 1.0;
-
-  // Per-(pixel, frame) blue-noise slice-depth jitter. When the temporal flag is
-  // OFF, `jitterPhase` is exactly 0.0 so the depth slicing below is
-  // byte-identical to the non-jittered path. When ON, each frame offsets every
-  // slice's sampled depth by a fractional [-0.5, 0.5) sub-slice amount, so
-  // successive jittered marches sample different points along the ray; the
-  // temporal resolve pass accumulates them into a clean,
-  // high-effective-sample-count volume (the grazing-ray cap is lifted because a
-  // single frame no longer has to resolve the whole march).
-  var jitterPhase = 0.0;
-  if (u.temporal.x > 0.5) {
-    let ign = interleavedGradientNoise(
-      f32(gid.x), f32(gid.y), u.temporal.y
-    );
-    jitterPhase = ign - 0.5;
-  }
-
-  // Pre-compute the previous slice's depth so we can take the slice
-  // thickness for extinction. The first slice spans (near, depth(1)).
-  // The jitter shifts the slice boundaries coherently so the per-slice
-  // thickness stays positive and the march still covers (near, far).
-  var prevDepth = sliceToLinearDepth(jitterPhase, res.z);
-
-  for (var k: u32 = 0u; k < depthCount; k = k + 1u) {
-    let coord = vec3<i32>(i32(gid.x), i32(gid.y), i32(k));
-    let s = textureLoad(scatteringIn, coord);
-    // `sourceRadiance` is the DENSITY-INDEPENDENT in-scatter source the
-    // scattering pass wrote (albedo × phase-weighted light + ambient).
-    let sourceRadiance = s.rgb;
-    let density = s.a;
-
-    let curDepth = sliceToLinearDepth(f32(k) + 1.0 + jitterPhase, res.z);
-    let sliceThickness = max(curDepth - prevDepth, 0.0);
-    prevDepth = curDepth;
-
-    // ENERGY-CONSERVING SINGLE-SCATTER.
-    //
-    // Optical depth of this slice and its Beer-Lambert transmittance:
-    //   tau               = σ_t · Δz
-    //   sliceTransmittance = exp(-tau)
-    //
-    // The analytic transmittance-weighted in-scatter integral over the
-    // slice is `sourceRadiance · (1 - sliceTransmittance)` — the fraction
-    // of light the slice absorbs is exactly the fraction it scatters back
-    // toward the eye (albedo folded into `sourceRadiance`). This is
-    // BOUNDED to ≤ sourceRadiance per slice, so accumulating it across the
-    // whole march can never exceed the source radiance no matter how long
-    // the low-altitude horizon path is. That replaces the prior unbounded
-    // `sourceRadiance · density · Δz` term that blew past the 1.0 display
-    // clamp across a <1.2× density window (the whiteout cliff).
-    let tau = max(density * sliceThickness, 0.0);
-    // `temporal.z` is the lean-resolve lane. Clear, every slice is
-    // integrated; set, a slice of negligible optical depth is skipped.
-    if (u.temporal.z < 0.5 || tau > 1.0e-5) {
-      let sliceTransmittance = exp(-tau);
-      let inscatter = sourceRadiance * (1.0 - sliceTransmittance);
-
-      // Front-to-back: weight each slice's in-scatter by the transmittance
-      // accumulated from the camera up to this slice, then attenuate the
-      // running transmittance by this slice. `transmittance` is the SAME
-      // energy-conserving product the composite multiplies the scene color
-      // by, so opacity and in-scatter color stay consistent.
-      accumScattered = accumScattered + transmittance * inscatter;
-      transmittance = transmittance * sliceTransmittance;
-    }
-
-    textureStore(
-      integratedOut,
-      coord,
-      vec4<f32>(accumScattered, transmittance),
-    );
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────

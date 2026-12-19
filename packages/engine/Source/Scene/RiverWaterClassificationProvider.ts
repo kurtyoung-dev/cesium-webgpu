@@ -192,6 +192,44 @@ export class RiverWaterClassificationProvider implements WaterClassificationProv
     return this._ready;
   }
 
+  /** Read-only access to the parsed downhill-oriented NE1R river polylines. */
+  get rivers(): readonly RiverPolyline[] {
+    return this._rivers;
+  }
+
+  /**
+   * Returns all river polylines whose padded geographic bounding box overlaps
+   * `rectangle`, backed by the shared equirectangular spatial grid.
+   */
+  queryRivers(rectangle: GeographicRectangle): RiverPolyline[] {
+    if (!this._ready || !this._spatialGrid) {
+      return [];
+    }
+    if (
+      rectangle.east < this._west ||
+      rectangle.west > this._east ||
+      rectangle.north < this._south ||
+      rectangle.south > this._north
+    ) {
+      return [];
+    }
+    const rivers = this._rivers;
+    const candidateIndices = this._spatialGrid.query(rectangle);
+    const hits: RiverPolyline[] = [];
+    for (let i = 0; i < candidateIndices.length; i++) {
+      const r = rivers[candidateIndices[i]];
+      if (
+        rectangle.east >= r.west &&
+        rectangle.west <= r.east &&
+        rectangle.north >= r.south &&
+        rectangle.south <= r.north
+      ) {
+        hits.push(r);
+      }
+    }
+    return hits;
+  }
+
   intersectsRectangle(rectangle: GeographicRectangle): boolean {
     if (!this._ready || !this._spatialGrid) {
       return false;

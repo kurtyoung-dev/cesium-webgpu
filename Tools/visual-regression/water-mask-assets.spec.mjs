@@ -160,6 +160,17 @@ function parseGbt1(buf) {
   return { width, height };
 }
 
+function parseObt1(buf) {
+  const r = reader(buf);
+  if (r.u32() !== 0x3154424f) throw new Error("not OBT1");
+  const width = r.u16();
+  const height = r.u16();
+  r.u32();
+  r.skip(width * height * 4);
+  r.done();
+  return { width, height };
+}
+
 function parseCwt1(buf) {
   const r = reader(buf);
   if (r.u32() !== 0x31545743) throw new Error("not CWT1");
@@ -193,6 +204,7 @@ const PARSERS = {
   "ne10mLakes.bin": parseLwm2,
   "ne10mRivers.bin": parseNe1r,
   "globalBathymetryTensor.bin": parseGbt1,
+  "globalOceanBasinTensor.bin": parseObt1,
   "globalHydrographyTileArchive.bin": parseCwt1,
 };
 
@@ -250,6 +262,10 @@ test("1. D3: every shipped binary parses to exactly its end of file, with the pi
   const tensor = parseGbt1(readBin("globalBathymetryTensor.bin"));
   assert.equal(tensor.width, PINNED.tensorWidth);
   assert.equal(tensor.height, PINNED.tensorHeight);
+
+  const basin = parseObt1(readBin("globalOceanBasinTensor.bin"));
+  assert.equal(basin.width, PINNED.tensorWidth);
+  assert.equal(basin.height, PINNED.tensorHeight);
 
   if (names.includes("globalHydrographyTileArchive.bin")) {
     assert.equal(

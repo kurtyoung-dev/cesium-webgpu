@@ -7,6 +7,11 @@
  */
 
 /// <reference types="@webgpu/types" />
+import {
+  CLOUD_AIR_LIGHT_OFFSET,
+  readPublishedAtmosphereParams,
+} from "./WebGPUCloudAirLight.js";
+import { isHeavyCloudComputeFrame } from "./WebGPUFastClockBudget.js";
 import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 
 import { Matrix4 } from "@cesium/core";
@@ -17,6 +22,8 @@ import {
   groundFogReferenceAltitude,
 } from "./WebGPUGroundFogBand.js";
 import {
+  CLOUD_SHADOW_WGS84_A,
+  CLOUD_SHADOW_WGS84_B,
   type CloudShadowFrame,
   writeCloudShadowViewProjectionRelativeToEye,
 } from "./WebGPUCloudShadowFrame.js";
@@ -30,6 +37,33 @@ import {
 
 const _scratchVP = new Matrix4();
 const _scratchInvVP = new Matrix4();
+const _scratchReprojection = new Matrix4();
+
+// Test the old screen coordinates of the new frustum corners. A turn in
+// place, roll, zoom or off-center shift moves fog even at zero translation.
+function fogViewMatches(
+  history: Matrix4,
+  inverse: Matrix4,
+  width: number,
+  height: number,
+): boolean {
+  const m = Matrix4.multiply(history, inverse, _scratchReprojection);
+  for (let y = -1; y <= 1; y += 2) {
+    for (let x = -1; x <= 1; x += 2) {
+      const w = m[3] * x + m[7] * y + m[11] * 0.5 + m[15];
+      if (!(w > 0.0)) {
+        return false;
+      }
+      const dx = (m[0] * x + m[4] * y + m[8] * 0.5 + m[12]) / w - x;
+      const dy = (m[1] * x + m[5] * y + m[9] * 0.5 + m[13]) / w - y;
+      // NDC spans two units. Limit reuse to half a fog texel.
+      if (!(dx * dx * width * width + dy * dy * height * height <= 1.0)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 export const VOLUMETRIC_FOG_SLEEP_HEIGHT_M = 85000.0;
 export const VOLUMETRIC_FOG_WAKE_HEIGHT_M = 65000.0;
@@ -41,6 +75,12 @@ export interface VolumetricFogUpdateState {
   sleeping: boolean;
   prevCameraWC?: { x: number; y: number; z: number } | null;
   lastFroxelComputeFrame?: number;
+  historyVP?: Matrix4;
+  historySkyRevision?: number;
+  historyShadowKey?: string;
+  historyManagedClouds?: boolean;
+  historyWindEast?: number;
+  historyWindNorth?: number;
 }
 
 /**
@@ -101,7 +141,8 @@ export function packAndDispatchVolumetricFogUpdate(
   r.paramsU32[2] = r.depth;
   r.paramsU32[3] = 0;
 
-  r.paramsData[4] = frameState.camera?.frustum?.near ?? 1.0;
+  const cameraNear = frameState.camera?.frustum?.near ?? 1.0;
+  r.paramsData[4] = cameraNear;
   const froxelMaxDistance = vf?.maxDistance ?? 50000;
   r.paramsData[5] = froxelMaxDistance;
   r.paramsData[6] = fogMasterOn ? (vf?.density ?? 1.0) : 0.0;
@@ -114,24 +155,46 @@ export function packAndDispatchVolumetricFogUpdate(
   r.paramsData[11] = vf?.fogAnisotropy ?? 0.3;
 
   const camera = frameState.camera;
-  let invVP: ArrayLike<number> | undefined =
-    context.uniformState?.inverseViewProjection;
-  if (!invVP && camera) {
+  // Density and history both unproject two points and subtract them. Keep
+  // both points relative to the eye before truncating either to f32.
+  const viewVP = _scratchVP;
+  const relative = context.uniformState?.viewProjectionRelativeToEye;
+  if (relative) {
+    for (let i = 0; i < 16; i++) {
+      viewVP[i] = relative[i];
+    }
+  } else if (camera && context.uniformState?.inverseViewProjection) {
+    // Some contexts expose only the combined inverse. Recover the view
+    // origin from its matching view, then fold it into the clip transform.
+    const eye = Matrix4.inverseTransformation(camera.viewMatrix, _scratchInvVP);
+    Matrix4.inverse(context.uniformState.inverseViewProjection, viewVP);
+    for (let row = 0; row < 4; row++) {
+      viewVP[12 + row] +=
+        viewVP[row] * eye[12] +
+        viewVP[4 + row] * eye[13] +
+        viewVP[8 + row] * eye[14];
+    }
+  } else if (camera) {
     const projection =
       camera.frustum.getProjectionMatrix?.(context.clipSpaceConvention) ??
       camera.frustum.projectionMatrix;
-    Matrix4.multiply(projection, camera.viewMatrix, _scratchVP);
-    Matrix4.inverse(_scratchVP, _scratchInvVP);
-    invVP = _scratchInvVP;
-  }
-  if (invVP) {
+    const view = _scratchInvVP;
     for (let i = 0; i < 16; i++) {
-      r.paramsData[12 + i] = invVP[i];
+      view[i] = camera.viewMatrix[i];
     }
+    view[12] = view[13] = view[14] = 0;
+    Matrix4.multiply(projection, view, viewVP);
   } else {
-    for (let i = 0; i < 16; i++) {
-      r.paramsData[12 + i] = i % 5 === 0 ? 1.0 : 0.0;
-    }
+    Matrix4.clone(Matrix4.IDENTITY, viewVP);
+  }
+  const invVP = Matrix4.inverse(viewVP, _scratchInvVP);
+  // Map clip depth 1 to an interior point. Infinite-far projections have
+  // w = 0 at that endpoint. Both ray probes keep the same x/y and order.
+  for (let i = 8; i < 12; i++) {
+    invVP[i] *= 0.5;
+  }
+  for (let i = 0; i < 16; i++) {
+    r.paramsData[12 + i] = invVP[i];
   }
 
   const shadowMaps = frameState.shadowMaps;
@@ -234,7 +297,21 @@ export function packAndDispatchVolumetricFogUpdate(
       0.0,
     );
   }
-  r.paramsData[71] = 0.0;
+  // The cloud march uses WGS84 axes. Other globe figures retain the fog
+  // proxy's inscribed sphere, including when the shortest axis is y.
+  const cloudShellRadii =
+    globeEllipsoid?.radii ??
+    (scene?.globe && (scene.globe.ellipsoid?.radii ?? scene.ellipsoid?.radii));
+  const customCloudRadius =
+    cloudShellRadii &&
+    (cloudShellRadii.x !== CLOUD_SHADOW_WGS84_A ||
+      cloudShellRadii.y !== CLOUD_SHADOW_WGS84_A ||
+      cloudShellRadii.z !== CLOUD_SHADOW_WGS84_B)
+      ? globeEllipsoid
+        ? innerRadius
+        : Math.min(cloudShellRadii.x, cloudShellRadii.y, cloudShellRadii.z)
+      : undefined;
+  r.paramsData[71] = customCloudRadius ?? CLOUD_SHADOW_WGS84_B;
 
   const sunDir = frameState.sunDirectionWC;
   r.paramsData[48] = sunDir?.x ?? 0;
@@ -274,6 +351,7 @@ export function packAndDispatchVolumetricFogUpdate(
     scene as unknown as {
       globe?: {
         defaultCloudCollection?: {
+          show?: boolean;
           renderMode?: number;
           volumetric?: {
             enabled?: boolean;
@@ -286,7 +364,9 @@ export function packAndDispatchVolumetricFogUpdate(
       };
     }
   ).globe?.defaultCloudCollection;
-  const vol = volColl?.volumetric;
+  // Treat a hidden collection as absent for all managed fog inputs,
+  // including the layer bounds and density used by the fallback.
+  const vol = volColl?.show === false ? undefined : volColl?.volumetric;
   const cloudsEnabled =
     volColl?.renderMode === 1 &&
     vol?.enabled === true &&
@@ -297,35 +377,32 @@ export function packAndDispatchVolumetricFogUpdate(
   r.paramsData[74] = vol?.cloudLayerTop ?? 4000;
   r.paramsData[75] = vol?.cloudCoverage ?? 0.5;
 
-  const weather = ac?.weather as
-    | {
-        windDirection?: { x: number; y: number; z: number };
-        windSpeed?: number;
-      }
-    | undefined;
-  const wd = weather?.windDirection;
-  r.paramsData[76] = wd?.x ?? 0;
-  r.paramsData[77] = wd?.z ?? 0;
-  r.paramsData[78] = weather?.windSpeed ?? 0;
-  const julianTime = (
-    frameState.time as unknown as
-      | {
-          getValue?: () => { dayNumber?: number; secondsOfDay?: number };
-        }
-      | undefined
-  )?.getValue?.();
-  // Rebase Julian time in f64 modulo one day so f32 wind offsets retain sub-ms
-  // precision instead of blowing up at ~2.13e11 seconds.
-  const julianDayMod = (((julianTime?.dayNumber ?? 0) % 10) + 10) % 10;
-  const elapsedSecondsF64 =
-    (julianDayMod * 86400.0 + (julianTime?.secondsOfDay ?? 0)) % 86400.0;
-  r.paramsData[79] = elapsedSecondsF64;
+  // An absent scalar motion sample leaves the enabled proxy stationary.
+  const wind = context._cloudCache?.scalarWind;
+  const currentWind =
+    wind?.frame !== undefined && wind.frame === frameState.frameNumber;
+  r.paramsData[76] = currentWind ? wind.east : 0;
+  r.paramsData[77] = currentWind ? wind.north : 0;
+  r.paramsData[78] = 0;
+  r.paramsData[79] = 0;
 
   r.paramsData[80] = vol?.cloudDensity ?? 0.3;
   r.paramsData[81] = 0.04;
   r.paramsData[82] = 0.0003;
   // Opt-in in-cloud / storm camera immersion vapor strength (0.0 when cloudGodRays is off).
   const cloudGodRaysRequested = vf?.cloudGodRays === true;
+  // Push froxelNear out to 180 m strictly when cloudGodRaysRequested
+  // (without groundFog) so all 96 log-Z slices resolve 180 m..36 km shafts instead
+  // of wasting 50% of depth slices in the first 190 m. Synchronized identically
+  // across paramsData[4], temporalUniformData[40], and compositeUniformData[24].
+  const froxelNear =
+    cloudGodRaysRequested && !groundFogActive
+      ? Math.min(
+          Math.max(cameraNear, 180.0),
+          Math.max(froxelMaxDistance * 0.25, cameraNear),
+        )
+      : cameraNear;
+  r.paramsData[4] = froxelNear;
   let cameraCloudVapor = 0.0;
   if (cloudGodRaysRequested && cloudsEnabled) {
     const camHeight = camera?.positionCartographic?.height ?? cameraAltitude;
@@ -369,16 +446,28 @@ export function packAndDispatchVolumetricFogUpdate(
 
   const iblAmbientEnabled = vf?.iblAmbient === true;
   let realTransmittanceView: GPUTextureView | null = null;
+  let skyView: GPUTextureView | undefined;
+  let skyViewRevision: number | undefined;
   if (iblAmbientEnabled) {
     const perfMgr = (
       context as unknown as {
         performanceManager?: {
+          getAtmosphereExtendedLUTViews?: () => {
+            skyViewView: GPUTextureView;
+            skyViewReady: boolean;
+            skyViewRevision?: number;
+          } | null;
           ensureAtmosphereLUTResources?: (d: GPUDevice) => {
             transmittanceView?: GPUTextureView;
           } | null;
         };
       }
     ).performanceManager;
+    const views = perfMgr?.getAtmosphereExtendedLUTViews?.();
+    if (views?.skyViewReady && cloudGodRaysRequested) {
+      skyView = views.skyViewView;
+      skyViewRevision = views.skyViewRevision;
+    }
     if (perfMgr?.ensureAtmosphereLUTResources) {
       const res = perfMgr.ensureAtmosphereLUTResources(device);
       if (res?.transmittanceView) {
@@ -397,10 +486,14 @@ export function packAndDispatchVolumetricFogUpdate(
       realShBuffer = envManager._webgpuSHBuffer;
     }
   }
+  const published = realTransmittanceView
+    ? readPublishedAtmosphereParams(context)
+    : undefined;
+  const thickness = published ? published[1] - published[0] : 0;
   r.paramsData[88] = iblAmbientEnabled ? 1.0 : 0.0;
-  r.paramsData[89] = 111000.0;
+  r.paramsData[89] =
+    Number.isFinite(thickness) && thickness > 0 ? thickness : 111000.0;
   r.paramsData[90] = ambientStrengthValue;
-  r.paramsData[91] = 0.0;
 
   const temporalEnabled = vf?.temporal === true;
   r.paramsData[92] = temporalEnabled ? 1.0 : 0.0;
@@ -417,6 +510,8 @@ export function packAndDispatchVolumetricFogUpdate(
   const cloudCacheForFog = (
     frameState.context as unknown as {
       _cloudCache?: {
+        linearHdrActive?: boolean;
+        uniformData?: Float32Array;
         shadowActive?: boolean;
         shadowView?: GPUTextureView | null;
         shadowAbsorption?: number;
@@ -424,50 +519,120 @@ export function packAndDispatchVolumetricFogUpdate(
         shadowFrame?: CloudShadowFrame;
         weatherDispatchedFrame?: number;
         shadowRenderedFrame?: number;
+        shadowLastRenderKey?: string;
+        shadowSize?: number;
       };
     }
   )?._cloudCache;
-  // When opt-in temporal crepuscular god rays are already warmed and camera
-  // motion is smooth, pace 3D froxel compute to 15 Hz (every 4th frame) and
-  // avoid colliding with synoptic weather or cloud-shadow GPU passes (with a
-  // 6-frame ceiling); composite() still blends the filtered volume at 60 Hz.
-  const prevCamFog = state.prevCameraWC;
-  const fogCamMoveSq = prevCamFog
-    ? (cx - prevCamFog.x) * (cx - prevCamFog.x) +
-      (cy - prevCamFog.y) * (cy - prevCamFog.y) +
-      (cz - prevCamFog.z) * (cz - prevCamFog.z)
-    : Infinity;
-  const fnNum = frameState.frameNumber;
-  const hasFrameNum = typeof fnNum === "number";
-  const fogWeatherBusy =
-    hasFrameNum && cloudCacheForFog?.weatherDispatchedFrame === fnNum;
-  const fogShadowBusy =
-    hasFrameNum && cloudCacheForFog?.shadowRenderedFrame === fnNum;
-  const framesSinceFog =
-    hasFrameNum && typeof state.lastFroxelComputeFrame === "number"
-      ? fnNum - state.lastFroxelComputeFrame
-      : 999;
-  if (
-    temporalEnabled &&
-    cloudGodRaysRequested &&
-    r.temporalHistoryAllocated &&
-    !r.temporalFirstFrame &&
-    fogCamMoveSq < 2500.0 &&
-    hasFrameNum &&
-    (framesSinceFog < 4 ||
-      ((fogWeatherBusy || fogShadowBusy) && framesSinceFog < 6))
-  ) {
-    state.temporalResolvedThisFrame = true;
-    return;
-  }
-  if (hasFrameNum) {
-    state.lastFroxelComputeFrame = fnNum;
-  }
   const cloudShadowHiFiOn =
     vf?.cloudShadowHiFi === true &&
     cloudCacheForFog?.shadowActive === true &&
     !!cloudCacheForFog.shadowView &&
     cloudCacheForFog.shadowFrame?.valid === true;
+  const directionalSky = cloudShadowHiFiOn ? skyView : undefined;
+  const skyMode = directionalSky
+    ? cloudCacheForFog?.linearHdrActive
+      ? 2
+      : 1
+    : 0;
+  const boundSky = directionalSky ?? r.iblTransmittancePlaceholderView;
+  // The cloud frame already resolved the baked Sun, light switch and
+  // eclipse. A missing bake must keep the original unit-light fallback.
+  const airLight = directionalSky ? cloudCacheForFog?.uniformData : undefined;
+  const flux =
+    airLight?.[CLOUD_AIR_LIGHT_OFFSET + 13] === 1
+      ? airLight[CLOUD_AIR_LIGHT_OFFSET + 12]
+      : -1;
+  const beamIntensity = Number.isFinite(flux) && flux >= 0 ? flux : -1;
+  // A new sky or shadow can be written into the same texture view.
+  // Cascades update separately. Fog samples the single sun-view map.
+  const skyRevision = directionalSky ? skyViewRevision : undefined;
+  const shadowKey = cloudShadowHiFiOn
+    ? cloudCacheForFog?.shadowLastRenderKey
+    : undefined;
+  const shadowChanged = state.historyShadowKey !== shadowKey;
+  const desiredBeerShadowView = cloudShadowHiFiOn
+    ? cloudCacheForFog!.shadowView!
+    : r.beerShadowPlaceholderView;
+  const shadowReplaced =
+    r.scatteringBoundBeerShadowView !== desiredBeerShadowView;
+  // Refresh small shadow movements without throwing away the jitter history.
+  // A seek larger than a shadow texel invalidates the old illumination.
+  const shadowSize = cloudCacheForFog?.shadowSize ?? 0;
+  const shadowTexel =
+    shadowSize > 0
+      ? (2 * (cloudCacheForFog?.shadowFrame?.halfExtent ?? 0)) / shadowSize
+      : Infinity;
+  const windShift =
+    currentWind &&
+    shadowChanged &&
+    state.historyWindEast !== undefined &&
+    state.historyWindNorth !== undefined
+      ? Math.hypot(
+          wind.east - state.historyWindEast,
+          wind.north - state.historyWindNorth,
+        )
+      : 0;
+  const fogNowMs =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
+  const windShiftThrottle = state as { lastWindInvalidateMs?: number };
+  const windShiftInvalidated =
+    windShift > shadowTexel &&
+    (windShiftThrottle.lastWindInvalidateMs === undefined ||
+      fogNowMs - windShiftThrottle.lastWindInvalidateMs >= 50.0);
+  if (windShiftInvalidated) {
+    windShiftThrottle.lastWindInvalidateMs = fogNowMs;
+  }
+  // A previous dispatch can contain fallback shadows or immersion vapor
+  // even when neither frame has a high fidelity shadow texture.
+  const sameLighting =
+    state.historyManagedClouds === cloudsEnabled &&
+    r.integrateBoundSkyView === boundSky &&
+    r.paramsData[91] === skyMode &&
+    state.historySkyRevision === skyRevision &&
+    r.paramsData[123] === beamIntensity &&
+    !shadowReplaced &&
+    !windShiftInvalidated;
+  r.paramsData[91] = skyMode;
+
+  // A history sample and its view belong to the same fog dispatch. The
+  // scene may have presented several intermediate frames since that write.
+  const prevCamFog = state.prevCameraWC;
+  const fnNum = frameState.frameNumber;
+  const hasFrameNum = typeof fnNum === "number";
+  const age =
+    hasFrameNum && state.lastFroxelComputeFrame !== undefined
+      ? fnNum - state.lastFroxelComputeFrame
+      : Infinity;
+  const heavy = isHeavyCloudComputeFrame(context, fnNum);
+  const busy =
+    cloudCacheForFog?.weatherDispatchedFrame === fnNum ||
+    cloudCacheForFog?.shadowRenderedFrame === fnNum;
+  const paced = cloudGodRaysRequested && age < (busy ? 6 : 4);
+  const historyValid =
+    temporalEnabled &&
+    sameLighting &&
+    r.temporalHistoryAllocated &&
+    !r.temporalFirstFrame &&
+    state.historyVP !== undefined &&
+    r.temporalUniformData[40] === r.paramsData[4] &&
+    r.temporalUniformData[41] === r.paramsData[5] &&
+    r.temporalUniformData[39] === r.paramsData[63];
+  if (
+    historyValid &&
+    !shadowChanged &&
+    state.historyVP &&
+    prevCamFog &&
+    age >= 0 &&
+    age < 6 &&
+    (heavy || paced) &&
+    Math.hypot(cx - prevCamFog.x, cy - prevCamFog.y, cz - prevCamFog.z) <
+      (heavy ? 120.0 : 50.0) &&
+    fogViewMatches(state.historyVP, invVP, r.width, r.height)
+  ) {
+    state.temporalResolvedThisFrame = true;
+    return;
+  }
   r.paramsData[96] = cloudShadowHiFiOn ? 1.0 : 0.0;
   r.paramsData[97] = cloudCacheForFog?.shadowAbsorption ?? 0.04;
   r.paramsData[98] = cloudCacheForFog?.shadowStrength ?? 1.0;
@@ -486,10 +651,6 @@ export function packAndDispatchVolumetricFogUpdate(
       r.paramsData[100 + i] = i % 5 === 0 ? 1.0 : 0.0;
     }
   }
-  const desiredBeerShadowView = cloudShadowHiFiOn
-    ? cloudCacheForFog!.shadowView!
-    : r.beerShadowPlaceholderView;
-
   const multiScatterEnabled = vf?.multiScatter === true;
   const rawOctaves =
     typeof vf?.msOctaves === "number" ? Math.round(vf.msOctaves) : 1;
@@ -509,8 +670,28 @@ export function packAndDispatchVolumetricFogUpdate(
     1e-4,
   );
   r.paramsData[122] = 3.0 / msBaseDensity;
-  r.paramsData[123] = 0.0;
+  r.paramsData[123] = beamIntensity;
 
+  // Preserve the camera residual for the froxel-to-sun shell intersection.
+  r.paramsData[124] = cx - r.paramsData[44];
+  r.paramsData[125] = cy - r.paramsData[45];
+  r.paramsData[126] = cz - r.paramsData[46];
+  r.paramsData[127] = customCloudRadius ?? CLOUD_SHADOW_WGS84_A;
+
+  if (r.integrateBindGroup === null || r.integrateBoundSkyView !== boundSky) {
+    r.integrateBindGroup = device.createBindGroup({
+      label: "VolumetricFog_IntegrateBindGroup",
+      layout: r.integrateBindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: r.paramsBuffer } },
+        { binding: 4, resource: r.scatteringView },
+        { binding: 5, resource: r.integratedView },
+        { binding: 9, resource: r.iblLutSampler },
+        { binding: 13, resource: boundSky },
+      ],
+    });
+    r.integrateBoundSkyView = boundSky;
+  }
   const desiredShadowView = realShadowView ?? r.shadowPlaceholderView;
   const desiredTransmittanceView =
     realTransmittanceView ?? r.iblTransmittancePlaceholderView;
@@ -611,42 +792,14 @@ export function packAndDispatchVolumetricFogUpdate(
     const writeStorageView = r.temporalHistoryStorageView[writeIdx];
     if (readSampleView && writeStorageView) {
       const td = r.temporalUniformData;
-      const us = (
-        context as unknown as {
-          uniformState?: { previousViewProjection?: ArrayLike<number> };
-        }
-      ).uniformState;
       const prevCam = state.prevCameraWC;
       const prevCx = prevCam?.x ?? cx;
       const prevCy = prevCam?.y ?? cy;
       const prevCz = prevCam?.z ?? cz;
-      const prevVP = us?.previousViewProjection;
-      if (prevVP) {
-        // Fold prevVP * vec4(prevCameraWC, 1.0) into column 3 in f64 so the
-        // compute pass operates purely on small camera-relative f32 offsets.
-        for (let i = 0; i < 12; i++) {
-          td[i] = prevVP[i];
-        }
-        for (let row = 0; row < 4; row++) {
-          td[12 + row] =
-            prevVP[row] * prevCx +
-            prevVP[4 + row] * prevCy +
-            prevVP[8 + row] * prevCz +
-            prevVP[12 + row];
-        }
-      } else {
-        for (let i = 0; i < 16; i++) {
-          td[i] = i % 5 === 0 ? 1.0 : 0.0;
-        }
-      }
-      if (invVP) {
-        for (let i = 0; i < 16; i++) {
-          td[16 + i] = invVP[i];
-        }
-      } else {
-        for (let i = 0; i < 16; i++) {
-          td[16 + i] = i % 5 === 0 ? 1.0 : 0.0;
-        }
+      const prevVP = state.historyVP ?? viewVP;
+      for (let i = 0; i < 16; i++) {
+        td[i] = prevVP[i];
+        td[16 + i] = invVP[i];
       }
       td[32] = cx;
       td[33] = cy;
@@ -656,10 +809,10 @@ export function packAndDispatchVolumetricFogUpdate(
       td[37] = r.height;
       td[38] = r.depth;
       td[39] = reverseZActive ? 1.0 : 0.0;
-      td[40] = frameState.camera?.frustum?.near ?? 1.0;
+      td[40] = froxelNear;
       td[41] = froxelMaxDistance;
       td[42] = FOG_TEMPORAL_BLEND_ALPHA;
-      td[43] = r.temporalFirstFrame ? 1.0 : 0.0;
+      td[43] = historyValid ? 0.0 : 1.0;
       td[44] = cx - prevCx;
       td[45] = cy - prevCy;
       td[46] = cz - prevCz;
@@ -699,6 +852,17 @@ export function packAndDispatchVolumetricFogUpdate(
       tPass.dispatchWorkgroups(wgX, wgY, wgZ);
       tPass.end();
 
+      state.historyVP = Matrix4.clone(viewVP, state.historyVP);
+      state.lastFroxelComputeFrame = fnNum;
+      state.historySkyRevision = skyRevision;
+      state.historyShadowKey = shadowKey;
+      state.historyManagedClouds = cloudsEnabled;
+      // A paced update can reuse a throttled map after the wind advances.
+      // Keep the displacement that belongs to the map until it is replaced.
+      if (shadowChanged || shadowReplaced) {
+        state.historyWindEast = currentWind ? wind.east : undefined;
+        state.historyWindNorth = currentWind ? wind.north : undefined;
+      }
       r.temporalRead = writeIdx;
       r.temporalFirstFrame = false;
       state.temporalResolvedThisFrame = true;
@@ -712,7 +876,9 @@ export function packAndDispatchVolumetricFogUpdate(
     r.temporalHistoryAllocated = false;
   }
 
-  if (state.prevCameraWC) {
+  if (!state.temporalResolvedThisFrame) {
+    state.historyVP = undefined;
+  } else if (state.prevCameraWC) {
     state.prevCameraWC.x = cx;
     state.prevCameraWC.y = cy;
     state.prevCameraWC.z = cz;

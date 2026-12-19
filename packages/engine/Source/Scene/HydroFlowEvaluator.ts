@@ -13,7 +13,13 @@
 
 import { Cartesian3, defined, JulianDate } from "@cesium/core";
 import type { FlowSampleResult } from "../Core/HydroFlowTileCodec.js";
+import type TideConstituentGrid from "../Core/TideConstituentGrid.js";
 import TideModel from "../Core/TideModel.js";
+import type { HydroFlowArchiveCache } from "./HydroFlowArchiveCache.js";
+import {
+  sampleOceanBasinFastPacked,
+  type OceanBasinTensorSet,
+} from "./OceanBasinTensorMap.js";
 
 export const HYDRO_FLOW_WEBGL_VEL_MAX_MPS = 4.0;
 export const HYDRO_FLOW_WEBGL_SHIFT_MAX_M = 8.0;
@@ -523,4 +529,219 @@ export function sampleTwoRingClipmap(
   out.surfaceShiftM = out.surfaceShiftM + (e1 - out.surfaceShiftM) * w1;
   out.turbulence = out.turbulence + (t1 - out.turbulence) * w1;
   return out;
+}
+
+/**
+ * Populates Ring 0 static trigonometric LUTs once at construction time so
+ * per-frame global refreshes avoid redundant `Math.sin`/`Math.cos` calls.
+ */
+export function populateRing0TrigLuts(
+  w0: number,
+  h0: number,
+  cosLon: Float64Array,
+  sinLon: Float64Array,
+  cosLat: Float64Array,
+  sinLat: Float64Array,
+  cosLatSafe: Float64Array,
+): void {
+  for (let x = 0; x < w0; x++) {
+    const lonR = -Math.PI + ((x + 0.5) / w0) * TWO_PI;
+    cosLon[x] = Math.cos(lonR);
+    sinLon[x] = Math.sin(lonR);
+  }
+  for (let y = 0; y < h0; y++) {
+    const latR = clamp(
+      -HALF_PI + ((y + 0.5) / h0) * Math.PI,
+      -HALF_PI + 1.0e-4,
+      HALF_PI - 1.0e-4,
+    );
+    const c = Math.cos(latR);
+    cosLat[y] = c;
+    sinLat[y] = Math.sin(latR);
+    cosLatSafe[y] = Math.max(0.15, c);
+  }
+}
+
+/**
+ * Populates Ring 1 longitude trig LUTs and cached static procedural ocean
+ * circulation prior whenever Ring 1 recenters.
+ */
+export function populateRing1BasePrior(
+  n1: number,
+  westRad: number,
+  southRad: number,
+  spanLon: number,
+  spanLat: number,
+  cosLon1: Float64Array,
+  sinLon1: Float64Array,
+  r1Base: Float32Array,
+  scratch: FlowSampleResult,
+): void {
+  for (let x = 0; x < n1; x++) {
+    const lonR = wrapLonRad(westRad + ((x + 0.5) / n1) * spanLon);
+    cosLon1[x] = Math.cos(lonR);
+    sinLon1[x] = Math.sin(lonR);
+  }
+  for (let y = 0; y < n1; y++) {
+    const latR = clamp(
+      southRad + ((y + 0.5) / n1) * spanLat,
+      -HALF_PI + 1.0e-4,
+      HALF_PI - 1.0e-4,
+    );
+    const rowOff = y * n1;
+    for (let x = 0; x < n1; x++) {
+      const lonR = wrapLonRad(westRad + ((x + 0.5) / n1) * spanLon);
+      evaluateProceduralOceanCurrent(lonR, latR, scratch);
+      const o4 = (rowOff + x) * 4;
+      r1Base[o4] = scratch.uMps;
+      r1Base[o4 + 1] = scratch.vMps;
+      r1Base[o4 + 2] = scratch.turbulence;
+      r1Base[o4 + 3] = scratch.tidalWeight;
+    }
+  }
+}
+
+/**
+ * Evaluates combined `(uSea, vSea, etaSurface, turbulence)` at a geographic
+ * point and scene clock without heap allocation, gating tides strictly on
+ * connected ocean-basin membership (`OBT1`).
+ */
+export function evaluateHydroPointFast(
+  archiveCache: HydroFlowArchiveCache,
+  tideElevationAtlas: TideConstituentGrid | null,
+  tideCurrentUAtlas: TideConstituentGrid | null,
+  tideCurrentVAtlas: TideConstituentGrid | null,
+  lonRad: number,
+  latRad: number,
+  cosLon: number,
+  sinLon: number,
+  cosLat: number,
+  sinLat: number,
+  cosLatSafe: number,
+  time: JulianDate | undefined,
+  seasonPhase01: number,
+  tideEnabled: boolean,
+  tideExaggeration: number,
+  tideFrame: EquilibriumTideFrame,
+  hasHarmonicSources: boolean,
+  hasStreamedFlow: boolean,
+  ring0Base: Float32Array | null,
+  ring0BaseOffset: number,
+  obt: OceanBasinTensorSet | null,
+  scratchFlow: FlowSampleResult,
+  scratchTide: AnalyticTideSample,
+  out: {
+    uMps: number;
+    vMps: number;
+    surfaceShiftM: number;
+    turbulence: number;
+  },
+): void {
+  let u: number;
+  let v: number;
+  let turb: number;
+  let tidalWeight: number;
+
+  if (
+    hasStreamedFlow &&
+    archiveCache.lookupStreamedFlow(lonRad, latRad, seasonPhase01, scratchFlow)
+  ) {
+    u = scratchFlow.uMps;
+    v = scratchFlow.vMps;
+    turb = scratchFlow.turbulence;
+    tidalWeight = scratchFlow.tidalWeight;
+  } else if (ring0Base !== null) {
+    u = ring0Base[ring0BaseOffset];
+    v = ring0Base[ring0BaseOffset + 1];
+    turb = ring0Base[ring0BaseOffset + 2];
+    tidalWeight = ring0Base[ring0BaseOffset + 3];
+  } else {
+    evaluateProceduralOceanCurrent(lonRad, latRad, scratchFlow);
+    u = scratchFlow.uMps;
+    v = scratchFlow.vMps;
+    turb = scratchFlow.turbulence;
+    tidalWeight = scratchFlow.tidalWeight;
+  }
+
+  let eta = 0.0;
+  let oceanBasinMask = 1.0;
+  if (obt !== null) {
+    const mem01 =
+      ((sampleOceanBasinFastPacked(obt, lonRad, latRad) >>> 16) & 0xff) / 255.0;
+    oceanBasinMask =
+      mem01 < 0.05 ? 0.0 : clamp((mem01 - 0.05) / 0.45, 0.0, 1.0);
+  }
+  if (tideEnabled && tideFrame.valid && oceanBasinMask > 0.0) {
+    let etaSample = NaN;
+    let uTide = NaN;
+    let vTide = NaN;
+
+    if (hasHarmonicSources && defined(time)) {
+      const lonDeg = lonRad * RAD_TO_DEG;
+      const latDeg = latRad * RAD_TO_DEG;
+      const tideTile = archiveCache.lookupStreamedTideTile(lonRad, latRad);
+      etaSample = archiveCache.sampleHarmonicGrid(
+        tideTile?.etaGrid ?? tideElevationAtlas,
+        lonDeg,
+        latDeg,
+        time,
+      );
+      uTide = archiveCache.sampleHarmonicGrid(
+        tideTile?.uGrid ?? tideCurrentUAtlas,
+        lonDeg,
+        latDeg,
+        time,
+      );
+      vTide = archiveCache.sampleHarmonicGrid(
+        tideTile?.vGrid ?? tideCurrentVAtlas,
+        lonDeg,
+        latDeg,
+        time,
+      );
+    }
+
+    if (
+      !Number.isFinite(etaSample) ||
+      !Number.isFinite(uTide) ||
+      !Number.isFinite(vTide)
+    ) {
+      evaluateAnalyticEquilibriumTide(
+        tideFrame,
+        cosLat,
+        sinLat,
+        cosLon,
+        sinLon,
+        scratchTide,
+      );
+      if (!Number.isFinite(etaSample)) {
+        etaSample = scratchTide.etaM;
+      }
+      const barotropicGain = 0.55 * tidalWeight;
+      if (!Number.isFinite(uTide)) {
+        uTide = clamp(
+          (-scratchTide.dEtaDLon / cosLatSafe) * barotropicGain,
+          -1.5,
+          1.5,
+        );
+      }
+      if (!Number.isFinite(vTide)) {
+        vTide = clamp(-scratchTide.dEtaDLat * barotropicGain, -1.5, 1.5);
+      }
+    }
+
+    const tideGain = tideExaggeration * oceanBasinMask;
+    eta = etaSample * tideGain;
+    u += uTide * tideGain;
+    v += vTide * tideGain;
+    const tideSpeed = Math.hypot(
+      uTide * oceanBasinMask,
+      vTide * oceanBasinMask,
+    );
+    turb = clamp(turb + tideSpeed * 0.28, 0.0, 1.0);
+  }
+
+  out.uMps = u;
+  out.vMps = v;
+  out.surfaceShiftM = eta;
+  out.turbulence = turb;
 }

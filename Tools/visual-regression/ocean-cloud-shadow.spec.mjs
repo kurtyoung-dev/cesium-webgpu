@@ -88,6 +88,9 @@ function opticalCheck(source) {
     samples.map(({ tile }) => tile),
     [0, 1, 2],
   );
+  control.x = 1;
+  transmittance(0, 0.8);
+  assert.ok(Math.abs(samples.at(-1).v - 0.1) < 1e-6, "full-map UV");
   // Outside shadow frustum falls back to uniform transmittance (w = 1).
   assert.equal(transmittance(5), 1);
   // Disabled cloud shadow (x = 0) returns 1.
@@ -119,9 +122,18 @@ test("FFT ordinary and logarithmic WGSL retain both color/MRT entry points and e
     const reflected = JSON.parse(
       naga.validate_wgsl(preprocess(shader, lo, 0, 0)),
     );
+    // The four Submerged entry points are the underside wave-ceiling
+    // variants that buildOceanSubmergedPipelineDescriptor selects for a
+    // camera below the surface; they share the module's bindings.
     assert.deepEqual(reflected.entryPoints.map((e) => e.name).sort(), [
       "fragmentMain",
+      "fragmentMainEarlyZ",
       "fragmentMainMrt",
+      "fragmentMainMrtEarlyZ",
+      "fragmentMainMrtSubmerged",
+      "fragmentMainMrtSubmergedEarlyZ",
+      "fragmentMainSubmerged",
+      "fragmentMainSubmergedEarlyZ",
       "vertexMain",
     ]);
     const bindings = Object.fromEntries(
@@ -129,7 +141,7 @@ test("FFT ordinary and logarithmic WGSL retain both color/MRT entry points and e
     );
     assert.equal(bindings[1].minBindingSize, 304);
     assert.equal(bindings[9].name, "oceanAtmo");
-    assert.equal(bindings[9].minBindingSize, 192);
+    assert.equal(bindings[9].minBindingSize, 208);
     assert.equal(bindings[10].name, "CloudShadowMap");
   }
 });
@@ -154,7 +166,7 @@ function frameFor(eye, extent) {
   return frame;
 }
 
-async function bindingCheck(api) {
+async function bindingCheck(api, partial = false) {
   const { device } = createRecordingDevice();
   const fs = makeOceanFrameState(device, { frameNumber: 7, seconds: 10 });
   const context = fs.context,
@@ -171,7 +183,7 @@ async function bindingCheck(api) {
   const pub = (context._cloudCache = {
     device,
     shadowActive: true,
-    shadowFrame: frames[2],
+    shadowFrame: frameFor(eye, 35000),
     shadowView: disk,
     shadowCascadeActive: true,
     shadowCascadeFrames: frames,
@@ -208,6 +220,8 @@ async function bindingCheck(api) {
     context._currentFrustumIndex = slice;
     let result = resolve();
     assert.ok(result.view === atlas, "expected live atlas");
+    assert.equal(result.atmo.length, 52);
+    assert.deepEqual([...result.atmo.slice(48)], [0, 0, 0, 0]);
     assert.equal(result.atmo[16], 3);
     assert.ok(Math.abs(result.atmo[17] - 0.04) < 1e-6);
     assert.ok(Math.abs(result.atmo[18] - 0.73) < 1e-6);
@@ -225,6 +239,36 @@ async function bindingCheck(api) {
       resolve().bg === result.bg,
       "same resources reuse the bound group",
     );
+    if (partial) {
+      const diskVp = new Float32Array(16);
+      writeCloudShadowViewProjectionRelativeToEye(
+        diskVp,
+        0,
+        pub.shadowFrame,
+        eye.x,
+        eye.y,
+        eye.z,
+      );
+      assert.notDeepEqual(diskVp, vp);
+      for (const invalid of [0, 1, 2]) {
+        frames[invalid].valid = false;
+        result = resolve();
+        assert.equal(result.view, disk);
+        assert.equal(result.atmo[16], 1, "disk must select full-map UV");
+        assert.deepEqual(result.atmo.slice(0, 16), diskVp);
+        pub.shadowFrame.valid = false;
+        result = resolve();
+        assert.notEqual(result.view, atlas);
+        assert.notEqual(result.view, disk);
+        assert.equal(result.atmo[16], 0);
+        pub.shadowFrame.valid = true;
+        frames[invalid].valid = true;
+        result = resolve();
+        assert.equal(result.view, atlas);
+        assert.equal(result.atmo[16], 3);
+        assert.deepEqual(result.atmo.slice(0, 16), vp);
+      }
+    }
     pub.shadowCascadeActive = false;
     result = resolve();
     assert.ok(result.view === disk, "expected live single map");
@@ -267,44 +311,115 @@ async function bindingCheck(api) {
 }
 test("FFT draw couples the selected publication's texture and RTE matrices across both slices and rejects stale or foreign maps", async () => {
   await bindingCheck(await loadOceanRenderer());
-  const guard = "cloud.shadowPublicationView !== (frame?.view ?? logicalView)";
-  let changed = 0;
-  const mutant = await loadOceanRenderer({
-    transform(file, text) {
-      if (!file.endsWith("/WebGPUOceanDrawUniforms.ts")) return text;
-      assert.equal(text.split(guard).length, 2);
-      changed++;
-      return text.replace(guard, "false");
-    },
-  });
-  assert.equal(changed, 1);
-  await assert.rejects(() => bindingCheck(mutant), { name: "AssertionError" });
+  for (const guard of [
+    "cloud.shadowPublicationView !== (frame?.view ?? logicalView)",
+    "frame.view !== logicalView",
+  ]) {
+    let changed = 0;
+    const mutant = await loadOceanRenderer({
+      transform(file, text) {
+        if (!file.endsWith("/WebGPUOceanAtmosphereUniforms.ts")) return text;
+        assert.equal(text.split(guard).length, 2);
+        changed++;
+        return text.replace(guard, "false");
+      },
+    });
+    assert.equal(changed, 1);
+    await assert.rejects(() => bindingCheck(mutant), {
+      name: "AssertionError",
+    });
+  }
 });
 
-test("both actual ocean color arms attenuate only the direct Sun", () => {
-  // The sun arm carries the delivered glint retune (a LEAN damping term, a
-  // 1.18 gain and a filmic shoulder) and reaches the colour only as
-  // `sunFilmic`; the arm ends where the wake and swell foam begin.
-  const start = shader.indexOf("if (ocean.celestialEnable > 0.0)");
-  const end = shader.indexOf("var wakeRawFrag", start);
-  assert.ok(start >= 0 && end > start);
-  const block = shader.slice(start, end);
-  assert.ok(
-    block.includes(
-      "let sunScaled = sunContribution * (sunAniso * leanExtraDamp * cloudTransmittance * macroAo.y * 1.18);",
-    ),
-  );
-  assert.ok(
-    block.includes(
-      "+ sunFilmic + moonContribution * (moonAniso * macroAo.y) + starGlint;",
-    ),
-  );
-  assert.ok(
-    !block.includes("moonContribution * (moonAniso * cloudTransmittance"),
-  );
-  assert.ok(
-    block.includes("spec * nDotV * (1.0 - cloudTransmittance * macroAo.y)"),
-  );
+test("an incomplete cascade atlas uses a matched single map or disables shadows", async () => {
+  await bindingCheck(await loadOceanRenderer(), true);
+});
+
+function glintCheck(source) {
+  const statement = (prefix) => {
+    const lines = source
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith(prefix));
+    assert.equal(lines.length, 1, prefix);
+    return lines[0];
+  };
+  const sun = [
+    statement("let linearHdrOcean ="),
+    statement("let cloudTransmittance ="),
+    statement("color += sunContribution + moonContribution;"),
+    statement("let sunScaled ="),
+    statement("let sunFilmic ="),
+    statement("let sunOut ="),
+    statement("color = color - (sunContribution + moonContribution)"),
+  ];
+  const fallback = [
+    sun[1],
+    statement("color += vec3<f32>(1.0, 0.98, 0.9) * spec"),
+    statement("color = color - vec3<f32>(1.0, 0.98, 0.9) * spec"),
+  ];
+  for (const hdr of [0, 1]) {
+    for (const [sunElev, transmission] of [
+      [-0.1, 1],
+      [0.04, 0.625],
+      [0.2, 0.25],
+    ]) {
+      const globals = {
+        sunElev,
+        oceanAtmo: { hdrControl: vec(hdr, 0, 0, 0) },
+        input: { posRelEye: vec(0, 0, 0) },
+        sunContribution: vec(2, 0, 0),
+        moonContribution: vec(0, 1.5, 0),
+        starGlint: vec(0, 0, 0.25),
+        macroAo: vec(1, 0.8),
+        leanExtraDamp: 0.75,
+        sunAniso: 0.5,
+        moonAniso: 0.4,
+        spec: 0.7,
+        nDotV: 0.6,
+        __functions: {
+          sampleOceanCloudTransmittance: () => 0.25,
+          mix: (a, b, t) => a + t * (b - a),
+        },
+      };
+      const run = (statements) =>
+        compileFunction(
+          "fn glint(color: vec3<f32>) -> vec3<f32> {\n" +
+            statements.join("\n") +
+            "\nreturn color;\n}",
+          "glint",
+          globals,
+        )(vec(0, 0, 0));
+      const light = run(sun);
+      const x = 2 * 0.5 * 0.75 * transmission * 0.8 * 1.18;
+      const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, a + " vs " + b);
+      near(light.x, hdr ? x * 1.15 : x / (1 + 0.16 * x));
+      near(light.y, 1.5 * 0.4 * 0.8);
+      near(light.z, 0.25);
+      const spec = run(fallback);
+      const value = 0.7 * 0.6 * transmission * 0.8;
+      near(spec.x, value);
+      near(spec.y, value * 0.98);
+      near(spec.z, value * 0.9);
+    }
+  }
+}
+
+test("the solar shadow fades at the horizon in both glint paths and leaves the lunar term independent", () => {
+  glintCheck(shader);
+  for (const [from, to] of [
+    ["leanExtraDamp * cloudTransmittance", "leanExtraDamp * 1.0"],
+    ["moonAniso * macroAo.y", "moonAniso * cloudTransmittance * macroAo.y"],
+    ["sunScaled * 1.15, linearHdrOcean", "sunScaled * 1.15, !linearHdrOcean"],
+    ["smoothstep(0.0, 0.08, sunElev)", "1.0"],
+    ["1.0 - cloudTransmittance * macroAo.y", "1.0 - macroAo.y"],
+  ]) {
+    assert.equal(shader.split(from).length, 2);
+    assert.throws(
+      () => glintCheck(shader.replace(from, to)),
+      assert.AssertionError,
+    );
+  }
 });
 
 test("only the matching cloud lease and its actual late shadow encoder may settle the ocean atlas", async () => {
@@ -374,6 +489,41 @@ test("only the matching cloud lease and its actual late shadow encoder may settl
   // Duplicate disposition from the older lease cannot change this publication.
   lateAbandons(false);
   assert.equal(cache.shadowPublicationView, viewA);
+
+  // A recorded weather bake is also provisional until its producer submits.
+  const stale = lease(),
+    writer = lease();
+  const staleDrop = register(stale, stale.producerEncoder);
+  const drop = register(writer, writer.producerEncoder);
+  let invalidated = 0;
+  Object.assign(cache, {
+    shadowLastRenderKey: "prev",
+    weatherPendingEncoder: writer.producerEncoder,
+    weatherContentVersion: 12,
+    weatherDispatchedFrame: 60,
+    toroidalClipmap: {
+      invalidateColumns() {
+        invalidated++;
+      },
+    },
+  });
+  staleDrop(false);
+  assert.equal(cache.weatherContentVersion, 12);
+  assert.equal(invalidated, 0);
+  assert.equal(cache.shadowLastRenderKey, "prev");
+  drop(false);
+  assert.equal(cache.shadowLastRenderKey, undefined);
+  assert.equal(cache.weatherContentVersion, -2);
+  assert.equal(cache.weatherPendingEncoder, undefined);
+  assert.equal(cache.weatherDispatchedFrame, undefined);
+  assert.equal(invalidated, 1);
+  const next = lease();
+  cache.weatherPendingEncoder = next.producerEncoder;
+  cache.weatherContentVersion = 13;
+  register(next, next.producerEncoder)(true);
+  assert.equal(cache.weatherPendingEncoder, undefined);
+  assert.equal(cache.weatherContentVersion, 13);
+  assert.equal(invalidated, 1);
 });
 
 test("view release evicts only its published shadow and prevents late or disabled writes from retaining it", async () => {

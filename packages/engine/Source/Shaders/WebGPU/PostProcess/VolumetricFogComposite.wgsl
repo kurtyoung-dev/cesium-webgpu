@@ -1,15 +1,6 @@
-// VolumetricFogComposite.wgsl — Phase 5a infrastructure pass.
-//
-// Samples the integrated volumetric fog 3D texture in screen UV +
-// linearized depth, applies the standard alpha-over composite
-// (`out = sceneColor * transmittance + scatteredLight`), and writes
-// to the output color attachment.
-//
-// Phase 5a contract: the integrated 3D texture is cleared to
-// `(0, 0, 0, 1)` (zero scattered light, full transmittance) so the
-// composite is visually identical to passing the scene color through
-// unchanged. Phase 5b/5c populate the texture with real density and
-// scattered light values; the composite math doesn't change.
+// Composite the integrated fog over the accumulated scene. A contributing
+// cloud layer has its own optical path, shorter than the background path.
+// An empty fog volume (zero scattering, unit transmission) leaves both alone.
 //
 // References:
 //   - Bart Wronski, "Volumetric Fog: Unified Compute Shader Based Solution to
@@ -21,21 +12,23 @@
 //     producing pass performs into that volume.
 //
 // Bind group layout:
-//   binding 0: uniform CompositeUniforms { invViewProj, near/far, screen size }
+//   binding 0: uniform CompositeUniforms { inverseProjection, near/far, screen size }
 //   binding 1: linear sampler
 //   binding 2: scene color (read)
 //   binding 3: scene depth (read, linearized)
 //   binding 4: integrated fog 3D texture (rgba16float)
+//   bindings 5–6: premultiplied clouds and measured front/weighted metres
 
 struct CompositeUniforms {
-  // Inverse view-projection matrix — used to reconstruct the world-space
-  // ray direction at each fragment so far/near are correctly mapped
-  // into the froxel grid's depth slicing.
-  invViewProjection: mat4x4<f32>,
-  // x = near plane, y = far plane, z = froxelMaxDistance, w = unused
+  inverseProjection: mat4x4<f32>,
+  // x = near plane, y = far plane, z = fog end, w = depth mode
   depthParams: vec4<f32>,
-  // x = screen width, y = screen height, z = unused, w = unused
+  // xy = canvas, z = no cloud (0), dense grid (1), or Bayer slot + 1
+  // w = compress excess in-scatter on a display target.
   screenSize: vec4<f32>,
+  // x = froxel near plane (synchronized with VolumetricFog compute & temporal
+  // mappers; decoupled from depthParams.x so sceneDepth decoding stays exact).
+  froxelParams: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: CompositeUniforms;
@@ -50,6 +43,8 @@ struct CompositeUniforms {
 // reading `.r`.
 @group(0) @binding(3) var sceneDepth: texture_2d<f32>;
 @group(0) @binding(4) var fogVolume: texture_3d<f32>;
+@group(0) @binding(5) var cloudColor: texture_2d<f32>;
+@group(0) @binding(6) var cloudRange: texture_2d<f32>;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
@@ -90,6 +85,69 @@ fn logDepthToEyeDistance(logZ: f32, near: f32, far: f32) -> f32 {
   return depthFromNear + near;
 }
 
+// The quarter grid marches one of four half-resolution pixel centers.
+// Match the temporal reconstruction phase, including odd target sizes.
+fn marchPosition(uv: vec2<f32>) -> vec2<f32> {
+  let halfPixel = uv * vec2<f32>(textureDimensions(cloudColor, 0)) - 0.5;
+  if (u.screenSize.z == 1.0) {
+    return halfPixel;
+  }
+  let offsets = array<vec2<f32>, 4>(
+    vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0),
+    vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+  );
+  return (halfPixel - offsets[u32(u.screenSize.z) - 2u]) * 0.5;
+}
+
+// RG32F has no portable filtering sampler. Normalize only over valid rays
+// in front of the opaque surface. Never interpolate the empty (-1,-1) pair.
+fn visibleDistance(uv: vec2<f32>, background: f32) -> vec2<f32> {
+  let coord = marchPosition(uv);
+  let base = vec2<i32>(floor(coord));
+  let f = fract(coord);
+  let last = vec2<i32>(textureDimensions(cloudRange, 0)) - 1;
+  var sum = vec2<f32>(0.0);
+  for (var y = 0; y < 2; y++) {
+    let wy = select(1.0 - f.y, f.y, y == 1);
+    for (var x = 0; x < 2; x++) {
+      let pos = clamp(base + vec2<i32>(x, y), vec2<i32>(0), last);
+      let d = textureLoad(cloudRange, pos, 0).rg;
+      if (d.x > 0.0 && d.x < background && d.y > 0.0) {
+        let w = wy * select(1.0 - f.x, f.x, x == 1);
+        sum += vec2<f32>(min(d.y, background), 1.0) * w;
+      }
+    }
+  }
+  return vec2<f32>(sum.x / max(sum.y, 1e-6), sum.y);
+}
+
+// The integrator steps in metres along a unit ray. A perspective depth
+// resolve measures only the forward component. Parallel views have no slope.
+fn fogRayDistance(eye: f32, ray: vec3<f32>, perspective: bool) -> f32 {
+  let radial = eye * (length(ray) / max(abs(ray.z), 1e-6));
+  return select(eye, radial, perspective);
+}
+
+// Each texel holds the cumulative integral through its far boundary.
+// Boundary k+1 belongs at the center of texel k, even after trilinear filtering.
+fn fogCoordinate(distanceM: f32, near: f32, end: f32, slices: f32) -> f32 {
+  let start = max(near, 1e-3);
+  let t = log2(max(distanceM / start, 1e-3)) / log2(max(end / start, 1.0001));
+  return max(0.0, min(t, 1.0) - 0.5 / slices);
+}
+
+// Reserve the last fifth of the display range for highlights. When the
+// attenuated scene already exceeds the knee, compress only the additional
+// light. The rational shoulder joins with unit slope and leaves HDR alone.
+fn fogDisplayLight(color: vec3<f32>, scatter: vec3<f32>) -> vec3<f32> {
+  if (u.screenSize.w < 0.5) {
+    return color;
+  }
+  let excess = max(color - max(color - scatter, vec3<f32>(0.8)), vec3<f32>(0.0));
+  let room = max(vec3<f32>(1.0) - color + excess, vec3<f32>(0.0));
+  return color - excess * excess / max(room + excess, vec3<f32>(1e-6));
+}
+
 @fragment
 fn fragmentMain(input: VOut) -> @location(0) vec4<f32> {
   let texSize = vec2<f32>(textureDimensions(sceneColor, 0));
@@ -98,9 +156,7 @@ fn fragmentMain(input: VOut) -> @location(0) vec4<f32> {
   // Sample scene color (no filtering needed — we're at exact pixel coords).
   let scene = textureLoad(sceneColor, pixelCoord, 0);
 
-  // Sample scene depth (.r of the float resolve texture) → positive eye-space
-  // distance along the view ray across log-depth (0), Reverse-Z (1), and
-  // Forward-Z hyperbolic (2) modes.
+  // Decode forward eye depth for log, reverse-Z and forward-Z resolves.
   let rawDepth = textureLoad(sceneDepth, pixelCoord, 0).r;
   let near = max(u.depthParams.x, 1.0e-4);
   let far = max(u.depthParams.y, near + 1.0);
@@ -117,15 +173,13 @@ fn fragmentMain(input: VOut) -> @location(0) vec4<f32> {
     linearDepth = logDepthToEyeDistance(rawDepth, near, far);
   }
 
-  // Map the linearized depth to the froxel grid's W coordinate using
-  // the same log slicing the compute kernels use:
-  //   linearDepth = near × pow(maxDistance/near, t)
-  //   ⇒ t       = log(linearDepth/near) / log(maxDistance/near)
-  // The composite must match the kernel's slicing or scattering will
-  // sample at the wrong depth band and produce visibly wrong god rays.
-  let logRatio = log(max(linearDepth / max(near, 1e-3), 1e-3))
-               / log(max(froxelMaxDistance / max(near, 1e-3), 1.0001));
-  let depthFraction = clamp(logRatio, 0.0, 1.0);
+  let ndc = input.uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+  let ray = (u.inverseProjection * vec4<f32>(ndc, 0.5, 1.0)).xyz;
+  let perspective = u.inverseProjection[2].w != 0.0;
+  let background = fogRayDistance(linearDepth, ray, perspective);
+  let froxelNear = select(near, max(u.froxelParams.x, 1.0e-4), u.froxelParams.x > 0.0);
+  let slices = f32(textureDimensions(fogVolume, 0).z);
+  let depthFraction = fogCoordinate(background, froxelNear, froxelMaxDistance, slices);
 
   // Sample the integrated fog volume.
   //   xyz = scattered light, w = transmittance
@@ -138,9 +192,34 @@ fn fragmentMain(input: VOut) -> @location(0) vec4<f32> {
   let scatteredLight = fogSample.rgb;
   let transmittance = fogSample.a;
 
-  // Standard alpha-over composite. Phase 5a clears the volume to
-  // (0,0,0,1) so this is visually a no-op; Phase 5b/5c fill in the
-  // real values and the same equation produces god rays + height fog.
+  // Fog in an opening extends to the same surface used for cloud occlusion.
   let composited = scene.rgb * transmittance + scatteredLight;
-  return vec4<f32>(composited, scene.a);
+  let backgroundFog = fogDisplayLight(composited, scatteredLight);
+  if (u.screenSize.z < 0.5) {
+    return vec4<f32>(backgroundFog, scene.a);
+  }
+
+  // The scene alpha belongs to the background. Read premultiplied cloud
+  // light from the same resolved layer used by the cloud upscale pass.
+  let cloud = textureSampleLevel(cloudColor, samp, input.uv, 0.0);
+  if (cloud.a <= 0.0) {
+    return vec4<f32>(backgroundFog, scene.a);
+  }
+
+  let hit = visibleDistance(input.uv, background);
+  if (hit.y <= 0.0 || hit.x >= froxelMaxDistance) {
+    return vec4<f32>(backgroundFog, scene.a);
+  }
+
+  let cloudW = fogCoordinate(hit.x, froxelNear, froxelMaxDistance, slices);
+  let atCloud = textureSampleLevel(fogVolume, samp, vec3<f32>(input.uv, cloudW), 0.0);
+  // Replace only the fog assigned to the cloud. The uncovered fraction
+  // still sees the original atmosphere all the way to the background.
+  let covered = clamp(cloud.a, 0.0, 1.0);
+  let delta = (atCloud.rgb - scatteredLight) * covered
+            + (atCloud.a - transmittance) * min(scene.rgb, cloud.rgb);
+  let support = smoothstep(0.0, 0.5, hit.y);
+  let color = composited + support * delta;
+  let scatter = mix(fogSample.rgb, atCloud.rgb, support * covered);
+  return vec4<f32>(fogDisplayLight(color, scatter), scene.a);
 }

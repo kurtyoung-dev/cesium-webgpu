@@ -609,13 +609,11 @@ export const CLOUD_MARCH_EMITTED_SLOT = CloudAttachmentSlot.DEPTH;
  * Alpha floor for the emission division, mirroring `CLOUD_EMIT_MIN_ALPHA` in
  * `ProceduralClouds.wgsl`.
  *
- * It is far below any alpha that can reach the division: a deck only records a
- * front distance after a sample with `density > 0.001` contributed, and the
- * march's own early-out stops at `transmittance < 0.01`. It exists so that a
- * deck which recorded a front distance and then had every weight cancel in
- * `f32` cannot publish a NaN into an attachment a consumer trusts.
+ * Use the smallest positive normal f32. A larger floor biases the mean
+ * toward the camera for faint cirrus, where a positive opacity can be
+ * smaller than one millionth. The sentinel handles zero opacity.
  */
-export const CLOUD_EMIT_MIN_ALPHA = 1.0e-6;
+export const CLOUD_EMIT_MIN_ALPHA = 2 ** -126;
 
 /**
  * rgba16float's relative quantum near 1 (`2^-10`), mirroring

@@ -23,6 +23,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defaultVariant } from "./lib/wgsl-variant.mjs";
+import { compileFunction } from "./lib/wgsl-mini-eval.mjs";
 
 import {
   CLOUD_SHADOW_WGS84_A,
@@ -34,7 +35,10 @@ import {
   writeCloudShadowViewProjection,
   writeCloudShadowViewProjectionRelativeToEye,
 } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudShadowFrame.ts";
-import { readEngineShader } from "./lib/engine-shader-source.mjs";
+import {
+  composeRendererTemplate,
+  readEngineShader,
+} from "./lib/engine-shader-source.mjs";
 
 const WGS84_A = CLOUD_SHADOW_WGS84_A;
 const WGS84_B = CLOUD_SHADOW_WGS84_B;
@@ -87,14 +91,9 @@ const postProcessSource = read(
 const fogShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Compute/VolumetricFog.wgsl",
 );
-// The fog renderer and the companion that packs its per-frame uniforms,
-// including the eye-relative cloud-shadow matrix.
-const fogRendererSource = [
-  "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts",
+const fogRendererSource = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts",
-]
-  .map(read)
-  .join("\n");
+);
 const environmentShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Compute/ProceduralSkyCubemap.wgsl",
 );
@@ -831,23 +830,13 @@ test("every cloud-shadow consumer projects a camera-relative operand", () => {
     fogShaderSource,
     /u\.cloudShadowSunViewVP \* vec4<f32>\(offsetFromCamera, 1\.0\)/,
   );
-  // lightScattering binds the froxel's camera-relative offset once and hands
-  // that binding to the cloud shadow.
-  const lightScatteringStart = fogShaderSource.indexOf("fn lightScattering(");
-  const lightScattering = fogShaderSource.slice(
-    lightScatteringStart,
-    fogShaderSource.indexOf("\nfn integrate(", lightScatteringStart),
+  assert.match(
+    fogShaderSource,
+    /let froxelOffset = froxelOffsetFromCamera\(gid\);[^{}]*let worldPos = u\.cameraAndPlanet\.xyz \+ froxelOffset;/,
   );
-  const offsetBinding = lightScattering.indexOf(
-    "let froxelOffset = froxelOffsetFromCamera(gid);",
-  );
-  const shadowCall = lightScattering.indexOf(
-    "sampleCloudShadow(worldPos, froxelOffset)",
-  );
-  assert.ok(lightScatteringStart >= 0 && lightScattering.length > 0);
-  assert.ok(
-    offsetBinding >= 0 && shadowCall > offsetBinding,
-    "the cloud shadow must receive the froxel's camera-relative offset",
+  assert.match(
+    fogShaderSource,
+    /sampleCloudShadow\(froxelOffset, froxBaseAlt\)/,
   );
   assert.match(
     fogRendererSource,
@@ -859,10 +848,26 @@ test("every cloud-shadow consumer projects a camera-relative operand", () => {
     "the hi-fi fog branch must not open without a valid eye-relative frame",
   );
 
-  // The froxel path shares the same operand as the analytic path.
+  // The froxel bake shades the air along the ray. The composite must not
+  // apply a second cloud shadow at the opaque surface behind that air.
+  const bake = read(
+    "packages/engine/Source/Shaders/WebGPU/Compute/AerialPerspectiveFroxel.wgsl",
+  );
+  assert.match(bake, /sampleFroxelCloudShadow\(rayDir \* t\)/);
+  assert.match(bake, /u\.cloudShadowVP \* vec4<f32>\(sampleRelCam, 1\.0\)/);
+  assert.match(bake, /sunShadow \* cloudShadow/);
+  const start = aerialShaderSource.indexOf(
+    "if (uniforms.froxelParams.x > 0.5)",
+  );
+  const end = aerialShaderSource.indexOf("return vec4<f32>(froxelColor", start);
+  assert.ok(start >= 0 && end > start);
+  assert.doesNotMatch(
+    aerialShaderSource.slice(start, end),
+    /sampleCloudInscatterShadow\(/,
+  );
   assert.match(
     aerialShaderSource,
-    /froxelInscatter \* sampleCloudInscatterShadow\(fragOffsetWC\)/,
+    /sampleCloudInscatterShadow\(fragOffsetWC\)/,
   );
 });
 
@@ -912,6 +917,248 @@ function wgslFunctionBodies(wgsl) {
   return bodies;
 }
 
+test("the ground receives only the part of the shadow column above its height", () => {
+  const fragment = wgslFunctionBodies(globeShaderSource).get("fragmentMain");
+  const start = fragment.indexOf("let shadowBottom =");
+  const firstGate = fragment.indexOf("let cloudShadowHeightGate =", start);
+  const end = fragment.indexOf("let cloudShadowHeightGate =", firstGate + 1);
+  const rawStart = fragment.indexOf("let rawShadow =", start);
+  assert.ok(
+    start >= 0 && firstGate > start && end > firstGate && rawStart > end,
+    "missing receiver bounds",
+  );
+  assert.match(
+    fragment.slice(rawStart),
+    /let gatedShadow = mix\(1\.0, rawShadow, cloudShadowHeightGate\);/,
+  );
+  assert.match(
+    fragment.slice(rawStart),
+    /color = color \* mix\(vec3<f32>\(1\.0\), gatedShadow \* coolTint, cloudShadowDirectShare\);/,
+  );
+  // Evaluate the live altitude and daylight gates before the texture lookup.
+  const gate = compileFunction(
+    "fn weight(height: f32, bottom: f32, top: f32, cosine: f32) -> f32 {" +
+      fragment
+        .slice(start, end)
+        .replace("camera.translucencyControl.y", "bottom")
+        .replace("camera.translucencyControl.z", "top")
+        .replaceAll("input.v_height", "height")
+        .replaceAll("dot(dayNightNormalEC, sunDir)", "cosine") +
+      "return cloudShadowHeightGate; }",
+    "weight",
+  );
+  for (const [height, bottom, top, sun, expected] of [
+    [0, 1500, 4000, 1, 1],
+    [8300, 9200, 11500, 1, 1],
+    [8300, 9200, 11500, -1, 0],
+    [8300, 9200, 11500, 0.04, 0.5],
+    [5250, 3400, 5150, 1, 0],
+    [4350, 2200, 6500, 1, 0.5],
+    [4000, 1500, 4000, 1, 0],
+    [0, 0, 0, 1, 0],
+    [500, 2000, 1000, 1, 0],
+  ]) {
+    assert.ok(Math.abs(gate(height, bottom, top, sun) - expected) < 1e-6);
+  }
+});
+
+test("clouds shadow the sunlit part of a mesh slope and preserve sky light", () => {
+  // Evaluate the vertex lighting and the final multiplier from the fragment.
+  // Supply the scalar transmission after the height, horizon and lookup gates.
+  const measure = (source) => {
+    const fragment = wgslFunctionBodies(source).get("fragmentMain");
+    const branch = fragment.slice(
+      fragment.indexOf("let lambertTerm = NdotL"),
+      fragment.indexOf("let dayNightDiffuse = computeDayNightDiffuse"),
+    );
+    const line = (block, name) => {
+      const match = block.match(new RegExp("\\b" + name + "\\s*=\\s*([^;]+);"));
+      assert.ok(match, "missing " + name);
+      return match[1];
+    };
+    const receive = fragment.slice(fragment.indexOf("let gatedShadow ="));
+    const tint = line(receive, "coolTint");
+    const applied = line(receive, "color");
+    const code = [
+      "fn light(NdotL: f32, ambient: f32, coastCoverage: f32, gatedShadow: f32) -> vec3<f32> {",
+      "let landFraction = " +
+        line(
+          fragment.slice(fragment.indexOf("if (coastCoverage >")),
+          "landFraction",
+        ) +
+        ";",
+      "let lambertTerm = " + line(branch, "lambertTerm") + ";",
+      "let diffuse = " + line(branch, "diffuse") + ";",
+      "let cloudShadowDirectShare = " +
+        line(branch, "cloudShadowDirectShare") +
+        ";",
+      "let color = vec3<f32>(diffuse);",
+      "let coolTint = " + tint + ";",
+      "return " + applied + "; }",
+    ]
+      .join("\n")
+      .replaceAll("camera.lighting.x", "0.9")
+      .replaceAll("camera.lighting.y", "ambient");
+    const mix = compileFunction(
+      "fn blend(a: vec3<f32>, b: vec3<f32>, t: f32) -> vec3<f32> { return a * (1.0 - t) + b * t; }",
+      "blend",
+    );
+    return compileFunction(code, "light", { __functions: { mix } });
+  };
+  const check = (source) => {
+    const light = measure(source);
+    for (const [cosine, ambient, water, transmission] of [
+      [0, 0.3, 0, 0.3],
+      [0.3, 0.3, 0, 0.5],
+      [1, 0.3, 0, 0.3],
+      [1, 0.3, 0, 1],
+      [0.6, 0, 0, 0.4],
+      [0, 0, 0, 0.3],
+      [1, 1, 0, 0.3],
+      [0.5, 0.3, 1, 0.3],
+      [0.5, 0.3, 0.5, 0.3],
+    ]) {
+      const lit = light(cosine, ambient, water, transmission);
+      const full = Math.min(1, ambient + cosine * 0.9);
+      const sky = Math.min(ambient, full) * (1 - water);
+      for (const [channel, minimum] of [
+        ["x", 0.86],
+        ["y", 0.91],
+        ["z", 1],
+      ]) {
+        const tint = minimum + (1 - minimum) * transmission;
+        const expected = sky + (full - sky) * transmission * tint;
+        assert.ok(Math.abs(lit[channel] - expected) < 1e-6, "slope radiance");
+      }
+    }
+  };
+  check(globeShaderSource);
+  // A live calculation left disconnected from the color write must fail.
+  const disconnected = globeShaderSource.replace(
+    /,\s*cloudShadowDirectShare\);/,
+    ", 1.0);",
+  );
+  assert.notEqual(disconnected, globeShaderSource);
+  assert.throws(() => check(disconnected), /slope radiance/);
+});
+
+test("enhanced water receives the cloud column once and leaves the land receiver live", () => {
+  function check(source) {
+    const bodies = wgslFunctionBodies(source);
+    const fragment = bodies.get("fragmentMain");
+    const ocean = bodies.get("computeEnhancedOcean");
+    const start = fragment.indexOf("let gatedShadow =");
+    const share = fragment
+      .slice(start, fragment.indexOf("color = color * mix(", start))
+      .match(/cloudShadowDirectShare\s*\*=\s*([^;]+);/);
+    assert.ok(share, "missing terrain receiver weight");
+    const assignment = fragment.match(
+      /\bshadedWaterCoverage\s*=\s*(oceanMixWeight|0\.0)\s*;/g,
+    );
+    assert.ok(
+      assignment?.length === 2,
+      "coverage initialization and ocean write",
+    );
+    const receiver = compileFunction(
+      "fn residual(oceanMixWeight: f32) -> f32 { let " +
+        assignment[1] +
+        " return " +
+        share[1] +
+        "; }",
+      "residual",
+    );
+    const column = compileFunction(
+      "fn scales(cloudTrans: f32) -> vec2<f32> {" +
+        bodies.get("evaluateEnhancedOceanCloudScales") +
+        "}",
+      "scales",
+    );
+    const body = ocean.match(/var color = (baseColor[^;]*oceanContribution);/);
+    assert.ok(body, "missing ocean composition");
+    const radiance = compileFunction(
+      "fn water(baseColor: f32, waterBodyScale: f32, oceanContribution: f32) -> f32 {" +
+        "return " +
+        body[1] +
+        "; }",
+      "water",
+    );
+    for (const t of [1, 0.64, 0.3]) {
+      const factors = column(t);
+      for (const coverage of [0, 0.35, 1]) {
+        assert.ok(
+          Math.abs(receiver(coverage) - (1 - coverage)) < 1e-6,
+          "terrain receive weight",
+        );
+      }
+      const direct = 0.8 * factors.x;
+      const shaded = radiance(0.2, factors.y, direct);
+      const expected = 0.2 * (0.28 + 0.72 * t) + 0.8 * t;
+      assert.ok(
+        Math.abs(shaded - expected) < 1e-6,
+        "water column and direct lobe",
+      );
+    }
+  }
+  check(globeShaderSource);
+  const bypass = globeShaderSource.replace(
+    "shadedWaterCoverage = oceanMixWeight;",
+    "shadedWaterCoverage = 0.0;",
+  );
+  assert.throws(() => check(bypass), /terrain receive weight/);
+  const twice = globeShaderSource.replace(
+    "baseColor * waterBodyScale + oceanContribution;",
+    "baseColor * waterBodyScale * waterBodyScale + oceanContribution;",
+  );
+  assert.throws(() => check(twice), /water column and direct lobe/);
+});
+
+test("the sea reflects the direct Sun without the ground shadow floor", () => {
+  const bodies = wgslFunctionBodies(globeShaderSource);
+  const sample = bodies.get("sampleCloudShadowTransmission");
+  const ocean = bodies.get("computeEnhancedOcean");
+  assert.match(
+    ocean,
+    /oceanShadow = sampleCloudShadowTransmission\(\s*cloudShadowPositionOperand\(oceanPosRTE, positionMC\)/,
+  );
+  assert.match(ocean, /evaluateEnhancedOceanCloudScales\(oceanShadow\.y\)/);
+  assert.match(
+    ocean,
+    /computeCelestialWaterSpecular\([^;]+coastalEffectiveMask \* mix\(oceanShadow\.x, 1\.0, nightBiolumGate\)/,
+  );
+  assert.match(
+    bodies.get("sampleCloudGroundShadow"),
+    /return sampleCloudShadowTransmission\(worldPos\)\.y;/,
+  );
+  // Evaluate the actual attenuation code after the map fetch. Supply the
+  // receiver's column, edge fade and control lanes at that boundary.
+  const start = sample.indexOf("let absorption =");
+  assert.ok(start >= 0);
+  const attenuation = compileFunction(
+    "fn attenuate(opticalDepth: f32, edgeFade: f32) -> vec2<f32> {" +
+      sample.slice(start).replace(/,\s*\)/g, ")") +
+      "}",
+    "attenuate",
+    {
+      camera: { cloudShadowControl: { y: 0.04, z: 1.0 } },
+      __functions: {
+        exp: Math.exp,
+        mix: (a, b, t) => (1 - t) * a + t * b,
+      },
+    },
+  );
+  for (const [depth, fade, sun, ground] of [
+    [0, 1, 1, 1],
+    [Math.log(2) / 0.04, 1, 0.5, 0.5],
+    [2450, 1, 0, 0.3],
+    [2450, 0.5, 0.5, 0.65],
+    [2450, 0, 1, 1],
+  ]) {
+    const value = attenuation(depth, fade);
+    assert.ok(Math.abs(value.x - sun) < 1e-6);
+    assert.ok(Math.abs(value.y - ground) < 1e-6);
+  }
+});
+
 test("the god-ray transmittance mask stays on the primary marchDeck RTE frame", () => {
   // The mask entry and the deck integration it may delegate to live in the
   // renderer's march composition, not necessarily in the march file.
@@ -952,9 +1199,29 @@ test("the god-ray transmittance mask stays on the primary marchDeck RTE frame", 
       `the mask must not build a private density coordinate (${name})`,
     );
   }
-  // The mask still reuses the SAME per-frame bind group as the visible march, so
-  // it cannot drift onto a different uniform frame.
-  assert.match(rendererSource, /maskPass\.setBindGroup\(0, bindGroup\);/);
+  // Color and shape views may change between the early mask and late draw.
+  // Both groups must bind the same camera uniform from the prepared frame.
+  // cloud-root-central.spec.mjs exercises the spatial family's group identity.
+  assert.match(
+    rendererSource,
+    /maskPass\.setBindGroup\(\s*0,\s*spatialFamily \? spatialEarlyDraw!\.bindGroup : earlyMaskGroup,?\s*\);/,
+  );
+  assert.match(
+    rendererSource,
+    /const earlyMaskGroup = getOrCreateCloudMainBindGroup\([^;]*?lease,\s*nonColorBindings,?\s*\);/,
+  );
+  assert.match(
+    rendererSource,
+    /const bindGroup =\s*spatialDraw\?\.bindGroup \?\?\s*getOrCreateCloudMainBindGroup\([^;]*?lease,\s*nonColorBindings,/,
+  );
+  assert.match(
+    rendererSource,
+    /const uniformBuffer = exactBindings\?\.uniform\.buffer \?\? cache\.uniformBuffer!;/,
+  );
+  assert.match(
+    rendererSource,
+    /binding: 3, resource: \{ buffer: uniformBuffer \}/,
+  );
 });
 
 test("environment capture stays on the CPU-f64 origin phases and a geodetic radius", () => {
@@ -1013,7 +1280,12 @@ test("every shader C13-06 touched passes naga validation", async () => {
   // `WebGPUVolumetricFogResources` prepends the same chunk at module scope.
   assert.doesNotThrow(() =>
     naga.validate_wgsl(
-      `${densityDomainSource}\n${defaultVariant(fogShaderSource)}`,
+      defaultVariant(
+        composeRendererTemplate(
+          "Renderer/WebGPU/WebGPUVolumetricFogResources.ts",
+          "VOLUMETRIC_FOG_COMPUTE_SOURCE",
+        ),
+      ),
     ),
   );
   // GlobeTerrain carries //>>ifdef blocks; validate the defines = 0 expansion

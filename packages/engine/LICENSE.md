@@ -1785,6 +1785,20 @@ The pseudo-random stream is AES-256-CTR over a zero plaintext keyed by SHA-256 o
 
 **Terms.** Natural Earth is public domain (terms summarised above) and EGM2008 is a work of the U.S. Government, not subject to copyright protection in the United States. No attribution obligation and no share-alike condition attach to either input; the credit above is given as the customary courtesy. The derived grid is made in this repository and is covered by its licence.
 
+### Global ocean/inland basin and fetch tensor — derived from Natural Earth and bathymetry prior
+
+**File:** `Source/Assets/WaterMask/globalOceanBasinTensor.bin` (1,036,812 bytes: a 12-byte `OBT1` header followed by a 720 × 360 RGBA8 grid at 0.5 degrees). Read by `Source/Scene/OceanBasinTensorMap.ts`. Fetched by `Source/Scene/Globe.js` only when opt-in water masks or the auto toroidal hydro clipmap are enabled; the default-off path never downloads it.
+
+**What it is, plainly:** a **procedural basin-classification and wave-fetch prior**, not measured oceanography. It separates connected world oceans and marginal seas from inland lakes, endorheic basins (e.g. Caspian Sea, Dead Sea), and continental rivers via connected-component flood fill on a 4×4 sub-sampled coastline/lake grid, and computes 8-ray coastal wave exposure and beach slope priors.
+
+**Inputs:** only the public-domain bundled assets already listed above (`ne50mCoastlines.bin`, `ne10mLakes.bin`, `ne10mRivers.bin`, and `globalBathymetryTensor.bin`). Zero non-public-domain or third-party datasets are included.
+
+**Conversion applied:** produced deterministically by `Tools/build-ocean-basin-tensor.mjs`; its shape is pinned by `Tools/visual-regression/water-mask-assets.spec.mjs`.
+
+**Credit:** Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com.
+
+**Terms.** All upstream inputs are public domain (Natural Earth) or U.S. Government public domain (EGM2008 via `globalBathymetryTensor.bin`). The derived grid is created in this repository and covered by its licence.
+
 # Tests
 
 The CesiumJS tests use the following third-party libraries and data.

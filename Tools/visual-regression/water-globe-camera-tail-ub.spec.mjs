@@ -126,6 +126,10 @@ const PRESEED = [
     // what both import, and a companion outside the entry's directory is not
     // seeded by the bundler.
     "OceanSurfacePrimitiveHelpers",
+    // GlobeWater's companion takes other names from the two ocean stubs the
+    // primitive also imports; seeded, the stubs declare both sets whichever
+    // importer the bundler reaches first.
+    "GlobeWaterOcean",
     "OctreeNode",
   ].map((s) => path.join(engine, "Scene", `${s}.js`)),
   ...["WaterRegionCollection", "GlobeSurfaceWeathering"].map((s) =>

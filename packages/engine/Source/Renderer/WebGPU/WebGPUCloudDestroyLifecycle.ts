@@ -8,7 +8,10 @@ import {
   type CloudQualityConfigLike,
 } from "./WebGPUCloudTierPresets.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
-import { createCloudShadowBindGroupCache } from "./WebGPUCloudShadowBindGroupCache.js";
+import {
+  destroyCloudShadowTargets,
+  invalidateCloudShadowSchedule,
+} from "./WebGPUCloudShadowTargets.js";
 import { releaseCloudAttachmentGeneration } from "./WebGPUCloudReconstructionAttachments.js";
 import {
   createCloudTemporalHistorySample,
@@ -200,6 +203,15 @@ export function enrollCloudPreparationEncoder(
           // Recording a shadow updates its projection before the atlas is submitted.
           // Only the matching lease and its actual writing encoder may publish it.
           const cache = lease.cache;
+          if (cache?.weatherPendingEncoder === encoder) {
+            cache.weatherPendingEncoder = undefined;
+            if (!submitted) {
+              cache.weatherContentVersion = -2;
+              cache.weatherDispatchedFrame = undefined;
+              cache.toroidalClipmap?.invalidateColumns();
+              invalidateCloudShadowSchedule(cache);
+            }
+          }
           const pending = cache?.shadowPendingWrite;
           if (
             cache &&
@@ -208,7 +220,14 @@ export function enrollCloudPreparationEncoder(
           ) {
             cache.shadowPendingWrite = null;
             if (!submitted) {
+              // The matrices and cache keys describe texels the GPU never
+              // received. Force a complete refresh on the next usable frame.
+              cache.shadowActive = false;
+              cache.shadowCascadeActive = false;
+              cache.shadowPublicationFrame = undefined;
               cache.shadowPublicationView = null;
+              invalidateCloudShadowSchedule(cache);
+              cache.shadowRenderedFrame = undefined;
             }
           }
           if (submitted) {
@@ -426,6 +445,14 @@ export function releaseCloudAttachmentResources(
   releaseCloudAttachmentGeneration(cache.attachmentGeneration);
 }
 
+/** Detach regional demand on a skipped cloud frame without retiring the View. */
+export function releaseCloudRegionalCoverage(
+  context: CesiumGraphicsContext,
+  view: object,
+): void {
+  context._cloudCache?.regionalResources?.setCoverageProvider(view, undefined);
+}
+
 export function releaseCloudViewResources(
   context: CesiumGraphicsContext,
   view: object,
@@ -438,10 +465,21 @@ export function releaseCloudViewResources(
   const cache = context._cloudCache;
   if (cache) {
     if (cache.shadowPublicationView === view) {
+      // The submission callback loses its ticket with this owner. The next
+      // view must refresh any map and atlas whose writes are still pending.
+      if (cache.shadowPendingWrite) {
+        invalidateCloudShadowSchedule(cache);
+        cache.shadowRenderedFrame = undefined;
+        cache.shadowActive = false;
+        cache.shadowCascadeActive = false;
+        cache.shadowPublicationFrame = undefined;
+      }
       cache.shadowPublicationView = null;
       cache.shadowPendingWrite = null;
     }
+    releaseCloudRegionalCoverage(context, view);
     releaseScalarZeroView(cache, view);
+    cache.releaseWaterReflection?.(view);
     cache.spatialRootBridge?.releaseView(view);
   }
 }
@@ -532,6 +570,7 @@ export function destroyProceduralCloudResources(
     cache.marchModules = null;
     cache.marchPipelineLayout = null;
     cache.marchPipelineLayoutClipmap = null;
+    cache.releaseWaterReflection?.();
     cache.toroidalClipmap?.destroy();
     cache.toroidalClipmap = null;
     if (cache.quarterTexture) {
@@ -544,6 +583,15 @@ export function destroyProceduralCloudResources(
       cache.quarterView = null;
       cache.quarterWidth = 0;
       cache.quarterHeight = 0;
+    }
+    if (cache.quarterDepthTexture) {
+      destroyCloudGpuResource(
+        context,
+        cache.quarterDepthTexture,
+        "Cloud checkerboard depth",
+      );
+      cache.quarterDepthTexture = null;
+      cache.quarterDepthView = null;
     }
     cache.checkerboardActive = false;
     cache.temporalCheckerboardPipeline = null;
@@ -567,6 +615,7 @@ export function destroyProceduralCloudResources(
     );
     cache.weatherTexture = null;
     cache.weatherTextureLayers = 0;
+    cache.weatherPendingEncoder = undefined;
     cache.weatherVertical = undefined;
     cache.weatherVerticalRequested = false;
     cache.weatherPopulations = undefined;
@@ -638,47 +687,7 @@ export function destroyProceduralCloudResources(
     cache.lutPlaceholderTexture = null;
     cache.lutPlaceholderView = null;
     cache.lutSampler = null;
-    destroyCloudGpuResource(
-      context,
-      cache.shadowTexture,
-      "Cloud shadow texture",
-    );
-    cache.shadowTexture = null;
-    cache.shadowView = null;
-    destroyCloudGpuResource(
-      context,
-      cache.shadowPlaceholderTexture,
-      "Cloud shadow placeholder",
-    );
-    cache.shadowPlaceholderTexture = null;
-    cache.shadowPlaceholderView = null;
-    cache.shadowSampler = null;
-    cache.shadowPipeline = null;
-    cache.shadowBindGroupLayout = null;
-    cache.shadowBindGroups = createCloudShadowBindGroupCache();
-    destroyCloudGpuResource(
-      context,
-      cache.shadowUniformBuffer,
-      "Cloud shadow uniform buffer",
-    );
-    cache.shadowUniformBuffer = null;
-    cache.shadowSize = 0;
-    cache.shadowActive = false;
-    destroyCloudGpuResource(
-      context,
-      cache.shadowCascadeTexture,
-      "Cloud shadow cascade texture",
-    );
-    cache.shadowCascadeTexture = null;
-    cache.shadowCascadeView = null;
-    destroyCloudGpuResource(
-      context,
-      cache.shadowCascadeUniformBuffer,
-      "Cloud shadow cascade uniform buffer",
-    );
-    cache.shadowCascadeUniformBuffer = null;
-    cache.shadowCascadeActive = false;
-    cache.shadowCascadeSize = 0;
+    destroyCloudShadowTargets(context, cache, destroyCloudGpuResource);
     destroyCloudGpuResource(context, cache.maskTexture, "Cloud mask texture");
     destroyCloudGpuResource(
       context,

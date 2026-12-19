@@ -25,9 +25,23 @@ import {
   type RegionalWeatherCoverageSlice,
   type ResolvedRegionalBracket,
 } from "../../Scene/Weather/WeatherRegionalResidency.js";
-import type { RegionalCoverageTile } from "../../Scene/Weather/WeatherRegionalCoverage.js";
-import { destroyCloudGpuResource } from "./WebGPUCloudDestroyLifecycle.js";
-import { resolveCloudInverseProjection } from "./WebGPUCloudFrameUniformPacker.js";
+import type {
+  RegionalCoverageDemand,
+  RegionalCoverageRequest,
+  RegionalCoverageTile,
+} from "../../Scene/Weather/WeatherRegionalCoverage.js";
+import {
+  regionalCoveragePlanes,
+  regionalCoverageStride,
+} from "../../Scene/Weather/WeatherRegionalCoverageEncoding.js";
+import {
+  destroyCloudGpuResource,
+  reportCloudLifecycleError,
+} from "./WebGPUCloudDestroyLifecycle.js";
+import {
+  type PackedCloudUniformState,
+  resolveCloudInverseProjection,
+} from "./WebGPUCloudFrameUniformPacker.js";
 import { ShaderDefineExt } from "./WebGPUShaderDefines.js";
 import { alignBytesPerRow256 } from "./WebGPUAlignmentAndMathUtils.js";
 
@@ -79,6 +93,74 @@ function padRowsToAlignment(
   return out;
 }
 
+// Intersect one projected ray with the WGS84 surface at an offset height.
+// Record both roots so a ray starting inside a layer can use the exit.
+function shellRoots(
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  height: number,
+  roots: Float64Array,
+): boolean {
+  const xy = 1.0 / (WGS84_A + height) ** 2;
+  const zz = 1.0 / (WGS84_B + height) ** 2;
+  const a = (dx * dx + dy * dy) * xy + dz * dz * zz;
+  const b = (x * dx + y * dy) * xy + z * dz * zz;
+  const c = (x * x + y * y) * xy + z * z * zz - 1.0;
+  const d = b * b - a * c;
+  if (!(d >= 0.0 && a > 0.0)) {
+    return false;
+  }
+  const root = Math.sqrt(d);
+  roots[0] = (-b - root) / a;
+  roots[1] = (-b + root) / a;
+  return roots[1] > 0.0;
+}
+
+function visibleDeckDistance(
+  x: number,
+  y: number,
+  z: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  middle: number,
+  halfDepth: number,
+  roots: Float64Array,
+): number {
+  // The ground occludes the exit on the far side of Earth.
+  const ground = shellRoots(x, y, z, dx, dy, dz, 0, roots)
+    ? Math.max(0, roots[0])
+    : Infinity;
+  if (shellRoots(x, y, z, dx, dy, dz, middle, roots)) {
+    const hit = roots[0] > 0 ? roots[0] : roots[1];
+    if (hit < ground) {
+      return hit;
+    }
+  }
+  // Inside the layer and on grazing paths there may be no midpoint hit.
+  // Take the first visible interval inside the outer shell but outside the base.
+  if (
+    !(halfDepth > 0) ||
+    !shellRoots(x, y, z, dx, dy, dz, middle + halfDepth, roots)
+  ) {
+    return -1;
+  }
+  let start = Math.max(0, roots[0]);
+  let end = Math.min(ground, roots[1]);
+  if (shellRoots(x, y, z, dx, dy, dz, middle - halfDepth, roots)) {
+    if (roots[0] > start) {
+      end = Math.min(end, roots[0]);
+    } else {
+      start = Math.max(start, roots[1]);
+    }
+  }
+  return end > start ? (start + end) * 0.5 : -1;
+}
+
 /**
  * Projects a 7x7 NDC grid onto the WGS84 oblate cloud shell `(a+h, a+h, b+h)`
  * in both perspective (`abs(invProj[15]) <= 0.5`) and 3D orthographic
@@ -94,19 +176,19 @@ export function computeRegionalShellFootprint(
   },
   shellAltitudeMeters = 2500.0,
   viewportWidth = 1280,
+  samples?: RegionalCoverageDemand[],
+  halfDepthMeters = 0,
 ): RegionalShellFootprint {
   const orthographic =
     Math.abs((inverseProjection[15] ?? 0.0) - 1.0) < 1.0e-3 &&
     Math.abs(inverseProjection[11] ?? 1.0) < 1.0e-5 &&
     Math.abs(inverseProjection[10] ?? 0.0) > 1.0e-3 &&
     (inverseProjection[14] ?? 0.0) < 0.0;
-  const rx = WGS84_A + shellAltitudeMeters;
-  const ry = WGS84_A + shellAltitudeMeters;
-  const rz = WGS84_B + shellAltitudeMeters;
-  const invRx2 = 1.0 / (rx * rx);
-  const invRy2 = 1.0 / (ry * ry);
-  const invRz2 = 1.0 / (rz * rz);
+  const roots = new Float64Array(2);
 
+  const pixelScale =
+    (2 * Math.abs(inverseProjection[0])) / Math.max(1, viewportWidth);
+  const zScale = (WGS84_A / WGS84_B) ** 2;
   let hitCount = 0;
   let sinLonSum = 0.0;
   let cosLonSum = 0.0;
@@ -173,20 +255,18 @@ export function computeRegionalShellFootprint(
         rdZ = wz / wLen;
       }
 
-      const a = rdX * rdX * invRx2 + rdY * rdY * invRy2 + rdZ * rdZ * invRz2;
-      const b =
-        2.0 * (roX * rdX * invRx2 + roY * rdY * invRy2 + roZ * rdZ * invRz2);
-      const c =
-        roX * roX * invRx2 + roY * roY * invRy2 + roZ * roZ * invRz2 - 1.0;
-      const disc = b * b - 4.0 * a * c;
-      if (disc < 0.0 || a <= 0.0) {
-        continue;
-      }
-      const root = Math.sqrt(disc);
-      const t0 = (-b - root) / (2.0 * a);
-      const t1 = (-b + root) / (2.0 * a);
-      const tHit = t0 > 0.0 ? t0 : t1 > 0.0 ? t1 : -1.0;
-      if (tHit <= 0.0) {
+      const tHit = visibleDeckDistance(
+        roX,
+        roY,
+        roZ,
+        rdX,
+        rdY,
+        rdZ,
+        shellAltitudeMeters,
+        halfDepthMeters,
+        roots,
+      );
+      if (!(tHit > 0)) {
         continue;
       }
       const hx = roX + rdX * tHit;
@@ -194,7 +274,21 @@ export function computeRegionalShellFootprint(
       const hz = roZ + rdZ * tHit;
       const axial = Math.hypot(hx, hy);
       const lon = axial > 1.0e-6 ? Math.atan2(hy, hx) : 0.0;
-      const lat = Math.atan2(hz * (WGS84_A / WGS84_B), Math.max(axial, 1.0e-6));
+      // Match cloudRegionalLonLat, which uses the ellipsoid normal.
+      const lat = Math.atan2(hz * zScale, axial);
+      if (samples) {
+        const point = (samples[hitCount] ??= {
+          longitude: 0.0,
+          latitude: 0.0,
+          metersPerPixel: 0.0,
+        });
+        point.longitude = lon;
+        point.latitude = lat;
+        point.metersPerPixel = Math.max(
+          1.0,
+          pixelScale * (orthographic ? 1 : tHit),
+        );
+      }
       hitCount++;
       sinLonSum += Math.sin(lon);
       cosLonSum += Math.cos(lon);
@@ -205,6 +299,9 @@ export function computeRegionalShellFootprint(
     }
   }
 
+  if (samples) {
+    samples.length = hitCount;
+  }
   if (hitCount === 0) {
     return {
       hitCount: 0,
@@ -216,13 +313,10 @@ export function computeRegionalShellFootprint(
   }
   const centerLonRad = Math.atan2(sinLonSum / hitCount, cosLonSum / hitCount);
   const centerLatRad = latSum / hitCount;
-  const metersPerPixel = orthographic
-    ? Math.max(
-        1.0,
-        (2.0 * Math.abs(inverseProjection[0] || 1000.0)) /
-          Math.max(1, viewportWidth),
-      )
-    : Math.max(1.0, (minHitT * 1.2) / Math.max(1, viewportWidth));
+  const metersPerPixel = Math.max(
+    1.0,
+    pixelScale * (orthographic ? 1 : minHitT),
+  );
   return {
     hitCount,
     centerLonRad,
@@ -250,6 +344,12 @@ export class CloudRegionalResources {
   private _atlasH = 0;
   private _bracketKey0 = -1;
   private _bracketKey1 = -1;
+  private _coverage0?: RegionalWeatherCoverageSlice;
+  private _coverage1?: RegionalWeatherCoverageSlice;
+  private readonly _datedPages = new WeakMap<
+    RegionalCoverageTile,
+    ResolvedRegionalBracket
+  >();
 
   private _condensateTexture: GPUTexture | null = null;
   private _condensateView: GPUTextureView | null = null;
@@ -265,11 +365,56 @@ export class CloudRegionalResources {
   destroyedTextureCount = 0;
   lastTemporalAlpha = 0.0;
   lastShellFootprint: RegionalShellFootprint | null = null;
+  // Synchronous projection scratch. Residency snapshots only the selected page.
+  readonly coverageSamples: RegionalCoverageDemand[] = [];
+  private readonly _coverageOwners = new Map<object, RegionalProvider>();
   private _destroyed = false;
 
   constructor(device: GPUDevice, context: CesiumGraphicsContext) {
     this._device = device;
     this._context = context;
+  }
+
+  /** Retain the subscriber even while a requested page is still in flight. */
+  setCoverageProvider(view: object, next: RegionalProvider | undefined): void {
+    const previous = this._coverageOwners.get(view);
+    if (next === previous) {
+      return;
+    }
+    if (previous) {
+      this._coverageOwners.delete(view);
+      try {
+        previous.releaseRegionalCoverage?.(view);
+      } catch (error) {
+        reportCloudLifecycleError(
+          this._context,
+          "Regional coverage release failed.",
+          error,
+        );
+      }
+    }
+    if (next?.releaseRegionalCoverage) {
+      this._coverageOwners.set(view, next);
+    }
+  }
+
+  // The provider returns the same immutable tile while a view stays on a page.
+  // Reuse its converted planes without retaining pages evicted by the provider.
+  datedCoverage(
+    tile: RegionalCoverageTile | null,
+  ): ResolvedRegionalBracket | null {
+    if (!tile) {
+      return null;
+    }
+    const cached = this._datedPages.get(tile);
+    if (cached) {
+      return cached;
+    }
+    const bracket = adaptRegionalCoverageToBracket(tile);
+    if (bracket) {
+      this._datedPages.set(tile, bracket);
+    }
+    return bracket;
   }
 
   get uniformBuffer(): GPUBuffer | null {
@@ -381,6 +526,8 @@ export class CloudRegionalResources {
     );
     this._bracketKey0 = bracket.bracketKey0;
     this._bracketKey1 = bracket.bracketKey1;
+    this._coverage0 = bracket.epoch0.coverage;
+    this._coverage1 = bracket.epoch1.coverage;
     this.arrayUploads++;
   }
 
@@ -483,7 +630,10 @@ export class CloudRegionalResources {
       if (
         !this._arrayView ||
         this._bracketKey0 !== bracket.bracketKey0 ||
-        this._bracketKey1 !== bracket.bracketKey1
+        this._bracketKey1 !== bracket.bracketKey1 ||
+        // A new footprint or corrected page can share both UTC keys.
+        this._coverage0 !== bracket.epoch0.coverage ||
+        this._coverage1 !== bracket.epoch1.coverage
       ) {
         this._uploadArrayBracket(device, bracket);
       }
@@ -540,6 +690,9 @@ export class CloudRegionalResources {
       return;
     }
     this._destroyed = true;
+    for (const view of this._coverageOwners.keys()) {
+      this.setCoverageProvider(view, undefined);
+    }
     destroyCloudGpuResource(
       this._context,
       this._uniformBuffer,
@@ -574,6 +727,8 @@ export class CloudRegionalResources {
     this._uniformBuffer = null;
     this._arrayTexture = null;
     this._arrayView = null;
+    this._coverage0 = undefined;
+    this._coverage1 = undefined;
     this._condensateTexture = null;
     this._condensateView = null;
     this._arrayFallbackTexture = null;
@@ -581,6 +736,17 @@ export class CloudRegionalResources {
     this._condensateFallbackTexture = null;
     this._condensateFallbackView = null;
   }
+}
+
+interface RegionalProvider {
+  getSource?(): unknown;
+  getRegionalBracket?(interpolate: boolean): ResolvedRegionalBracket | null;
+  getRegionalCoverage?(
+    parent: unknown,
+    demand: RegionalCoverageRequest | null,
+    view: object,
+  ): RegionalCoverageTile | null;
+  releaseRegionalCoverage?(view: object): void;
 }
 
 export interface RegionalCloudConfigLike {
@@ -605,20 +771,25 @@ export function adaptRegionalCoverageToBracket(
     return null;
   }
   const pixelCount = tile.width * tile.height;
-  const stride = tile.bytes.byteLength >= pixelCount * 4 ? 4 : 2;
-  if (tile.bytes.byteLength < pixelCount * stride) {
+  const stride = regionalCoverageStride(tile.encoding);
+  if (
+    !stride ||
+    tile.bytes.length !==
+      pixelCount * stride * regionalCoveragePlanes(tile.encoding)
+  ) {
     return null;
   }
   const coverage = new Float32Array(pixelCount);
   const validity = new Float32Array(pixelCount);
   for (let i = 0; i < pixelCount; i++) {
     const base = i * stride;
-    const obsArea = tile.bytes[base + 1] / 255.0;
-    const infArea = stride === 4 ? tile.bytes[base + 3] / 255.0 : 0.0;
-    const obsMass = tile.bytes[base] / 255.0;
-    const infMass = stride === 4 ? tile.bytes[base + 2] / 255.0 : 0.0;
-    coverage[i] = Math.min(1.0, obsMass + infMass);
-    validity[i] = Math.min(1.0, obsArea + infArea);
+    // The total plane comes first. Its two masses already include their
+    // observed and inferred areas. The atlas packer applies validity once.
+    const area =
+      tile.bytes[base + 1] + (stride === 4 ? tile.bytes[base + 3] : 0);
+    const mass = tile.bytes[base] + (stride === 4 ? tile.bytes[base + 2] : 0);
+    coverage[i] = area > 0 ? Math.min(1.0, mass / area) : 0.0;
+    validity[i] = Math.min(1.0, area / 255.0);
   }
   const slice: RegionalWeatherCoverageSlice = {
     bounds: tile.bounds,
@@ -650,6 +821,8 @@ export function prepareCloudRegionalFrame(
   cache: {
     regionalResources?: CloudRegionalResources | null;
     regionalCoverageActive?: boolean;
+    weatherView?: GPUTextureView | null;
+    weatherProviderBytes?: Uint8Array | null;
     regionalCondensateActive?: boolean;
     regionalFormationGuideActive?: boolean;
     orthographicFrustumActive?: boolean;
@@ -657,39 +830,42 @@ export function prepareCloudRegionalFrame(
   },
   config: RegionalCloudConfigLike,
   weatherProvider: unknown,
+  view: object = context,
+  packed?: PackedCloudUniformState,
 ): void {
   const reqCov = config.cloudRegionalCoverage === true;
   const reqCond = config.cloudRegionalCondensate === true;
   const reqForm = config.cloudRegionalFormationGuide === true;
   const orthoActive = cache.orthographicFrustumActive === true;
   if (!reqCov && !reqCond && !reqForm && !orthoActive) {
+    cache.regionalResources?.setCoverageProvider(view, undefined);
     cache.regionalCoverageActive = false;
     cache.regionalCondensateActive = false;
     cache.regionalFormationGuideActive = false;
     cache.regionalPrepared = null;
     return;
   }
-  const provider = weatherProvider as
-    | {
-        getRegionalBracket?: (
-          enableInterpolation?: boolean,
-        ) => ResolvedRegionalBracket | null;
-        getRegionalCoverage?: (
-          parent: unknown,
-          demand: {
-            longitude: number;
-            latitude: number;
-            metersPerPixel: number;
-          } | null,
-          consumer?: object,
-        ) => RegionalCoverageTile | null;
-        _snapshot?: unknown;
-      }
-    | undefined;
+  const provider = weatherProvider as RegionalProvider | null | undefined;
   let bracket =
     provider?.getRegionalBracket?.(config.cloudWeatherTimeBracket !== false) ??
     null;
-  cache.regionalResources ??= new CloudRegionalResources(device, context);
+  const resources = (cache.regionalResources ??= new CloudRegionalResources(
+    device,
+    context,
+  ));
+  const parent = packed?.publication?.current;
+  // The child must refine the exact bytes actually bound by this draw. A
+  // standalone coverage callback can also supply its own page without a map.
+  const usable = parent
+    ? packed?.weatherMapApplied &&
+      packed.weatherView === cache.weatherView &&
+      cache.weatherProviderBytes === parent.bytes
+    : !packed?.usesPublication || provider?.getSource?.() === null;
+  const dated =
+    reqCov && !bracket && usable && provider?.getRegionalCoverage
+      ? provider
+      : undefined;
+  resources.lastShellFootprint = null;
   const usState = context.uniformState as
     | {
         readonly inverseProjection?: ArrayLike<number>;
@@ -709,33 +885,35 @@ export function prepareCloudRegionalFrame(
   ) {
     scratchFootprintInvProj.fill(0.0);
     resolveCloudInverseProjection(usState, scratchFootprintInvProj, true);
-    const midAlt =
-      0.5 *
-      ((config.cloudLayerBottom ?? 1500.0) + (config.cloudLayerTop ?? 4000.0));
-    cache.regionalResources.lastShellFootprint = computeRegionalShellFootprint(
+    const base = config.cloudLayerBottom ?? 1500.0;
+    const top = config.cloudLayerTop ?? 4000.0;
+    resources.lastShellFootprint = computeRegionalShellFootprint(
       scratchFootprintInvProj,
       usState.inverseView,
       usState.cameraPosition,
-      midAlt,
+      (base + top) * 0.5,
       context.drawingBufferWidth || 1280,
+      dated ? resources.coverageSamples : undefined,
+      (top - base) * 0.5,
     );
   }
-  if (!bracket && provider?.getRegionalCoverage) {
-    const footprint = cache.regionalResources.lastShellFootprint;
-    const datedTile = provider.getRegionalCoverage(
-      provider._snapshot,
-      footprint
-        ? {
-            longitude: footprint.centerLonRad,
-            latitude: footprint.centerLatRad,
-            metersPerPixel: footprint.metersPerPixel,
-          }
-        : null,
-      context,
-    );
-    bracket = adaptRegionalCoverageToBracket(datedTile);
+  const footprint = resources.lastShellFootprint;
+  const visible = footprint && footprint.hitCount > 0;
+  const owner = visible || !parent ? dated : undefined;
+  resources.setCoverageProvider(view, owner);
+  if (owner?.getRegionalCoverage) {
+    const demand = visible
+      ? {
+          longitude: footprint.centerLonRad,
+          latitude: footprint.centerLatRad,
+          metersPerPixel: footprint.metersPerPixel,
+          samples: resources.coverageSamples,
+        }
+      : null;
+    const page = owner.getRegionalCoverage(parent, demand, view);
+    bracket = resources.datedCoverage(page);
   }
-  const prepared = cache.regionalResources.prepare(device, bracket, {
+  const prepared = resources.prepare(device, bracket, {
     requestCoverage: reqCov,
     requestCondensate: reqCond,
     requestFormation: reqForm,

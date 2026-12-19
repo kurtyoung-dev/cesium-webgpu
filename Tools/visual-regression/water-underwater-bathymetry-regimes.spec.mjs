@@ -491,10 +491,10 @@ test("8. Single-pass FFT compute chain & auto-sleep, OceanSurface submerged Snel
   assert.ok(
     /OCEAN_SLEEP_MIN_HEIGHT_M = -80\.0;/.test(oceanPrimitiveSrc) &&
       /OCEAN_SLEEP_MAX_HEIGHT_M = 15000\.0;/.test(oceanPrimitiveSrc) &&
-      /_fftComputeActive =\s*heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&\s*heightAboveSeaM <= OCEAN_SLEEP_MAX_HEIGHT_M;/.test(
+      /_fftComputeActive =\s*!strictlyInlandSleep &&\s*heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&\s*heightAboveSeaM <= OCEAN_SLEEP_MAX_HEIGHT_M;/.test(
         oceanPrimitiveSrc,
       ),
-    "OceanSurfacePrimitive.update must auto-sleep the FFT ocean in Orbit (>15 km) and Deep Underwater (<-80 m)",
+    "OceanSurfacePrimitive.update must auto-sleep the FFT ocean inland, above 15 km and below -80 m",
   );
   assert.ok(
     !oceanRendererSrc.includes("camHeight > 15000.0"),

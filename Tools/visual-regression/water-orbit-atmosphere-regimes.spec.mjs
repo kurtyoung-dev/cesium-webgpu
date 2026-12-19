@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 import {
   preprocess,
-  ShaderDefine,
+  ShaderDefineHi,
   readEngineShader,
 } from "./lib/wgsl-variant.mjs";
 import {
@@ -79,16 +79,38 @@ describe("Phase 2 — Orbit & Atmosphere Regimes: Cox-Munk Glint, Cloud Shadow C
       /let enuToEye = eastNorthUpToEyeCoordinates\(positionMC,\s*normalEC\);/,
       "Cox-Munk must orient wind axes through eastNorthUpToEyeCoordinates",
     );
+    // The coupling lives inside the enhanced ocean: the direct beam (glint)
+    // takes the unfloored cloud transmittance, the water body a softened
+    // column scale (0.28 + 0.72 t), and the terrain cloud-shadow multiply
+    // skips the water it already shaded.
     assert.match(
       globeWgsl,
-      /let glintExcess = max\(oceanColor - color,\s*vec3<f32>\(0\.0\)\);/,
-      "Cloud shadow water coupling must isolate glintExcess on ENHANCED_OCEAN",
+      /let oceanCloudScales = evaluateEnhancedOceanCloudScales\(oceanShadow\.y\);\s*let oceanCloudTrans = oceanCloudScales\.x;\s*let oceanCloudColumnScale = oceanCloudScales\.y;/,
+      "Cloud shadow water coupling must isolate the direct glint transmittance on ENHANCED_OCEAN",
     );
     assert.match(
       globeWgsl,
-      /let coolSkyAmbient = vec3<f32>\(0\.02,\s*0\.05,\s*0\.11\) \* waterMask;/,
-      "Cloud shadow water coupling must retain cool ambient sky reflection under clouds",
+      /fn evaluateEnhancedOceanCloudScales\(cloudTrans: f32\) -> vec2<f32> \{\s*let t = clamp\(cloudTrans, 0\.0, 1\.0\);\s*return vec2<f32>\(t, 0\.28 \+ 0\.72 \* t\);/,
+      "Cloud shadow water coupling must keep diffuse water-column light under clouds",
     );
+    assert.match(
+      globeWgsl,
+      /cloudShadowDirectShare \*= 1\.0 - shadedWaterCoverage;/,
+      "the terrain cloud-shadow multiply must skip the enhanced water it already shaded",
+    );
+    const enhancedHi = ShaderDefineHi.ENHANCED_OCEAN;
+    assert.ok(Number.isInteger(enhancedHi) && enhancedHi > 0);
+    // ENHANCED_OCEAN is a high define; the low word carries none for this.
+    const defaultText = preprocess(globeWgsl, 0, 0);
+    const enhancedText = preprocess(globeWgsl, 0, enhancedHi);
+    for (const token of [
+      "oceanCloudTrans",
+      "cloudShadowDirectShare",
+      "shadedWaterCoverage",
+    ]) {
+      assert.ok(enhancedText.includes(token), `enhanced carries ${token}`);
+      assert.ok(!defaultText.includes(token), `default carries no ${token}`);
+    }
 
     const nagaDir = path.join(
       repoRoot,
@@ -105,13 +127,9 @@ describe("Phase 2 — Orbit & Atmosphere Regimes: Cox-Munk Glint, Cloud Shadow C
 
     assert.doesNotThrow(() => {
       naga.validate_wgsl(preprocess(globeWgsl, 0, 0));
-      naga.validate_wgsl(
-        preprocess(
-          globeWgsl,
-          ShaderDefine.HAS_WATER_MASK | ShaderDefine.ENHANCED_OCEAN,
-          0,
-        ),
-      );
+      // ENHANCED_OCEAN is a high define (ShaderDefine has no such member,
+      // and a low-word form would compile the default variant twice).
+      naga.validate_wgsl(preprocess(globeWgsl, 0, enhancedHi));
     });
   });
 

@@ -7,6 +7,7 @@
  * @module WebGPUSceneRendererEnvironmentDemand
  */
 
+import { hasGlobeCloudFrame } from "./WebGPUSceneRendererGlobePreparation.js";
 import { hasViewPrecipitationDemand } from "../../Scene/AtmosphericEffects.js";
 
 interface EnvironmentalEffectDemandScene {
@@ -15,13 +16,16 @@ interface EnvironmentalEffectDemandScene {
   _enableNPROutlines?: boolean;
   _enableContactShadows?: boolean;
   aerialPerspective?: boolean;
+  aurora?: { enabled?: boolean };
   globe?: {
     defaultCloudCollection?: {
+      show?: boolean;
       renderMode?: number;
       volumetric?: { enabled?: boolean };
     };
   };
   _frameState?: {
+    frameNumber?: number;
     camera?: object;
     atmosphericConditions?: {
       volumetricFog?: { enabled?: boolean };
@@ -32,6 +36,10 @@ interface EnvironmentalEffectDemandScene {
 
 interface EnvironmentalEffectDemandContext {
   readonly hasVolumetricCloudRequest?: boolean;
+  readonly _options?: {
+    retainCloudVisibilityDepth?: boolean;
+    retainCanonicalVisibilityDepth?: boolean;
+  };
 }
 
 // A view that drew particles needs one final visit to suspend them when its weather clears.
@@ -58,11 +66,13 @@ export function hasVolumetricCloudDemand(
   scene: unknown,
   context: EnvironmentalEffectDemandContext,
 ): boolean {
-  const managedClouds = (scene as EnvironmentalEffectDemandScene).globe
-    ?.defaultCloudCollection;
+  const owner = scene as EnvironmentalEffectDemandScene;
+  const managedClouds = owner.globe?.defaultCloudCollection;
   return (
     context.hasVolumetricCloudRequest === true ||
+    hasGlobeCloudFrame(owner._view, owner._frameState?.frameNumber, context) ||
     (managedClouds?.renderMode === 1 &&
+      managedClouds.show !== false &&
       managedClouds.volumetric?.enabled === true)
   );
 }
@@ -82,7 +92,10 @@ export function hasCanonicalDepthDemand(
     hasVolumetricCloudDemand(scene, context) ||
     ac?.volumetricFog?.enabled === true ||
     ac?.effects?.groundFog?.enabled === true ||
-    demandScene.aerialPerspective === true
+    demandScene.aerialPerspective === true ||
+    (demandScene.aurora?.enabled === true &&
+      context._options?.retainCloudVisibilityDepth === true &&
+      context._options?.retainCanonicalVisibilityDepth === true)
   );
 }
 

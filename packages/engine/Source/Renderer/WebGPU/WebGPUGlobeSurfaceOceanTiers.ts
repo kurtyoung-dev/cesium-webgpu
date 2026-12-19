@@ -610,10 +610,9 @@ export function isGlobePipelineLiddingSea(
 
 /**
  * Records a pipeline a globe tile draws in the current frame while the
- * enhanced ocean is on. Recorded: the first pass's pipeline whatever it writes
- * (a translucent globe's blend colour pass writes no depth, but a lid-less one
- * styles its water texels as the sea in the scene colour the refraction
- * samples over a seabed), each depth-only pre-pass of a translucent globe, and
+ * enhanced ocean is on. Always include the tile's first pass. For a
+ * translucent globe this conservatively includes the blended front, which
+ * runs after the ocean. Also record the opaque back that writes depth and
  * the tile provider's wireframe overlay, whose line list never lids (the
  * scene's `debugShowGlobeWireframe` overlay is a first pass and is recorded as
  * one). Not recorded: imagery overdraw

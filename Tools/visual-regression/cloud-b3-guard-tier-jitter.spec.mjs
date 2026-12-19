@@ -10,8 +10,9 @@
 // scene-mode morph. This spec drives the real renderer's prepare step through the
 // shared central-hook harness and reads the quality flags it packs.
 //
-// WHERE THE GUARD LIVES. `WebGPUProceduralCloudRenderer.ts`
-// (`temporalReprojectionSupported`) and `WebGPUCloudTierPresets.ts`
+// WHERE THE GUARD LIVES. `WebGPUCloudUniformLayout.ts`
+// (`supportsCloudTemporalReprojection`, which the uniform packer asks for
+// `temporalReprojectionSupported`) and `WebGPUCloudTierPresets.ts`
 // (`buildCloudQualityBlock`). The preset rule is the unit's change; the renderer
 // is a file the unit shares with the W5/W6 wave, so a tree without the unit's
 // preset rule fails the morphing case here.
@@ -39,12 +40,14 @@ const HALF_RES = 1 << 1;
 const TEMPORAL = 1 << 2;
 const JITTER = 1 << 3;
 const SCENE2D = 2;
-const SUPPORT_RULE =
-  "!temporalProjectionOrthographic && frameState.mode !== SceneMode.MORPHING;";
-const ORTHOGRAPHIC_CLAUSE = "!temporalProjectionOrthographic &&";
-const ORTHOGRAPHIC_CLASS = "temporalFrustum instanceof OrthographicFrustum ||";
+// The packer asks `supportsCloudTemporalReprojection` in this module.
+const RULE_FILE = "WebGPUCloudUniformLayout.ts";
+const ORTHOGRAPHIC_CLASS = "!(frustum instanceof OrthographicFrustum) &&";
 const OFF_CENTER_CLASS =
-  "temporalFrustum instanceof OrthographicOffCenterFrustum;";
+  "!(frustum instanceof OrthographicOffCenterFrustum) &&";
+const ORTHOGRAPHIC_CLAUSE = `${ORTHOGRAPHIC_CLASS}\n    ${OFF_CENTER_CLASS}`;
+const MORPH_CLAUSE = "frameState.mode !== SceneMode.MORPHING";
+const SUPPORT_RULE = `${ORTHOGRAPHIC_CLAUSE}\n    ${MORPH_CLAUSE}`;
 let loads = 0;
 // A distinct load number in the published object keeps every bundle a fresh
 // module: the bundler folds `true && x` to `x`, so two different edits can emit
@@ -110,10 +113,10 @@ test("the cinematic tier keeps its spatial jitter in 3D and in a morph, with no 
 test("inertness mutant: a renderer that supports reprojection in a morph fails the morphing contract", async () => {
   let replaced = 0;
   const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUCloudFrameUniformPacker.ts") return text;
+    if (name !== RULE_FILE) return text;
     replaced = text.split(SUPPORT_RULE).length - 1;
     assert.equal(replaced, 1, "the support rule occurs once in the renderer");
-    return text.replace(SUPPORT_RULE, () => "true;");
+    return text.replace(SUPPORT_RULE, () => "true");
   });
   assert.equal(replaced, 1);
   assert.throws(() => assertMorphingContract(mutant), assert.AssertionError);
@@ -125,7 +128,7 @@ async function loadWithFrustums(edit = (text) => text) {
   let replaced = 0;
   delete globalThis.__landrovalFrustums;
   const loaded = await loadCentral((text, name) => {
-    if (name !== "WebGPUCloudFrameUniformPacker.ts") return text;
+    if (name !== RULE_FILE) return text;
     replaced++;
     return edit(text) + publishFrustums();
   });
@@ -199,13 +202,9 @@ test("negative control: the same frustum-bearing fixture with a perspective frus
 test("inertness mutants: an orthographic clause, an orthographic class or an off-center class made unreachable fails the orthographic contract", async () => {
   const mutants = [
     ["orthographic clause", ORTHOGRAPHIC_CLAUSE, "true &&"],
-    ["orthographic class", ORTHOGRAPHIC_CLASS, "false ||"],
-    ["off-center class", OFF_CENTER_CLASS, "false;"],
-    [
-      "whole support rule",
-      SUPPORT_RULE,
-      "frameState.mode !== SceneMode.MORPHING;",
-    ],
+    ["orthographic class", ORTHOGRAPHIC_CLASS, "true &&"],
+    ["off-center class", OFF_CENTER_CLASS, "true &&"],
+    ["whole support rule", SUPPORT_RULE, MORPH_CLAUSE],
   ];
   for (const [label, before, after] of mutants) {
     let matches = 0;

@@ -133,7 +133,7 @@ struct U {
   oneOverRadiiSq: vec3<f32>, _p9: f32,              // 208..223
 
   sunDirMC: vec3<f32>, onlySunLighting: f32,        // 224..239 (u32-as-f32)
-  sceneLightDirMC: vec3<f32>, _p10: f32,            // 240..255
+  sceneLightDirMC: vec3<f32>, moonHdrGain: f32,     // 240..255 (byte 252: linear-HDR radiance gain, 0.0 in SDR)
 
   moonDirWC: vec3<f32>, phaseFraction: f32,         // 256..271
 
@@ -669,7 +669,18 @@ fn fs(i: VO) -> FragOut {
   // and when disabled, so the legacy output is byte-identical there. The wash
   // is what makes a daytime disc pale and sky-blended instead of a dark
   // cutout against the bright sky the opaque disc overdraws.
-  out.color = vec4<f32>(hitColor.rgb * u.extinction + u.inscatter, 1.0);
+  let baseOut = hitColor.rgb * u.extinction + u.inscatter;
+  if (u.moonHdrGain > 0.0) {
+    // Linearize sRGB moon albedo into linear-HDR radiance, mesopic white-balance
+    // low-elevation extinction so the full moon disc shines luminous silver-white
+    // (feeding subtle bloom) instead of dark ochre under AgX.
+    let extLum = dot(u.extinction, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let moonExt = mix(u.extinction, vec3<f32>(extLum) * vec3<f32>(0.96, 0.99, 1.04), 0.72);
+    let linDisc = pow(max(hitColor.rgb, vec3<f32>(0.0)), vec3<f32>(1.85));
+    out.color = vec4<f32>(linDisc * moonExt * u.moonHdrGain + u.inscatter, 1.0);
+  } else {
+    out.color = vec4<f32>(baseOut, 1.0);
+  }
 
   // Log depth. This deliberately diverges from the shared csm_writeLogDepth
   // contract.
@@ -742,7 +753,18 @@ fn fsPhysical(i: VO) -> FragOut {
   }
 
   let hitColor = computeEllipsoidColor(hitMC, side, uv, uvDx, uvDy);
-  out.color = vec4<f32>(hitColor.rgb * u.extinction + u.inscatter, 1.0);
+  let baseOut = hitColor.rgb * u.extinction + u.inscatter;
+  if (u.moonHdrGain > 0.0) {
+    // Linearize sRGB moon albedo into linear-HDR radiance, mesopic white-balance
+    // low-elevation extinction so the full moon disc shines luminous silver-white
+    // (feeding subtle bloom) instead of dark ochre under AgX.
+    let extLum = dot(u.extinction, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let moonExt = mix(u.extinction, vec3<f32>(extLum) * vec3<f32>(0.96, 0.99, 1.04), 0.72);
+    let linDisc = pow(max(hitColor.rgb, vec3<f32>(0.0)), vec3<f32>(1.85));
+    out.color = vec4<f32>(linDisc * moonExt * u.moonHdrGain + u.inscatter, 1.0);
+  } else {
+    out.color = vec4<f32>(baseOut, 1.0);
+  }
 
   // Project the analytic hit through the same late-resolved, TAA-jittered
   // per-frustum matrix used by the vertex path. RTE subtraction happens before

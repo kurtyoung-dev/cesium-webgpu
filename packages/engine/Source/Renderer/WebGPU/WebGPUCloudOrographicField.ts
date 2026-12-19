@@ -285,6 +285,7 @@ export class WebGPUCloudOrographicField {
         }
       }
     } else {
+      const wasActive = this.hasTerrain;
       let dirtyMin = CLOUD_OROGRAPHIC_CELLS;
       let dirtyMax = -1;
       for (let i = 0; i < MAX_SAMPLES_PER_FRAME; i++) {
@@ -302,7 +303,8 @@ export class WebGPUCloudOrographicField {
           ((gy % CLOUD_OROGRAPHIC_XY) + CLOUD_OROGRAPHIC_XY) %
           CLOUD_OROGRAPHIC_XY;
         const idx = ty * CLOUD_OROGRAPHIC_XY + tx;
-        const h = this._sampleHeightAt(
+        // Use the same unrounded activation threshold as the coarse scan.
+        const sampledHeight = this._sampleHeightAt(
           globe,
           anchorX,
           anchorY,
@@ -317,12 +319,13 @@ export class WebGPUCloudOrographicField {
           gy,
           cellSizeM,
         );
-        if (h > this._maxObservedM) {
-          this._maxObservedM = h;
+        const h = Math.fround(sampledHeight);
+        if (sampledHeight > this._maxObservedM) {
+          this._maxObservedM = sampledHeight;
         }
         const prev = this._heights[idx];
         const delta = Math.abs(h - prev);
-        if (delta > 12.0) {
+        if (h !== prev) {
           this._heights[idx] = h;
           if (idx < dirtyMin) {
             dirtyMin = idx;
@@ -347,7 +350,16 @@ export class WebGPUCloudOrographicField {
           }
         }
       }
-      if (dirtyMax >= dirtyMin && this._maxObservedM >= MOUNTAIN_THRESHOLD_M) {
+      if (this.hasTerrain && (!wasActive || dirtyMax >= dirtyMin)) {
+        // The coarse pass skips its upload on low ground. If the first ridge
+        // appears during refinement, publish its surroundings before sampling
+        // gradients and refresh the entire inner ring.
+        if (!wasActive) {
+          dirtyMin = 0;
+          dirtyMax = CLOUD_OROGRAPHIC_CELLS - 1;
+          coarseCompleted = true;
+          significantChange = true;
+        }
         this.device.queue.writeBuffer(
           this.heightBuffer,
           dirtyMin * 4,

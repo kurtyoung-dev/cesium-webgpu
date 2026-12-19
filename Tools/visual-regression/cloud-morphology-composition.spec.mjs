@@ -301,7 +301,15 @@ function assertCallGraph(source) {
     );
   }
 
-  const shadow = functionSource(source, "cloudShadowMain");
+  // The shadow entry marches each column through `cloudShadowColumnDepth`.
+  assert.ok(
+    countMatches(
+      functionSource(source, "cloudShadowMain"),
+      /cloudShadowColumnDepth\(/g,
+    ) >= 1,
+    "the shadow entry must march through its column-depth function",
+  );
+  const shadow = functionSource(source, "cloudShadowColumnDepth");
   assert.equal(
     countMatches(shadow, /cloudDensityRelativeWithFootprint\(/g),
     1,
@@ -633,7 +641,7 @@ test("MUTATION: bypassing the shared macro-to-full evaluator is rejected", () =>
 });
 
 test("MUTATION: diverting the RTE shadow density route is rejected", () => {
-  const original = functionSource(shaderSource, "cloudShadowMain");
+  const original = functionSource(shaderSource, "cloudShadowColumnDepth");
   const mutated = mustReplace(
     shaderSource,
     original,

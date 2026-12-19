@@ -81,8 +81,12 @@ async function marchRequest() {
   const features = await bundle(
     'export * from "./packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts";',
   );
-  const begin = renderer.indexOf("function requestCloudMarchPipeline(");
-  const end = renderer.indexOf("\n}", begin);
+  // The renderer binds the shared march request (below, from its module) to
+  // the renderer's march source.
+  const begin = renderer.indexOf(
+    "const requestCloudMarchPipeline = requestCloudMarchVariant.bind(",
+  );
+  const end = renderer.indexOf("\n);", begin);
   assert.ok(begin >= 0 && end > begin, "march request not found");
   const actualHelper = (file, name) => {
     const source = read(
@@ -102,10 +106,12 @@ async function marchRequest() {
   const helpers = [
     actualHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"),
     actualHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"),
+    actualHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt2"),
     actualHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
+    actualHelper("WebGPUCloudMarchPipelines.ts", "requestCloudMarchVariant"),
   ].join("\n");
   const { code } = await transform(
-    helpers + "\n" + renderer.slice(begin, end + 2),
+    helpers + "\n" + renderer.slice(begin, end + 3),
     {
       loader: "ts",
       format: "cjs",
@@ -123,6 +129,7 @@ async function marchRequest() {
     WebGPUShaderModuleCache: RecordingModules,
     ShaderDefineHi: shaderDefines.ShaderDefineHi,
     ShaderDefineExt: shaderDefines.ShaderDefineExt,
+    ShaderDefineExt2: shaderDefines.ShaderDefineExt2,
     ShaderSourceId: shaderDefines.ShaderSourceId,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
@@ -207,9 +214,14 @@ function regionalProfile(extended = 0, mutate = (source) => source) {
     preprocess(mutate(marchSource), 0, 0, extended),
   );
   const gradient = block(main, "heightGradientFor");
-  assert.equal(gradient.split("} else if (").length - 1, 1);
+  // A per-genus switch spells its second guard as else-if; both branches
+  // return, so a second plain guard is identical. A blended profile has no
+  // branch. Either way the evaluator runs the shipped text, and no else is left.
+  assert.ok(gradient.split("} else if (").length - 1 <= 1);
+  const evaluated = gradient.replace("} else if (", "} if (");
+  assert.doesNotMatch(evaluated, /\belse\b/);
   globals.__functions.heightGradientFor = math.compileFunction(
-    gradient.replace("} else if (", "} if ("),
+    evaluated,
     "heightGradientFor",
     globals,
   );
@@ -300,6 +312,20 @@ test("regional profile uses selected typed gradients and rejects unreachable cha
     });
     assert.throws(() => assertRegionalProfile(mutant), assert.AssertionError);
   }
+});
+
+test("regional profile blends the two genus profiles a fractional weather shape lies between", () => {
+  const profile = regionalProfile();
+  const moments = Object.assign(math.vec(1000, 9000, 1), {
+    xy: math.vec2(1000, 9000),
+  });
+  const material = { shape: math.vec4(0, 0, 1, 0) };
+  const at = (perGenusShape) =>
+    profile(8600, { baseShiftFrac: 0, perGenusShape, material }, moments).y;
+  const slab = at(0),
+    billowy = at(1);
+  assert(Math.abs(slab - billowy) > 0.1, "the two genera differ at 95 %");
+  assert(Math.abs(at(0.5) - (slab + billowy) / 2) < 1e-12);
 });
 
 test("vertical define adds its functions without changing the bindings or uniform structs; selected variants validate", async () => {

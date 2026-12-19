@@ -11,6 +11,7 @@
  * @module WebGPUAtmosphereHillaireLUT
  */
 
+import { MAX_COLD_START_SKY_RETRIES } from "./WebGPUSkyLutDirection.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -49,6 +50,8 @@ export interface AtmosphereHillaireLUTParams {
   rayleighDepolarization?: number;
 }
 
+const hillaireParamsU32Views = new WeakMap<Float32Array, Uint32Array>();
+
 function packHillaireSunParams(
   lut: AtmosphereLUTResources,
   device: GPUDevice,
@@ -61,7 +64,11 @@ function packHillaireSunParams(
   f[3] = params.mieScaleHeight;
   f[4] = params.mieAnisotropy;
   f[5] = params.intensity;
-  const u32 = new Uint32Array(f.buffer, f.byteOffset, f.length);
+  let u32 = hillaireParamsU32Views.get(f);
+  if (!u32) {
+    u32 = new Uint32Array(f.buffer, f.byteOffset, f.length);
+    hillaireParamsU32Views.set(f, u32);
+  }
   u32[6] = lut.width;
   u32[7] = lut.transmittanceHeight;
   f[8] = params.rayleighCoefficient[0];
@@ -193,19 +200,118 @@ function ensureHillaireBindGroups(
         storageTexture(6, Stage.COMPUTE, "rgba16float"),
       ],
     );
-    lut.hillaireSkyViewBg = device.createBindGroup({
-      label: "AtmosphereHillaire_SkyView_BG",
-      layout: lut.hillaireSkyViewBgl,
-      entries: [
-        { binding: 0, resource: { buffer: lut.paramsBuffer } },
-        { binding: 1, resource: lut.extendedSampler },
-        { binding: 3, resource: transmittanceWarpedView },
-        { binding: 5, resource: multiScatterPsiView },
-        { binding: 6, resource: lut.skyViewView },
-      ],
-    });
+    lut.hillaireSkyViewBg = createSkyViewGroup(lut, device, false);
   }
   return true;
+}
+
+function createSkyViewGroup(
+  lut: AtmosphereLUTResources,
+  device: GPUDevice,
+  moon: boolean,
+): GPUBindGroup {
+  return device.createBindGroup({
+    label: moon
+      ? "AtmosphereHillaire_MoonSkyView_BG"
+      : "AtmosphereHillaire_SkyView_BG",
+    layout: lut.hillaireSkyViewBgl!,
+    entries: [
+      {
+        binding: 0,
+        resource: { buffer: moon ? lut.moonParamsBuffer : lut.paramsBuffer },
+      },
+      { binding: 1, resource: lut.extendedSampler! },
+      { binding: 3, resource: lut.transmittanceWarpedView },
+      { binding: 5, resource: lut.multiScatterPsiView },
+      { binding: 6, resource: moon ? lut.moonInscatterView : lut.skyViewView },
+    ],
+  });
+}
+
+function runCompute(
+  host: AtmosphereLUTHost,
+  encoder: GPUCommandEncoder,
+  taskType: ComputeTaskTypeValue,
+  bg: GPUBindGroup,
+  bgl: GPUBindGroupLayout,
+  x: number,
+  y: number,
+  entryPoint: string,
+): boolean {
+  const groups = [{ index: 0, bindGroup: bg }];
+  const layouts = [bgl];
+  if (typeof host.dispatchComputeIfReady === "function") {
+    return host.dispatchComputeIfReady(
+      encoder,
+      taskType,
+      groups,
+      x,
+      y,
+      1,
+      entryPoint,
+      layouts,
+    );
+  }
+  host.dispatchCompute(encoder, taskType, groups, x, y, 1, entryPoint, layouts);
+  return true;
+}
+
+function dispatchSkyView(
+  host: AtmosphereLUTHost,
+  encoder: GPUCommandEncoder,
+  lut: AtmosphereLUTResources,
+  group: GPUBindGroup,
+): boolean {
+  return runCompute(
+    host,
+    encoder,
+    ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT,
+    group,
+    lut.hillaireSkyViewBgl!,
+    Math.ceil(lut.width / 16),
+    Math.ceil(lut.inscatterHeight / 16),
+    "computeSkyViewHillaire",
+  );
+}
+
+/**
+ * The Moon and Sun see the same medium. Copy the current solar parameters
+ * into the independent lunar buffer before changing the viewing geometry.
+ * Only the solar view publishes a revision to the daylight consumers.
+ */
+export function dispatchMoonSkyView(
+  host: AtmosphereLUTHost,
+  encoder: GPUCommandEncoder,
+  device: GPUDevice,
+  direction: [number, number, number],
+  moonCosZenith: number,
+  altitude: number,
+): boolean {
+  const lut = host._atmosphereLutResources;
+  if (
+    !host._context.supportsComputeShaders ||
+    lut?.device !== device ||
+    !lut.hillaireStaticReady ||
+    !lut.hillaireSkyViewActive ||
+    !lut.hillaireSkyViewBgl ||
+    !lut.extendedSampler
+  ) {
+    return false;
+  }
+  const f = lut.moonParamsData;
+  f.set(lut.paramsData);
+  f[11] = Math.max(altitude, 0);
+  f.set(direction, 16);
+  f[19] = moonCosZenith;
+  device.queue.writeBuffer(
+    lut.moonParamsBuffer,
+    0,
+    f.buffer,
+    f.byteOffset,
+    f.byteLength,
+  );
+  lut.hillaireMoonSkyViewBg ??= createSkyViewGroup(lut, device, true);
+  return dispatchSkyView(host, encoder, lut, lut.hillaireMoonSkyViewBg);
 }
 
 export function dispatchAtmosphereHillaireLUT(
@@ -229,41 +335,6 @@ export function dispatchAtmosphereHillaireLUT(
   }
 
   const staticKey = buildHillaireStaticKey(params);
-  const runCompute = (
-    taskType: ComputeTaskTypeValue,
-    bg: GPUBindGroup,
-    bgl: GPUBindGroupLayout,
-    x: number,
-    y: number,
-    entryPoint: string,
-  ): boolean => {
-    const groups = [{ index: 0, bindGroup: bg }];
-    const layouts = [bgl];
-    if (typeof host.dispatchComputeIfReady === "function") {
-      return host.dispatchComputeIfReady(
-        encoder,
-        taskType,
-        groups,
-        x,
-        y,
-        1,
-        entryPoint,
-        layouts,
-      );
-    }
-    host.dispatchCompute(
-      encoder,
-      taskType,
-      groups,
-      x,
-      y,
-      1,
-      entryPoint,
-      layouts,
-    );
-    return true;
-  };
-
   let staticOk = true;
   if (!lut.hillaireStaticReady || lut.hillaireStaticKey !== staticKey) {
     const wgsX = Math.ceil(lut.width / 16);
@@ -287,6 +358,8 @@ export function dispatchAtmosphereHillaireLUT(
       });
     }
     const legacyTOk = runCompute(
+      host,
+      encoder,
       ComputeTaskType.ATMOSPHERE_LUT,
       lut.bindGroup,
       lut.bindGroupLayout,
@@ -295,6 +368,8 @@ export function dispatchAtmosphereHillaireLUT(
       "computeTransmittance",
     );
     const warpedTOk = runCompute(
+      host,
+      encoder,
       ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT,
       lut.hillaireTransmittanceBg!,
       lut.hillaireTransmittanceBgl!,
@@ -303,6 +378,8 @@ export function dispatchAtmosphereHillaireLUT(
       "computeTransmittanceHillaire",
     );
     const msPsiOk = runCompute(
+      host,
+      encoder,
       ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT,
       lut.hillaireMsPsiBg!,
       lut.hillaireMsPsiBgl!,
@@ -317,20 +394,20 @@ export function dispatchAtmosphereHillaireLUT(
     }
   }
 
-  if (!staticOk) {
-    return false;
-  }
-
-  const svOk = runCompute(
-    ComputeTaskType.ATMOSPHERE_HILLAIRE_LUT,
-    lut.hillaireSkyViewBg!,
-    lut.hillaireSkyViewBgl!,
-    Math.ceil(lut.width / 16),
-    Math.ceil(lut.inscatterHeight / 16),
-    "computeSkyViewHillaire",
-  );
+  const svOk =
+    staticOk && dispatchSkyView(host, encoder, lut, lut.hillaireSkyViewBg!);
   if (svOk) {
     lut.hillaireSkyViewActive = true;
+    lut.skyViewRevision++;
+    lut.coldStartSkyViewRetries = 0;
+  } else if (
+    lut.skyViewRevision === 0 &&
+    (lut.coldStartSkyViewRetries ?? 0) < MAX_COLD_START_SKY_RETRIES
+  ) {
+    // The static tables can still be compiling when the first view is
+    // requested. Either sky writer can supply a previous view on later misses.
+    lut.coldStartSkyViewRetries = (lut.coldStartSkyViewRetries ?? 0) + 1;
+    host.invalidateAtmosphereLUT?.();
   }
   return svOk;
 }

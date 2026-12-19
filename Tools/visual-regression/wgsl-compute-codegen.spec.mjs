@@ -1,7 +1,8 @@
 // wgsl-compute-codegen.spec.mjs — pins lib/wgsl-compute-codegen.mjs: the f32
 // rounding and u32/i32 wrapping it emits (observed by running a kernel), the
-// generator split for barrier-reaching functions, `continue` and the scalar
-// clamp / fract / mix builtins (observed by running kernels), and that every
+// generator split for barrier-reaching functions, `continue`, the scalar
+// clamp / fract / mix builtins and min / max / clamp on f32 vectors (observed
+// by running kernels), and that every
 // construct outside its type rules throws (with inertness mutants on both).
 
 import assert from "node:assert/strict";
@@ -110,9 +111,19 @@ const REJECTED = [
     /unsupported call trunc/,
   ],
   [
-    "clamp on a vector",
-    "fn f() -> vec2<f32> { return clamp(vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(0.5)); }",
-    /clamp on vec2<f32>/,
+    "clamp of a vector between scalars",
+    "fn f() -> vec2<f32> { return clamp(vec2<f32>(1.0), 0.0, 0.5); }",
+    /clamp on vec2<f32>, AF, AF/,
+  ],
+  [
+    "min on vectors of two sizes",
+    "fn f() -> vec2<f32> { return min(vec2<f32>(1.0), vec3<f32>(0.0)); }",
+    /min on vec2<f32>, vec3<f32>/,
+  ],
+  [
+    "max on u32 vectors",
+    "fn f() -> vec2<u32> { return max(vec2<u32>(1u), vec2<u32>(2u)); }",
+    /max on vec2<u32>, vec2<u32>/,
   ],
   [
     "clamp on u32",
@@ -290,6 +301,81 @@ test("clamp, fract and mix on f32 scalars compute what WGSL defines, edge values
       name,
     );
   });
+});
+
+// min, max and clamp on two-lane f32 vectors, as the FFT ocean's foam
+// advection uses them for its stencil bounds. Texel 0 holds (e, low), texel 1
+// (high, f); the kernel stores (min(e, f), max(e, f)) and
+// (clamp(e, low, high), clamp(f, low, high)).
+const VECTOR_MIN_MAX_CLAMP = `
+@group(0) @binding(0) var In: texture_2d<f32>;
+@group(0) @binding(1) var Out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let a = textureLoad(In, vec2<i32>(0, 0), 0);
+  let b = textureLoad(In, vec2<i32>(1, 0), 0);
+  let e = vec2<f32>(a.x, a.y);
+  let lo = vec2<f32>(a.z, a.w);
+  let hi = vec2<f32>(b.x, b.y);
+  let f = vec2<f32>(b.z, b.w);
+  textureStore(Out, vec2<i32>(0, 0), vec4<f32>(min(e, f), max(e, f)));
+  textureStore(Out, vec2<i32>(1, 0), vec4<f32>(clamp(e, lo, hi), clamp(f, lo, hi)));
+}
+`;
+
+function checkVectorMinMaxClamp(exec) {
+  // e = (0.25, -3.5), low = (0, -1), high = (1, 2), f = (-0.5, 7.75): each
+  // lane takes a different argument, so a lane read from the wrong index
+  // shows. By hand: min = (-0.5, -3.5), max = (0.25, 7.75), clamp(e) =
+  // (0.25, -1) (lane 1 below low), clamp(f) = (0, 2) (lane 0 below low, lane
+  // 1 above high).
+  const input = {
+    width: 2,
+    height: 1,
+    format: "rgba32float",
+    data: Float32Array.from([0.25, -3.5, 0, -1, 1, 2, -0.5, 7.75]),
+  };
+  const out = {
+    width: 2,
+    height: 1,
+    format: "rgba32float",
+    data: new Float32Array(8),
+  };
+  exec
+    .compileComputeModule(VECTOR_MIN_MAX_CLAMP)
+    .dispatch("main", { 0: input, 1: out }, [1]);
+  assert.deepEqual(
+    Array.from(out.data),
+    [-0.5, -3.5, 0.25, 7.75, 0.25, -1, 0, 2],
+  );
+}
+
+test("min, max and clamp on f32 vectors compute what WGSL defines, lane by lane", () => {
+  checkVectorMinMaxClamp({ compileComputeModule });
+});
+
+test("MUTANT: a vector min/max or clamp lane read from lane 0 goes red", async () => {
+  const source = fs.readFileSync(CODEGEN, "utf8").replace(/\r\n/g, "\n");
+  for (const [anchor, mutated] of [
+    ["Math.${e.callee}(v, b[i])", "Math.${e.callee}(v, b[0])"],
+    [
+      "Math.min(Math.max(v, lo[i]), hi[i])",
+      "Math.min(Math.max(v, lo[i]), hi[0])",
+    ],
+  ]) {
+    assert.equal(
+      source.split(anchor).length,
+      2,
+      `anchor occurs once: ${anchor}`,
+    );
+    const mutatedUrl = `data:text/javascript;base64,${Buffer.from(
+      source.replace(anchor, () => mutated),
+    ).toString("base64")}`;
+    const exec = await importMutated(EXEC, [
+      [`"${pathToFileURL(CODEGEN).href}"`, `"${mutatedUrl}"`],
+    ]);
+    assert.throws(() => checkVectorMinMaxClamp(exec), assert.AssertionError);
+  }
 });
 
 const ARRAY_COPY = `

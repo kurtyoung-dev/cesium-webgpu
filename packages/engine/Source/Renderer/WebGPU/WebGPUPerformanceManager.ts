@@ -46,6 +46,7 @@ import {
   dispatchAtmosphereLUT as dispatchAtmosphereLUTHelper,
   dispatchAtmosphereExtendedLUT as dispatchAtmosphereExtendedLUTHelper,
   dispatchAtmosphereHillaireLUT as dispatchAtmosphereHillaireLUTHelper,
+  dispatchMoonSkyView as dispatchMoonSkyViewHelper,
   destroyAtmosphereLUTResources,
 } from "./WebGPUAtmosphereLUT.js";
 import type {
@@ -897,21 +898,9 @@ export class WebGPUPerformanceManager {
    *
    * @param device GPUDevice (passed in to avoid coupling to context shape)
    */
-  ensureAtmosphereLUTResources(device: GPUDevice): {
-    transmittanceView: GPUTextureView;
-    inscatterView: GPUTextureView;
-    moonTransmittanceView: GPUTextureView;
-    moonInscatterView: GPUTextureView;
-    // Surfaced so the sky renderer can bind the
-    // multiple-scattering LUT at group(1) without a separate accessor call.
-    multipleScatterView: GPUTextureView;
-    // Sun-relative sky-view LUT, surfaced so the
-    // sky renderer can bind it for the opt-in `useScatteringLut` fast-path.
-    skyViewView: GPUTextureView;
-    // Null until the Hillaire bake is first requested.
-    transmittanceWarpedView: GPUTextureView | null;
-    multiScatterPsiView: GPUTextureView | null;
-  } | null {
+  ensureAtmosphereLUTResources(
+    device: GPUDevice,
+  ): ReturnType<typeof ensureAtmosphereLUTResourcesHelper> {
     return ensureAtmosphereLUTResourcesHelper(this, device);
   }
 
@@ -937,6 +926,24 @@ export class WebGPUPerformanceManager {
     return ok;
   }
 
+  /** Update lunar radiance without changing the solar view or its dirty bit. */
+  dispatchMoonSkyView(
+    encoder: GPUCommandEncoder,
+    device: GPUDevice,
+    direction: [number, number, number],
+    moonCosZenith: number,
+    altitude: number,
+  ): boolean {
+    return dispatchMoonSkyViewHelper(
+      this,
+      encoder,
+      device,
+      direction,
+      moonCosZenith,
+      altitude,
+    );
+  }
+
   /**
    * Track V-A1 — dispatch the multiple-
    * scattering + irradiance extension passes for the sun LUT pair. Must run
@@ -947,8 +954,14 @@ export class WebGPUPerformanceManager {
   dispatchAtmosphereExtendedLUT(
     encoder: GPUCommandEncoder,
     device: GPUDevice,
+    retrySkyView = true,
   ): boolean {
-    return dispatchAtmosphereExtendedLUTHelper(this, encoder, device);
+    return dispatchAtmosphereExtendedLUTHelper(
+      this,
+      encoder,
+      device,
+      retrySkyView,
+    );
   }
 
   /**
@@ -961,6 +974,7 @@ export class WebGPUPerformanceManager {
     irradianceView: GPUTextureView;
     skyViewView: GPUTextureView;
     skyViewReady: boolean;
+    skyViewRevision: number;
     transmittanceWarpedView: GPUTextureView | null;
     multiScatterPsiView: GPUTextureView | null;
     hillaireStaticReady: boolean;
@@ -975,6 +989,7 @@ export class WebGPUPerformanceManager {
       irradianceView: lut.irradianceView,
       skyViewView: lut.skyViewView,
       skyViewReady: this._atmosphereSkyViewDispatched === true,
+      skyViewRevision: lut.skyViewRevision,
       transmittanceWarpedView: lut.transmittanceWarpedView,
       multiScatterPsiView: lut.multiScatterPsiView,
       hillaireStaticReady: lut.hillaireStaticReady === true,

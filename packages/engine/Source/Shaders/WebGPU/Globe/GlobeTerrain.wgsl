@@ -677,6 +677,57 @@ struct ToroidalClipmapSample {
 @group(2) @binding(1) var waterMaskSampler: sampler;
 @group(2) @binding(12) var<uniform> toroidalClipmap: GlobeToroidalClipmapUniforms;
 
+var<private> g_toroidalClipValid: bool = false;
+var<private> g_toroidalClipSample: ToroidalClipmapSample;
+var<private> g_toroidalClipLonLat: vec2<f32> = vec2<f32>(0.0);
+
+fn sampleToroidalHydroR(lonLatRad: vec2<f32>) -> vec2<f32> {
+  if (toroidalClipmap.clipmapControl.x < 0.25) {
+    return vec2<f32>(0.0);
+  }
+  let ringDimU = textureDimensions(waterClipmapArray, 0);
+  let ringDimF = vec2<f32>(ringDimU);
+  let maxCoord = vec2<i32>(ringDimU) - vec2<i32>(1);
+  var hasFine = false;
+  var fineBlend: f32 = 0.0;
+  var fineMaxAbs: f32 = 0.0;
+  var fineR: f32 = 0.0;
+  var fineMarine: f32 = 0.0;
+  for (var i: i32 = 0; i < 5; i = i + 1) {
+    let ring = toroidalClipmap.rings[i];
+    let ringEval = toroidalEvalRingBlend(lonLatRad, ring.centerAndInvSpan, ring.offsetAndTexelRad);
+    if (ringEval.w > 0.495) {
+      continue;
+    }
+    let hydroLayer = i * 2;
+    let rVal = textureSampleLevel(waterClipmapArray, waterMaskSampler, ringEval.xy, hydroLayer, 0.0).r;
+    var marine: f32 = 0.0;
+    if (rVal > 0.01) {
+      let tc = clamp(vec2<i32>(ringEval.xy * ringDimF), vec2<i32>(0), maxCoord);
+      let code = u32(textureLoad(waterClipmapArray, tc, hydroLayer, 0).g * 255.0 + 0.5) & 15u;
+      marine = select(0.0, 1.0, code == 1u);
+    }
+    if (!hasFine) {
+      fineR = rVal;
+      fineMarine = marine;
+      fineMaxAbs = ringEval.w;
+      fineBlend = ringEval.z;
+      hasFine = true;
+      if (fineBlend <= 1.0e-4) {
+        return vec2<f32>(fineR * fineMarine, fineMarine);
+      }
+    } else {
+      let m = select(fineMarine, marine, fineBlend > 0.5 && fineMarine < 0.5);
+      return vec2<f32>(mix(fineR * fineMarine, rVal * marine, fineBlend), m);
+    }
+  }
+  if (hasFine) {
+    let outerFade = 1.0 - smoothstep(0.47, 0.495, fineMaxAbs);
+    return vec2<f32>(fineR * outerFade * fineMarine, fineMarine);
+  }
+  return vec2<f32>(0.0);
+}
+
 fn toroidalWrapLonDelta(delta: f32) -> f32 {
   return delta - round(delta * 0.15915494309) * 6.28318530718;
 }
@@ -2811,7 +2862,13 @@ fn cloudShadowPositionOperand(
   return positionMC;
 }
 
+//>>ifdef ENHANCED_OCEAN
+// The Sun's image on a wave requires a direct beam. The ground keeps a
+// diffuse floor. Use one column for both and fade each at the map boundary.
+fn sampleCloudShadowTransmission(worldPos: vec3<f32>) -> vec2<f32> {
+//>>else
 fn sampleCloudGroundShadow(worldPos: vec3<f32>) -> f32 {
+//>>endif
   var opticalDepth: f32 = -1.0;
   var edgeFade: f32 = 1.0;
   if (camera.cloudShadowControl.w >= 1.5) {
@@ -2831,14 +2888,22 @@ fn sampleCloudGroundShadow(worldPos: vec3<f32>) -> f32 {
       edgeFade = smoothstep(0.0, 0.08, ed);
       opticalDepth = textureSampleLevel(cloudShadowMap, cloudShadowSampler, av, 0.0).r;
     } else {
+//>>ifdef ENHANCED_OCEAN
+      return vec2<f32>(1.0);
+//>>else
       return 1.0;
+//>>endif
     }
   } else {
     let clip = camera.cloudShadowVP * vec4<f32>(worldPos, 1.0);
     let ndc = clip.xyz / max(abs(clip.w), 1e-6);
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5));
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+//>>ifdef ENHANCED_OCEAN
+      return vec2<f32>(1.0);
+//>>else
       return 1.0;
+//>>endif
     }
     let ed = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     edgeFade = smoothstep(0.0, 0.08, ed);
@@ -2846,9 +2911,23 @@ fn sampleCloudGroundShadow(worldPos: vec3<f32>) -> f32 {
   }
   let absorption = camera.cloudShadowControl.y;
   let strength = camera.cloudShadowControl.z * edgeFade;
+//>>ifdef ENHANCED_OCEAN
+  let direct = exp(-opticalDepth * absorption);
+  let weight = clamp(strength, 0.0, 1.0);
+  return vec2<f32>(
+    mix(1.0, direct, weight),
+    mix(1.0, max(direct, 0.30), weight),
+  );
+}
+
+fn sampleCloudGroundShadow(worldPos: vec3<f32>) -> f32 {
+  return sampleCloudShadowTransmission(worldPos).y;
+}
+//>>else
   let transmittance = max(exp(-opticalDepth * absorption), 0.30);
   return mix(1.0, transmittance, clamp(strength, 0.0, 1.0));
 }
+//>>endif
 
 // Enhanced day/night rendering.
 //
@@ -3203,7 +3282,8 @@ fn sampleFeatheredOceanCloudShadow(worldPos: vec3<f32>) -> f32 {
     let c0 = clamp(p0.xy, vec2<f32>(halfTex), vec2<f32>(1.0 - halfTex));
     opticalDepth = textureSampleLevel(cloudShadowMap, cloudShadowSampler, c0, 0.0).r * w0;
   }
-  let transmittance = max(exp(-max(opticalDepth, 0.0) * camera.cloudShadowControl.y), 0.35);
+  let shadowFloor = select(0.18, 0.35, camera.cloudShadowControl.w >= 1.5);
+  let transmittance = max(exp(-max(opticalDepth, 0.0) * camera.cloudShadowControl.y), shadowFloor);
   return mix(1.0, transmittance, clamp(camera.cloudShadowControl.z, 0.0, 1.0));
 }
 
@@ -3459,23 +3539,30 @@ fn computeCelestialWaterSpecular(
 }
 
 //>>ifdef ENHANCED_OCEAN
-// Evaluates a zero-SFU (pure ALU triangle-quintic) multi-directional stochastic
-// wave field on the integer-periodic ~1.2 km wave-group lattice:
+// Evaluates a multi-directional stochastic
+// wave field with a separate phase for each surface direction:
 //   .xy = 2D curl-like spatial domain warp in [-1, 1] that bends wave crests
 //   .z  = Longuet-Higgins wave-group amplitude envelope in [0.32, 1.36]
-//   .w  = Lattice-periodic sub-harmonic macro-swell slope perturbation in [-1, 1]
-fn evaluateStochasticWaveField(waveCoord: vec2<f32>, t: f32) -> vec4<f32> {
+//   .w  = Sub-harmonic macro-swell slope perturbation in [-1, 1]
+fn evaluateStochasticWaveField(
+  waveCoord: vec2<f32>,
+  t: f32,
+  crossPhase: vec2<f32>,
+) -> vec4<f32> {
+  let dir0 = waveCoord - 3.0 * crossPhase;
+  let dir1 = waveCoord + 5.0 * crossPhase;
+  let dir2 = waveCoord - 7.0 * crossPhase;
   let p0 = vec2<f32>(
-    waveCoord.x + waveCoord.y,
-    waveCoord.x - waveCoord.y,
+    dir0.x + dir0.y,
+    dir0.x - dir0.y,
   ) + vec2<f32>(t * 0.0071, -t * 0.0053);
   let p1 = vec2<f32>(
-    waveCoord.x * 2.0 - waveCoord.y,
-    waveCoord.x + waveCoord.y * 2.0,
+    dir1.x * 2.0 - dir1.y,
+    dir1.x + dir1.y * 2.0,
   ) + vec2<f32>(t * -0.0063, t * 0.0089);
   let p2 = vec2<f32>(
-    -waveCoord.x + waveCoord.y * 2.0,
-    -waveCoord.x * 2.0 - waveCoord.y,
+    -dir2.x + dir2.y * 2.0,
+    -dir2.x * 2.0 - dir2.y,
   ) + vec2<f32>(t * 0.0047, t * 0.0061);
 
   let f0 = abs(fract(vec4<f32>(p0, p1)) * 2.0 - 1.0);
@@ -3504,6 +3591,23 @@ const OCEAN_GROUP_REPEATS: f32 = 33396.0;
 // within the cell, so their features keep metric sizes and never repeat inside
 // the detail fade; the only seam is on the cell lines.
 const OCEAN_SEABED_REPEATS: f32 = 1000.0;
+
+// Rotating the whole field just rotates the visible repeat. Give the three
+// surface directions separate transverse phases from the coarser tile origin.
+// Integer coefficients preserve the wrap at tile boundaries and the dateline.
+// A smooth triangle bends the group centres between wraps without moving the
+// texture gradients or the phase of the short waves.
+fn evaluateOceanWaveGroup(groupCoord: vec2<f32>, euvLocal: vec2<f32>, t: f32) -> vec4<f32> {
+  let region = camera.waterWaveGroupControl.zw + euvLocal * OCEAN_SEABED_REPEATS;
+  let bendCoord = vec2<f32>(
+    region.x * 5.0 + region.y * 2.0,
+    region.y * 5.0 - region.x * 2.0,
+  );
+  let tri = abs(fract(bendCoord) * 2.0 - 1.0);
+  let bend = (tri * tri * (3.0 - 2.0 * tri) - 0.5) * 0.30;
+  let crossPhase = vec2<f32>(-region.y, region.x);
+  return evaluateStochasticWaveField(groupCoord + bend, t, crossPhase);
+}
 
 //>>ifdef WATER_TOROIDAL_CLIPMAP
 //>>else
@@ -4012,7 +4116,10 @@ fn computeEnhancedOcean(
   let mesoLon = atan2(sphereDir.y, sphereDir.x);
   let lonLatDeg2D = vec2<f32>(mesoLon * 57.2957795, mesoLat * 57.2957795);
 //>>ifdef WATER_TOROIDAL_CLIPMAP
-  let clipHydro = sampleToroidalClipmap5Ring(vec2<f32>(mesoLon, mesoLat));
+  var clipHydro = g_toroidalClipSample;
+  if (!g_toroidalClipValid) {
+    clipHydro = sampleToroidalClipmap5Ring(vec2<f32>(mesoLon, mesoLat));
+  }
   let hasHydroRgba = clipHydro.covered && clipHydro.waterTypeCode > 0u;
   let hydroTypeCode: u32 = select(clipHydro.waterTypeCode, 0u, clipHydro.waterTypeCode == 1u);
   let hydroUpperNibble: u32 = u32(clamp(clipHydro.depthMeters / 12.0, 0.0, 15.0));
@@ -4099,7 +4206,7 @@ fn computeEnhancedOcean(
       isHydroRiver,
     );
     if (wRot1 + wRot2 > OCEAN_WAVE_MARCH_CUTOFF) {
-      let stochasticWave = evaluateStochasticWaveField(worldGroupRep, t);
+      let stochasticWave = evaluateOceanWaveGroup(worldGroupRep, euvLocal, t);
       let domainWarp = stochasticWave.xy;
       let groupEnvelope = stochasticWave.z;
       let gGroupX = euvDx * OCEAN_GROUP_REPEATS;
@@ -4541,15 +4648,27 @@ fn computeEnhancedOcean(
     dot(camera.modifiedModelView[1].xyz, positionEC),
     dot(camera.modifiedModelView[2].xyz, positionEC),
   );
-  var rawOceanCloudTrans: f32 = 1.0;
+  var oceanShadow = vec2<f32>(1.0);
   if (camera.cloudShadowControl.x > 0.5) {
-    rawOceanCloudTrans = sampleCloudGroundShadow(
+    oceanShadow = sampleCloudShadowTransmission(
       cloudShadowPositionOperand(oceanPosRTE, positionMC),
     );
   }
-  let oceanCloudScales = evaluateEnhancedOceanCloudScales(rawOceanCloudTrans);
+  let oceanCloudScales = evaluateEnhancedOceanCloudScales(oceanShadow.y);
   let oceanCloudTrans = oceanCloudScales.x;
   let oceanCloudColumnScale = oceanCloudScales.y;
+  // Water-column light includes diffuse sky. Keep the direct lobe on its
+  // own transmission and soften distant shadows only for the broad body.
+  var waterBodyScale = 1.0;
+  if (camera.cloudShadowControl.x > 0.5) {
+    var columnScale = oceanCloudColumnScale;
+    if (camera.cloudShadowControl.w >= 1.5 || distance > 180000.0) {
+      let shadowPoint = cloudShadowPositionOperand(oceanPosRTE, positionMC);
+      columnScale = evaluateEnhancedOceanCloudScales(sampleFeatheredOceanCloudShadow(shadowPoint)).y;
+    }
+    waterBodyScale = mix(1.0, columnScale, smoothstep(0.0, 0.08, rawSunAlt));
+    oceanContribution *= oceanCloudTrans;
+  }
 
   if (showOceanWaves) {
     let surfRollers =
@@ -4585,7 +4704,7 @@ fn computeEnhancedOcean(
         (evaluateLeknerDorfWetAlbedo(baseColor, surfRollers.w) - baseColor) *
         oceanTransition;
     }
-    oceanContribution += bubblePlumeColor + wetSandDarken;
+    oceanContribution += bubblePlumeColor + wetSandDarken * waterBodyScale;
     let uvFootprint = max(length(uvDx), length(uvDy)) * tile.oceanWavePhaseB.z;
     let normalVariance = clamp(uvFootprint * uvFootprint * 2.5e9, 0.0, 0.22);
     toksvigSpecScale = 1.0 / (1.0 + normalVariance * 4.5);
@@ -4710,7 +4829,8 @@ fn computeEnhancedOcean(
     let toReflectedLight = reflect(-sunDirEC, waterNormal);
     let reflViewDot = max(dot(toReflectedLight, viewDir), 0.0);
     let rvd2 = reflViewDot * reflViewDot;
-    let specularIntensity = pow(max(dot(toReflectedLight, viewDir), 0.0), 10.0);
+    let rvd4 = rvd2 * rvd2;
+    let specularIntensity = rvd4 * rvd4 * rvd2;
     let zoomedOutSpec: f32 = camera.lighting.w * 0.12;
     let nearSpec: f32 = 0.5 * toksvigSpecScale;
     let surfaceReflectance =
@@ -4811,7 +4931,7 @@ fn computeEnhancedOcean(
       sunDirEC,
       normalEC,
       waveIntensity,
-      coastalEffectiveMask * mix(oceanCloudTrans, 1.0, nightBiolumGate));
+      coastalEffectiveMask * mix(oceanShadow.x, 1.0, nightBiolumGate));
     let reflectDirEC = 2.0 * dot(waterNormal, viewDir) * waterNormal - viewDir;
     let reflectDirWC = vec3<f32>(
       dot(camera.modifiedModelView[0].xyz, reflectDirEC),
@@ -4934,16 +5054,8 @@ fn computeEnhancedOcean(
   let surfaceFresnel = fresnelDielectric(nDotVWater, brineEta);
   let refractedViewDir = refract(-viewDir, waterNormal, 0.75);
   let refractedCosView = max(-dot(refractedViewDir, normalEC), 0.08);
-  // Prevent the 3.5% skirt-guard clamp on bedHeight from dropping open-water
-  // tile borders to 0 m depth (which paints a faint turquoise grid on deep bays).
-  let oceanTileEdge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  let edgeClampedDepthFloor = select(
-    0.0,
-    24.0 * smoothstep(0.88, 0.98, waterMaskValue),
-    oceanTileEdge < 0.038 && abs(bedHeight) < 0.05,
-  );
   let waterDepth = max(
-    max(bathyTensor.x + max(tile.oceanTideHeight, 0.0) * 0.35, edgeClampedDepthFloor),
+    bathyTensor.x + max(tile.oceanTideHeight, 0.0) * 0.35,
     max(-bedHeight + tile.oceanTideHeight * 0.25, 0.0),
   );
   let refractedPathLength = waterDepth / refractedCosView;
@@ -5361,7 +5473,7 @@ fn computeEnhancedOcean(
     evaluateGlobeWaveNyquistWeight(euvFootNorm * 6800.0);
   var mesoSurfaceMod = vec3<f32>(0.0);
   if (mesoBandWeight > 1.0e-4) {
-    let mesoStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock * 0.35);
+    let mesoStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock * 0.35, vec2<f32>(0.0));
     let mesoMetric = vec2<f32>(
       (sphereDir.x - sphereDir.y) * 0.70710678,
       sphereDir.z + (sphereDir.x + sphereDir.y) * 0.35,
@@ -5397,7 +5509,7 @@ fn computeEnhancedOcean(
     evaluateGlobeWaveNyquistWeight(euvFootNorm * OCEAN_OCTAVE_REPEATS_1);
   var coastalSwellTrain: f32 = 0.0;
   if (coastalSwellBand > 1.0e-4) {
-    let swellStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock);
+    let swellStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock, vec2<f32>(0.0));
     let swellPhase = fract(worldRep1) * 6.2831853;
     coastalSwellTrain =
       sin(
@@ -5737,7 +5849,7 @@ fn computeEnhancedOcean(
   }
   let waterOffset = (blendedBase - baseColor) * openWaterMask * oceanTransition;
   oceanContribution +=
-    waterOffset +
+    waterOffset * waterBodyScale +
     fresnelSkyContribution +
     benthicOptics * openWaterMask * oceanTransition;
   foamFactor =
@@ -5799,8 +5911,8 @@ fn computeEnhancedOcean(
   oceanContribution += foamEdgeScatter + crestSpindrift;
   let foamColor = vec3<f32>(0.88, 0.93, 0.96);
 
-  var color = baseColor + oceanContribution;
-  color = mix(color, foamColor, foamFactor);
+  var color = baseColor * waterBodyScale + oceanContribution;
+  color = mix(color, foamColor * waterBodyScale, foamFactor);
   let rawViewCosUp = clamp(dot(normalEC, viewDir), 0.0, 1.0);
   let submergedEyePlanar = vec2<f32>(positionEC.x, -positionEC.z);
   color = computeSubmergedVolumeComposite(
@@ -8779,6 +8891,7 @@ fn fragmentMain(
   let lidPositionDx = dpdx(input.v_positionEC);
   let lidPositionDy = dpdy(input.v_positionEC);
   var enhancedWaterSkyKeep: f32 = 0.0;
+  var shadedWaterCoverage = 0.0;
   g_enhancedWaterNormalEC = normalEC;
   g_enhancedWaterRoughness = 0.5;
   g_enhancedWaterCoverage = 0.0;
@@ -9121,6 +9234,9 @@ fn fragmentMain(
   // rgb(10,10,15) where WebGL rendered the configured baseColor.
   var color: vec3<f32> = tile.initialColor.rgb;
   var alpha: f32 = tile.initialColor.a;
+//>>ifdef ENHANCED_OCEAN
+  var landFraction = 1.0;
+//>>endif
 
   // `normalEC` is hoisted to the top of the
   // function for the G-buffer emit. Reuse it here instead of normalizing
@@ -9784,9 +9900,13 @@ fn fragmentMain(
   //
   // Enhanced water mask and ocean rendering.
 //>>ifdef WATER_TOROIDAL_CLIPMAP
+    g_toroidalClipValid = false;
     if (tile.flags.x > 0.5 || (toroidalClipmap.clipmapControl.x > 0.75 && tile.flags.w < 0.5)) {
       let clipLonLat = toroidalFragmentLonLatRad(input.v_positionMC, geoUV);
       let clipSample = sampleToroidalClipmap5Ring(clipLonLat);
+      g_toroidalClipLonLat = clipLonLat;
+      g_toroidalClipSample = clipSample;
+      g_toroidalClipValid = true;
       let wmTS = select(
         tile.waterMaskTranslationAndScale,
         vec4<f32>(0.0, 0.0, 1.0, 1.0),
@@ -9815,7 +9935,7 @@ fn fragmentMain(
       var rawWaterMask = clipSample.hydro.r;
       var isFragRiver = clipSample.waterTypeCode == 9u;
       var isFragInlandWater =
-        (clipSample.waterTypeCode >= 1u && clipSample.waterTypeCode <= 4u) ||
+        (clipSample.waterTypeCode >= 2u && clipSample.waterTypeCode <= 4u) ||
         clipSample.waterTypeCode == 6u ||
         clipSample.waterTypeCode == 7u ||
         isFragRiver;
@@ -9910,11 +10030,20 @@ fn fragmentMain(
         )) * 2.0 - 1.0;
         let wpTriB = 1.0 - abs(wpPhaseB) * 2.0;
         let wpWaveB = wpTriB * (1.5 - 0.5 * wpTriB * wpTriB);
-        let smoothRadius =
-          mix(3.5, 8.5, 1.0 - smoothstep(2000.0, 45000.0, input.v_distance)) *
-          invWm;
+        // Compact, border-feathered coastal blur (1.8-2.8 texels): no ghost
+        // plateaus and no tile-border clamp seams against 1x1 dry tiles.
+        let wmEdgeFade = smoothstep(
+          0.0,
+          0.028,
+          min(min(waterUV.x, 1.0 - waterUV.x), min(waterUV.y, 1.0 - waterUV.y)),
+        );
+        let smoothRadius = clamp(
+          mix(1.8, 2.8, 1.0 - smoothstep(2000.0, 45000.0, input.v_distance)) * invWm,
+          invWm * 1.1,
+          vec2<f32>(0.022),
+        ) * wmEdgeFade;
         let warpedWaterUV = clamp(
-          waterUV + (wpWaveA * 0.65 + wpWaveB * 0.35) * smoothRadius * 0.38,
+          waterUV + (wpWaveA * 0.65 + wpWaveB * 0.35) * smoothRadius * 0.32,
           vec2<f32>(0.001),
           vec2<f32>(0.999),
         );
@@ -9943,7 +10072,7 @@ fn fragmentMain(
           0.0,
         ).r;
         wideBoundaryMask = (rawWaterMask * 1.5 + b0 + b1 + b2 + b3) * 0.18181818;
-        rawWaterMask = mix(rawWaterMask, wideBoundaryMask, 0.68);
+        rawWaterMask = mix(rawWaterMask, wideBoundaryMask, 0.42 * wmEdgeFade);
       }
 //>>endif
       let eyeWaterAltFast =
@@ -9965,22 +10094,53 @@ fn fragmentMain(
         max(color.r, max(color.g, color.b)) < 0.032 &&
         color.b >= color.r * 0.78 &&
         color.g <= max(color.b * 1.55, 0.016);
-      let dryLandFastExit = isEnhancedOceanDryLandFastExit(
-        rawWaterMask,
-        select(wideBoundaryMask, max(wideBoundaryMask, 0.02), flatDarkAlpineCove),
-        isFragRiver,
-        safeFragHeight,
-        eyeWaterAltFast,
-        input.v_distance,
-        color,
-      );
+      let slopedGreenTerrain =
+        rawWaterMask <= 1.0e-4 &&
+        wideBoundaryMask <= 1.0e-4 &&
+        !isFragRiver &&
+        !flatDarkAlpineCove &&
+        eyeWaterAltFast > 0.15 &&
+        safeFragHeight > 12.0 &&
+        color.g > color.b * 1.08 &&
+        color.g > color.r * 0.96;
+      let dryLandFastExit =
+        slopedGreenTerrain ||
+        isEnhancedOceanDryLandFastExit(
+          rawWaterMask,
+          select(wideBoundaryMask, max(wideBoundaryMask, 0.02), flatDarkAlpineCove),
+          isFragRiver,
+          safeFragHeight,
+          eyeWaterAltFast,
+          input.v_distance,
+          color,
+        );
       var waterMask: f32 = 0.0;
       if (!dryLandFastExit) {
+      let fragLuma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
+      let fragGreenExcess =
+        ((color.g - max(color.r * 1.04, color.b * 1.10)) / max(color.g, 0.006)) *
+        smoothstep(0.018, 0.055, fragLuma) *
+        smoothstep(0.0, 0.08, (color.r - color.b) / max(color.g, 0.008));
+      // Keep golden and pale-neutral dry beach sand out of submergedSeagrassKeep and
+      // baySeaLevelGate, so coarse water-mask texels never notch dry sand.
+      let goldenBeachSand =
+        smoothstep(0.11, 0.22, (color.r - color.b) / max(color.r, 0.004)) *
+        smoothstep(0.045, 0.14, fragLuma) *
+        (1.0 - smoothstep(0.08, 0.20, fragGreenExcess)) *
+        (1.0 - smoothstep(2.5, 6.5, abs(safeFragHeight)));
+      let brightDryBeach =
+        smoothstep(0.20, 0.65, safeFragHeight) *
+        smoothstep(0.11, 0.22, fragLuma) *
+        smoothstep(-0.04, 0.04, (color.r - color.b) / max(color.r, 0.004)) *
+        (1.0 - smoothstep(0.08, 0.20, fragGreenExcess)) *
+        (1.0 - smoothstep(2.5, 6.5, abs(safeFragHeight)));
+      let beachSandKeep = max(goldenBeachSand, brightDryBeach);
       let baySeaLevelGate =
         smoothstep(-2.5, -0.2, safeFragHeight) *
         smoothstep(0.46, 0.52, rawWaterMask) *
         (1.0 - smoothstep(0.15, 1.20, safeFragHeight)) *
-        (1.0 - smoothstep(12000.0, 35000.0, input.v_distance));
+        (1.0 - smoothstep(12000.0, 35000.0, input.v_distance)) *
+        (1.0 - beachSandKeep * 0.95);
       var fragLonLatDeg = vec2<f32>(0.0);
       var fragBiome = vec4<f32>(0.0);
       if (rawWaterMask > 0.25) {
@@ -9991,15 +10151,11 @@ fn fragmentMain(
         );
         fragBiome = evaluateMultiBiomeHydroOptics(fragLonLatDeg, rawWaterMask, safeFragHeight);
       }
-      let fragLuma = dot(color, vec3<f32>(0.299, 0.587, 0.114));
-      let fragGreenExcess =
-        ((color.g - max(color.r * 1.04, color.b * 1.10)) / max(color.g, 0.006)) *
-        smoothstep(0.018, 0.055, fragLuma) *
-        smoothstep(0.0, 0.08, (color.r - color.b) / max(color.g, 0.008));
       let submergedSeagrassKeep =
         smoothstep(0.54, 0.66, rawWaterMask) *
-        (1.0 - smoothstep(0.4, 1.5, abs(safeFragHeight)));
-      let isWaterTileCrease = isWaterSkirtWall;
+        (1.0 - smoothstep(0.4, 1.5, abs(safeFragHeight))) *
+        (1.0 - beachSandKeep);
+      let isWaterTileCrease = isWaterSkirtWall && rawWaterMask > 0.50;
       let fragNonVeg = select(
         max(
           1.0 - smoothstep(0.03, 0.12, fragGreenExcess),
@@ -10329,6 +10485,9 @@ fn fragmentMain(
 //>>endif
 
     if (coastCoverage > 0.0) {
+//>>ifdef ENHANCED_OCEAN
+      landFraction = 1.0 - coastCoverage;
+//>>endif
       // GLOBE-POLAR-STRETCH-POLISH — WebGL's computeWaterColor receives
       // the ANALYTIC sphere normal, not the terrain mesh vertex normal:
       // GlobeFS.glsl L382-383 computes
@@ -10368,14 +10527,6 @@ fn fragmentMain(
         select(tile.groundAtmosphereControl.y, tile.lightingFade, camera.enableLighting > 0.5 && camera.lighting.z <= 0.5),
         input.v_distance, safeFragHeight
       );
-//>>else
-      let oceanColor = computeEnhancedOcean(
-        color, input.v_positionEC, input.v_positionMC, oceanNormalEC, sunDir,
-        geoUV, geoUV_dx, geoUV_dy, waterMask, tile.groundAtmosphereControl.y,
-        input.v_distance
-      );
-//>>endif
-//>>ifdef ENHANCED_OCEAN
       // Apply mesoscale wind-gust catspaw / wave-trough variation on far-field
       // enhanced ocean and feather cloud shadows without double-darkening.
       let macroPhaseA = sin(input.v_positionMC.x * 0.0019 + input.v_positionMC.y * 0.0013) *
@@ -10385,29 +10536,7 @@ fn fragmentMain(
       let farMacroMod = 1.0 + (macroPhaseA * 0.075 + macroPhaseB * 0.045) *
         smoothstep(1200.0, 12000.0, input.v_distance) *
         (1.0 - smoothstep(80000.0, 350000.0, input.v_distance));
-      var shadedOceanColor = oceanColor * farMacroMod;
-      if (camera.cloudShadowControl.x > 0.5) {
-        let shadowSunGate = smoothstep(0.0, 0.08, dot(oceanNormalEC, sunDir));
-        let shadowOperand = cloudShadowPositionOperand(input.v_positionRTE, input.v_positionMC);
-        let rawCloudShadow = mix(1.0, max(sampleCloudGroundShadow(shadowOperand), 0.05), shadowSunGate);
-        let featheredCloudShadow = mix(1.0, sampleFeatheredOceanCloudShadow(shadowOperand), shadowSunGate);
-        let cloudOcclusion = clamp(1.0 - featheredCloudShadow, 0.0, 1.0);
-        let glintExcess = max(oceanColor - color, vec3<f32>(0.0));
-        let coolSkyAmbient = vec3<f32>(0.02, 0.05, 0.11) * waterMask;
-        let glintAttenuated =
-          shadedOceanColor - min(glintExcess, oceanColor * 0.72) * cloudOcclusion;
-        shadedOceanColor =
-          (glintAttenuated * featheredCloudShadow + coolSkyAmbient * cloudOcclusion * 0.42) /
-          rawCloudShadow;
-      }
-      // Feather the ocean effect in over the anti-aliased coast band.
-      let wfk1 = 1.0 - clamp(dot(oceanNormalEC, normalize(-input.v_positionEC)), 0.0, 1.0);
-      let waterFresnelKeep = wfk1 * wfk1 * wfk1;
-      enhancedWaterSkyKeep =
-        coastCoverage *
-        clamp(0.55 + 0.45 * waterFresnelKeep, 0.0, 0.95) *
-        smoothstep(-0.14, 0.04, dot(oceanNormalEC, sunDir));
-      g_enhancedWaterCoverage = coastCoverage;
+      let shadedOceanColor = oceanColor * farMacroMod;
       let fftHorizontalDist = length((camera.eyeToEnu * input.v_positionEC).xy);
       let insideFftLid =
         camera.waterCameraControl.z > 0.0 &&
@@ -10418,25 +10547,58 @@ fn fragmentMain(
         smoothstep(camera.waterCameraControl.z * 0.82, camera.waterCameraControl.z, fftHorizontalDist),
         insideFftLid,
       );
-      color = mix(color, shadedOceanColor, coastCoverage * fftCoastalSeabedBlend);
+      let oceanMixWeight = coastCoverage * fftCoastalSeabedBlend;
+      // Feather the ocean effect in over the anti-aliased coast band.
+      let wfk1 = 1.0 - clamp(dot(oceanNormalEC, normalize(-input.v_positionEC)), 0.0, 1.0);
+      let waterFresnelKeep = wfk1 * wfk1 * wfk1;
+      enhancedWaterSkyKeep =
+        oceanMixWeight *
+        clamp(0.55 + 0.45 * waterFresnelKeep, 0.0, 0.95) *
+        smoothstep(-0.14, 0.04, dot(oceanNormalEC, sunDir));
+      g_enhancedWaterCoverage = oceanMixWeight;
+      shadedWaterCoverage = oceanMixWeight;
+      color = mix(color, shadedOceanColor, oceanMixWeight);
 //>>else
+      let oceanColor = computeEnhancedOcean(
+        color, input.v_positionEC, input.v_positionMC, oceanNormalEC, sunDir,
+        geoUV, geoUV_dx, geoUV_dy, waterMask, tile.groundAtmosphereControl.y,
+        input.v_distance
+      );
       // Feather the ocean effect in over the anti-aliased coast band.
       color = mix(color, oceanColor, coastCoverage);
 //>>endif
     }
 //>>ifdef ENHANCED_OCEAN
 
-    // Swash run-up and the wet-sand fringe the tide leaves behind. Enhanced
-    // only: uses a zero-SFU piecewise-quadratic C^1 Hunt (1959) uprush/backwash
-    // trajectory paired with dual-tau thin-film mirror (1.6 s) and porous
-    // damp-sand darkening (12.0 s) Pade decays.
-    if (!dryLandFastExit) {
+    // Swash run-up, foaming beach wash, and the receding wet-sand mirror film
+    // the surf leaves behind. Enhanced-only, zero-SFU, strictly
+    // marine-gated (`!isFragInlandWater && safeFragHeight <= 12.0`) so alpine
+    // lakes and rivers stay 100% calm. Uses a synchronized T=10.5s surf-set
+    // clock + piecewise-quadratic C^1 Hunt (1959) uprush/backwash trajectory
+    // paired with dual-tau thin-film mirror (1.6 s -> G-buffer roughness 0.045)
+    // and porous damp-sand darkening (12.0 s) Pade decays.
+    if (!dryLandFastExit && !isFragInlandWater && safeFragHeight <= 12.0) {
       let swashTime = select(tile.time, 0.0, tile.time > 1.0e9);
-      let swashDistFade = 1.0 - smoothstep(15000.0, 60000.0, input.v_distance);
-      let swashCycle = fract(swashTime * 0.20833333);
-      let triSwash = abs(fract(swashTime * 0.35014087) * 2.0 - 1.0);
-      let waveSwash = 1.0 - triSwash * triSwash * (3.0 - 2.0 * triSwash);
-      let baseSwashRunup = 0.045 * waveSwash * swashDistFade;
+      let swashDistFade = 1.0 - smoothstep(12000.0, 48000.0, input.v_distance);
+      // Alongshore organic scallop modulation (zero-SFU triangle-Hermite) so
+      // swash tongues surge asynchronously along curved sandy coves.
+      let alongPhase = fract(
+        (input.v_positionMC.x * 0.011 + input.v_positionMC.y * 0.009 - input.v_positionMC.z * 0.007),
+      );
+      let alongTri = abs(alongPhase * 2.0 - 1.0);
+      let alongScallop = 1.0 - alongTri * alongTri * (3.0 - 2.0 * alongTri);
+      let swashCycle = fract(swashTime * 0.0952381 + alongScallop * 0.14);
+      let setTri = abs(fract(swashTime * 0.0190476 + alongScallop * 0.06) * 2.0 - 1.0);
+      let setEnv = 0.62 + 0.52 * (1.0 - setTri * setTri * (3.0 - 2.0 * setTri));
+      let uprushT = clamp(swashCycle * 3.5714286, 0.0, 1.0);
+      let drainT = clamp((swashCycle - 0.28) * 1.3888889, 0.0, 1.0);
+      let waveSwash =
+        select(
+          (1.0 - drainT) * (1.0 - drainT),
+          uprushT * (2.0 - uprushT),
+          swashCycle < 0.28,
+        ) * setEnv;
+      let baseSwashRunup = 0.055 * waveSwash * swashDistFade;
       let sweRunupM = max(camera.celestialMoonControl.z, 0.0);
       let sweRollerFoam = clamp(camera.celestialMoonControl.w, 0.0, 2.0);
       let swashRunup = evaluateCoastalSweShorelineSwash(
@@ -10452,60 +10614,152 @@ fn fragmentMain(
       // (undergroundControl.z); otherwise the band runs from the coast to the
       // swash line on the low beach gate.
       let wideWetBand = camera.undergroundControl.z > 0.5;
+      // Seed beachHydro from the pre-reject coastal blur wideBoundaryMask (taken
+      // before warmDryLandReject zeroes waterMask on sand), so wet sand and swash
+      // light up on World Terrain with no extra texture taps.
+      var beachHydro = max(waterMask, select(waterMask, wideBoundaryMask, wideWetBand));
+//>>ifdef WATER_TOROIDAL_CLIPMAP
+      if (wideWetBand && input.v_distance < 8000.0 && safeFragHeight < 6.5) {
+        let offRad = 0.0000016;
+        let hNE = sampleToroidalHydroR(clipLonLat + vec2<f32>(offRad, offRad)).x;
+        let hNW = sampleToroidalHydroR(clipLonLat + vec2<f32>(-offRad, offRad)).x;
+        let hSE = sampleToroidalHydroR(clipLonLat + vec2<f32>(offRad, -offRad)).x;
+        let hSW = sampleToroidalHydroR(clipLonLat + vec2<f32>(-offRad, -offRad)).x;
+        let blurH = 0.25 * (hNE + hNW + hSE + hSW);
+        let sandChromaKeep = smoothstep(-0.06, 0.05, color.r - color.g * 0.90);
+        beachHydro = mix(waterMask, max(waterMask * 0.45 + blurH * 0.55, blurH * (0.48 + 0.52 * sandChromaKeep)), 0.88);
+      }
+//>>endif
       let wetSandLower = select(
         coastThreshold,
-        clamp(coastThreshold - 0.30, 0.14, 0.45),
+        0.14,
         wideWetBand,
       );
       let wetSandUpper = select(
         clamp(0.5 + max(swashRunup, 0.0), 0.45, 0.65),
-        clamp(0.54 + max(swashRunup, 0.0), 0.48, 0.68),
+        clamp(0.68 + max(swashRunup, 0.0), 0.48, 0.84),
         wideWetBand,
       );
       let beachSlopeGate = select(
         smoothstep(0.05, 0.25, safeFragHeight) *
           (1.0 - smoothstep(0.85, 1.60, safeFragHeight)),
-        smoothstep(-0.15, 0.12, safeFragHeight) *
-          (1.0 - smoothstep(1.80, 4.60, safeFragHeight)),
+        smoothstep(-0.18, 0.04, safeFragHeight) *
+          (1.0 - smoothstep(0.42, 0.78, safeFragHeight)),
         wideWetBand,
       );
-      if ((tideShift < 0.0 || swashRunup > 0.0 || wetSandLower < coastThreshold) && beachSlopeGate > 0.0 && waterMask >= wetSandLower && waterMask < wetSandUpper) {
+      if ((tideShift < 0.0 || swashRunup > 0.0 || wetSandLower < coastThreshold) && beachSlopeGate > 0.0 && beachHydro >= wetSandLower && beachHydro < wetSandUpper) {
+        let beachGreenEx =
+          ((color.g - max(color.r * 1.03, color.b * 1.08)) / max(color.g, 0.006)) *
+          smoothstep(0.015, 0.045, dot(color, vec3<f32>(0.299, 0.587, 0.114)));
+        let beachNotGrass = 1.0 - smoothstep(0.02, 0.09, beachGreenEx);
+        let sandPref = select(
+          1.0,
+          smoothstep(-0.04, 0.05, color.r - color.g * 0.92) * beachNotGrass,
+          wideWetBand,
+        );
+        let sandAllow = beachNotGrass * (0.12 + 0.88 * sandPref);
         let wetMid = select(
           0.5 * (coastThreshold + wetSandUpper),
-          clamp(coastThreshold - 0.04, wetSandLower + 0.02, wetSandUpper - 0.02),
+          0.32,
           wideWetBand,
         );
         let wetIntertidalFactor =
-          smoothstep(wetSandLower, wetMid, waterMask) *
-          (1.0 - smoothstep(wetMid, wetSandUpper, waterMask));
-        let wetMask = (1.0 - coastCoverage) * wetIntertidalFactor * beachSlopeGate * select(1.0, swashDistFade, wideWetBand);
-        let uMirror = max(swashCycle - 0.35, 0.0) * 3.0;
+          smoothstep(wetSandLower, wetMid, beachHydro) *
+          (1.0 - smoothstep(wetMid, wetSandUpper, beachHydro));
+        let nearWaterBlend = select(
+          1.0 - coastCoverage,
+          1.0 - smoothstep(0.46, 0.58, beachHydro),
+          wideWetBand,
+        );
+        let wetMask = nearWaterBlend * wetIntertidalFactor * beachSlopeGate * sandAllow * select(1.0, swashDistFade, wideWetBand);
+        // Active swash front position in beachHydro space (smaller mask = higher
+        // up the beach). Smoothly advances on uprush and drains on backwash.
+        let swashFrontMask = clamp(
+          select(coastThreshold - 0.02 - 0.06 * waveSwash, 0.40 - 0.18 * waveSwash, wideWetBand),
+          0.18,
+          0.42,
+        );
+        let activeSheetMask =
+          smoothstep(swashFrontMask - 0.035, swashFrontMask + 0.045, beachHydro) *
+          nearWaterBlend *
+          beachSlopeGate *
+          sandAllow *
+          swashDistFade;
+        // Zero-SFU 3-octave rotated triangle-Hermite halftoned receding foam web
+        // (0.38 / 0.87 / 1.95 m^-1, pure fract/abs/cubic -> 0 SFUs).
+        let pSw = input.v_positionMC;
+        let tri1A = abs(fract(pSw.x * 0.38 + pSw.y * 0.29 + swashCycle * 0.36) * 2.0 - 1.0);
+        let tri1B = abs(fract(-pSw.y * 0.35 + pSw.z * 0.31 - swashCycle * 0.24) * 2.0 - 1.0);
+        let oct1 = (1.0 - tri1A * tri1A * (3.0 - 2.0 * tri1A)) * 0.55 + (1.0 - tri1B * tri1B * (3.0 - 2.0 * tri1B)) * 0.45;
+        let tri2A = abs(fract(pSw.x * 0.74 - pSw.z * 0.56 + swashCycle * 0.52) * 2.0 - 1.0);
+        let tri2B = abs(fract(pSw.y * 0.87 + pSw.x * 0.42 - swashCycle * 0.38) * 2.0 - 1.0);
+        let oct2 = (1.0 - tri2A * tri2A * (3.0 - 2.0 * tri2A)) * 0.52 + (1.0 - tri2B * tri2B * (3.0 - 2.0 * tri2B)) * 0.48;
+        let tri3 = abs(fract(pSw.x * 1.48 + pSw.y * 1.26 - pSw.z * 1.12 + swashCycle * 0.75) * 2.0 - 1.0);
+        let oct3 = 1.0 - tri3 * tri3 * (3.0 - 2.0 * tri3);
+        let foamCellLace = smoothstep(0.38, 0.76, oct1 * 0.50 + oct2 * 0.34 + oct3 * 0.16);
+        let leadingRimBand =
+          smoothstep(swashFrontMask - 0.032, swashFrontMask + 0.008, beachHydro) *
+          (1.0 - smoothstep(swashFrontMask + 0.016, swashFrontMask + 0.075, beachHydro));
+        let swashLeadingFoam =
+          leadingRimBand *
+          nearWaterBlend *
+          beachSlopeGate *
+          sandAllow *
+          swashDistFade *
+          (0.62 + 0.38 * foamCellLace) *
+          clamp(0.60 + 0.58 * waveSwash, 0.0, 1.0) *
+          select(0.0, 0.86, wideWetBand);
+        let swashVeilFoam =
+          activeSheetMask *
+          foamCellLace *
+          (0.38 + 0.44 * (1.0 - drainT)) *
+          select(0.0, 0.54, wideWetBand);
+        let uMirror = max(swashCycle - 0.28, 0.0) * 2.4;
         let tauMirrorDecay = 1.0 / (1.0 + uMirror + 0.5 * uMirror * uMirror);
-        let uDamp = swashCycle * 0.40;
+        let uDamp = swashCycle * 0.34;
         let tauDampDecay = 1.0 / (1.0 + uDamp + 0.5 * uDamp * uDamp);
+        let mirrorFilmZone =
+          clamp(
+            activeSheetMask * 0.95 +
+              wetMask * smoothstep(wetSandLower + 0.03, coastThreshold - 0.04, beachHydro) * (0.45 + 0.55 * tauMirrorDecay),
+            0.0,
+            1.0,
+          );
         let viewDir = normalize(-input.v_positionEC);
-        let wetF1 = 1.0 - clamp(dot(dayNightNormalEC, viewDir), 0.0, 1.0);
+        // Use true terrain slope normal when vertex normals exist, falling back
+        // to analytic ellipsoid normal on smooth-ellipsoid globes.
+        let beachNormalEC = normalize(
+          select(dayNightNormalEC, normalEC, camera.lighting.z > 0.5),
+        );
+        let wetF1 = 1.0 - clamp(dot(beachNormalEC, viewDir), 0.0, 1.0);
         let wetF2 = wetF1 * wetF1;
-        let wetFresnel = wetF2 * wetF2;
-        let wsDot = max(dot(reflect(-sunDir, dayNightNormalEC), viewDir), 0.0);
+        let wetFresnel = 0.02 + 0.98 * (wetF2 * wetF2 * wetF1);
+        let wsDot = max(dot(reflect(-sunDir, beachNormalEC), viewDir), 0.0);
         let ws2 = wsDot * wsDot;
         let ws4 = ws2 * ws2;
         let ws8 = ws4 * ws4;
         let ws16 = ws8 * ws8;
         let thinFilmSpec =
           (ws16 * ws16 * ws16) *
-          (0.055 + 0.065 * tauMirrorDecay) *
-          wetMask;
+          (0.065 + 0.115 * tauMirrorDecay) *
+          max(wetMask, mirrorFilmZone);
+        let wetSunGate = smoothstep(-0.08, 0.24, dot(beachNormalEC, sunDir));
         let wetSkySheen =
-          vec3<f32>(0.24, 0.36, 0.52) *
+          vec3<f32>(0.38, 0.56, 0.78) *
           wetFresnel *
-          (0.14 + 0.22 * tauMirrorDecay) *
-          wetMask *
-          smoothstep(-0.08, 0.24, dot(dayNightNormalEC, sunDir));
+          (0.56 + 0.44 * tauMirrorDecay) *
+          max(wetMask * 0.90, mirrorFilmZone * 1.15) *
+          wetSunGate;
+        let dampWeight = clamp(
+          wetMask * (0.86 + 0.14 * tauDampDecay) + mirrorFilmZone * 0.56,
+          0.0,
+          1.0,
+        );
         color =
-          evaluateLeknerDorfWetAlbedo(color, wetMask * (0.62 + 0.34 * tauDampDecay)) +
+          evaluateLeknerDorfWetAlbedo(color, dampWeight) +
           vec3<f32>(1.0, 0.97, 0.90) * thinFilmSpec +
           wetSkySheen;
+        var swashFoamTotal = clamp(swashLeadingFoam + swashVeilFoam, 0.0, 0.92);
         if (sweRunupM > 0.0 || sweRollerFoam > 0.0) {
           let sweSwash = evaluateCoastalSweShorelineSwash(
             baseSwashRunup,
@@ -10515,7 +10769,29 @@ fn fragmentMain(
             sweRollerFoam,
             wetMask,
           );
-          color = mix(color, vec3<f32>(0.94, 0.97, 1.0), sweSwash.y);
+          swashFoamTotal = max(swashFoamTotal, sweSwash.y);
+        }
+        if (swashFoamTotal > 1.0e-3) {
+          let foamLit = vec3<f32>(0.93, 0.96, 0.99) * (0.42 + 0.58 * wetSunGate);
+          color = mix(color, foamLit, swashFoamTotal);
+        }
+        // Emit glossy thin-film mirror roughness (0.045 -> damp 0.42 -> dry 0.90)
+        // and terrain beach normal into Slot-1 G-buffer strictly on intertidal
+        // wet sand (zero SSR leak onto upper beach or coastal grass).
+        let wetSsrCoverage = clamp(
+          max(mirrorFilmZone * 0.95, wetMask * (0.42 + 0.52 * tauMirrorDecay)) *
+            (1.0 - swashFoamTotal * 0.88),
+          0.0,
+          1.0,
+        );
+        let wetSsrGate = smoothstep(0.18, 0.58, wetSsrCoverage) * beachNotGrass;
+        if (wetSsrGate > 0.01) {
+          let wetTargetRough = mix(0.42, 0.045, clamp(mirrorFilmZone * 0.85 + tauMirrorDecay * 0.35, 0.0, 1.0));
+          let mergedCov = max(g_enhancedWaterCoverage, wetSsrGate);
+          let priorShare = clamp(g_enhancedWaterCoverage / max(mergedCov, 1.0e-4), 0.0, 1.0);
+          g_enhancedWaterRoughness = mix(wetTargetRough, g_enhancedWaterRoughness, priorShare);
+          g_enhancedWaterNormalEC = normalize(mix(beachNormalEC, g_enhancedWaterNormalEC, priorShare));
+          g_enhancedWaterCoverage = mergedCov;
         }
       }
     }
@@ -10658,9 +10934,13 @@ fn fragmentMain(
     var pbrWaterMask: f32 = 0.0;
 //>>ifdef WATER_TOROIDAL_CLIPMAP
     if (tile.hasRawWaterMask > 0.5 && (tile.flags.x > 0.5 || (toroidalClipmap.clipmapControl.x > 0.75 && tile.flags.w < 0.5))) {
-      pbrWaterMask = sampleToroidalClipmap5Ring(
-        toroidalFragmentLonLatRad(input.v_positionMC, geoUV),
-      ).hydro.r;
+      if (g_toroidalClipValid) {
+        pbrWaterMask = g_toroidalClipSample.hydro.r;
+      } else {
+        pbrWaterMask = sampleToroidalClipmap5Ring(
+          toroidalFragmentLonLatRad(input.v_positionMC, geoUV),
+        ).hydro.r;
+      }
     }
 //>>else
     if (tile.hasRawWaterMask > 0.5 && tile.flags.x > 0.5) {
@@ -10690,6 +10970,9 @@ fn fragmentMain(
     );
   }
 //>>endif
+//>>ifdef ENHANCED_OCEAN
+  var cloudShadowDirectShare = 1.0;
+//>>endif
   // Lambert diffuse lighting and shadow receive.
   if (camera.enableLighting > 0.5) {
     // WebGL's two lighting arms read two different normals, as the normal-source
@@ -10713,6 +10996,12 @@ fn fragmentMain(
       // Lambert term — so the lit term here is shadow-free.
       let lambertTerm = NdotL * camera.lighting.x;
       diffuse = clamp(lambertTerm + camera.lighting.y, 0.0, 1.0);
+//>>ifdef ENHANCED_OCEAN
+      if (camera.cloudShadowControl.x > 0.5) {
+        // Use the clamped result so saturated slopes never gain light in shade.
+        cloudShadowDirectShare = 1.0 - landFraction * clamp(camera.lighting.y / max(diffuse, 1.0e-6), 0.0, 1.0);
+      }
+//>>endif
     } else {
       // DAYNIGHT_SHADING arm: terrain has no vertex normals.
       //
@@ -10798,15 +11087,35 @@ fn fragmentMain(
   if (camera.cloudShadowControl.x > 0.5) {
     // Height + sunlit hemisphere gate: peaks above the deck and nightside
     // fragments never receive shadows from clouds below or antipodal clouds.
+//>>ifdef ENHANCED_OCEAN
+    let shadowBottom = camera.translucencyControl.y;
+    let shadowTop = camera.translucencyControl.z;
+    let shellFraction = (input.v_height - shadowBottom) / max(shadowTop - shadowBottom, 0.001);
+    let cloudShadowHeightGate =
+      select(
+        0.0,
+        1.0 - smoothstep(0.0, 1.0, shellFraction),
+        shadowTop > shadowBottom,
+      ) *
+      smoothstep(0.0, 0.08, dot(dayNightNormalEC, sunDir));
+//>>else
     let cloudShadowHeightGate =
       (1.0 - smoothstep(1800.0, 5600.0, input.v_height)) *
       smoothstep(0.0, 0.08, dot(dayNightNormalEC, sunDir));
+//>>endif
     let rawShadow = sampleCloudGroundShadow(
       cloudShadowPositionOperand(input.v_positionRTE, input.v_positionMC),
     );
     let gatedShadow = mix(1.0, rawShadow, cloudShadowHeightGate);
     let coolTint = mix(vec3<f32>(0.86, 0.91, 1.0), vec3<f32>(1.0), gatedShadow);
+//>>ifdef ENHANCED_OCEAN
+    // Only the unshaded terrain fraction still needs the terrain receiver so
+    // enhanced ocean water never takes a second cloud shadow.
+    cloudShadowDirectShare *= 1.0 - shadedWaterCoverage;
+    color = color * mix(vec3<f32>(1.0), gatedShadow * coolTint, cloudShadowDirectShare);
+//>>else
     color = color * (gatedShadow * coolTint);
+//>>endif
   }
 //>>ifdef GLOBE_SURFACE_WEATHERING
   {
@@ -10816,9 +11125,13 @@ fn fragmentMain(
       var swWaterMask: f32 = 0.0;
 //>>ifdef WATER_TOROIDAL_CLIPMAP
       if (tile.flags.x > 0.5 || (toroidalClipmap.clipmapControl.x > 0.75 && tile.flags.w < 0.5)) {
-        swWaterMask = sampleToroidalClipmap5Ring(
-          toroidalFragmentLonLatRad(input.v_positionMC, geoUV),
-        ).hydro.r;
+        if (g_toroidalClipValid) {
+          swWaterMask = g_toroidalClipSample.hydro.r;
+        } else {
+          swWaterMask = sampleToroidalClipmap5Ring(
+            toroidalFragmentLonLatRad(input.v_positionMC, geoUV),
+          ).hydro.r;
+        }
       }
 //>>else
       if (tile.flags.x > 0.5) {

@@ -56,6 +56,7 @@ import {
   captureTranslucentTileClassificationDepth,
   getOceanNoSurfaceDepthView,
   isOceanRefractionAltitudeActive,
+  isSceneCameraSubmerged,
   hasFinalFrustumGlobeDepthConsumer,
   shouldCopyFrustumGlobeDepth,
 } from "./WebGPUSceneRendererFrustumDepthHelpers.js";
@@ -101,10 +102,9 @@ export type { FrustumLoopHost };
  *     the lid in its fragment stage and draws triangles, the only primitives
  *     on which the lid can remove a tile skirt; a wireframe overlay draws a
  *     line list, so a frame it draws keeps the sea. Recorded: each tile's
- *     first pass whatever it writes (a translucent globe's blend colour pass
- *     writes no depth but draws the scene colour the refraction samples), a
- *     translucent globe's depth-only pre-pass, and the tile provider's
- *     wireframe overlay; not
+ *     first pass, including the later translucent front as a conservative
+ *     guard, the depth-writing opaque back of a translucent globe, and the
+ *     tile provider's wireframe overlay. The following draws are not
  *     recorded: imagery overdraw passes, a translucent back face's colour
  *     pass and a globe material's pipeline, which carries the current tier's
  *     lid. While the enhanced pipelines compile (the first frames of that
@@ -195,6 +195,7 @@ export function executeFrustumLoop(
   // ocean's terrain test reads it, whether or not the refraction scene is
   // captured that high above the water.
   const cameraWithinRefractionAltitude = isOceanRefractionAltitudeActive(scene);
+  const cameraSubmerged = isSceneCameraSubmerged(scene) === true;
   let oceanDepthAccumulationStarted = false;
   const pruneUnreadGlobeDepthCopy =
     (
@@ -334,7 +335,8 @@ export function executeFrustumLoop(
     //     depth would hold the depth plane or the far plane, not the seabed;
     //   - otherwise this frustum's pre-ocean repack, added to the frame's
     //     accumulated depth once it is written.
-    const oceanSeesNoSurface = hasDeferredOceanSurface && globeKeepsItsSea;
+    const oceanSeesNoSurface =
+      hasDeferredOceanSurface && (globeKeepsItsSea || cameraSubmerged);
     const oceanReadsGlobePassDepth =
       hasDeferredOceanSurface &&
       !globeKeepsItsSea &&
@@ -446,13 +448,15 @@ export function executeFrustumLoop(
           cloudDepthFrustumOpts,
         );
         if (oceanReadsGlobePassDepth) {
-          oceanRefractionDepthView = accumulatePackedDepthForOcean(
-            context,
-            host._globeDepth,
-            encoder,
-            !oceanDepthAccumulationStarted,
-          );
-          oceanDepthAccumulationStarted ||= oceanRefractionDepthView !== null;
+          if (!cameraSubmerged) {
+            oceanRefractionDepthView = accumulatePackedDepthForOcean(
+              context,
+              host._globeDepth,
+              encoder,
+              !oceanDepthAccumulationStarted,
+            );
+            oceanDepthAccumulationStarted ||= oceanRefractionDepthView !== null;
+          }
         }
         // Resume the scene-framebuffer pass only when terrain classification
         // draws before clearGlobeDepth, or when clearGlobeDepth won't open it.
@@ -682,9 +686,10 @@ export function executeFrustumLoop(
           scene._picking &&
           // Repack only when opaque or voxel rendering, or the post-globe clear,
           // could have changed the live depth attachment.
-          ((frustumCommands.indices[Pass.OPAQUE] ?? 0) > 0 ||
+          ((frustumCommands.indices[Pass.OPAQUE] ?? 0) >
+            (cameraSubmerged ? (oceanSurfaceCommands?.length ?? 0) : 0) ||
             (frustumCommands.indices[Pass.VOXELS] ?? 0) > 0 ||
-            globeDepthClearedThisFrustum)))
+            (!cameraSubmerged && globeDepthClearedThisFrustum))))
     ) {
       const enc: GPUCommandEncoder | undefined = context._currentCommandEncoder;
       if (enc) {
@@ -736,16 +741,27 @@ export function executeFrustumLoop(
       }
 
       const prevHasTransmission = context._sceneHasTransmission;
-      const refrCtx = context as unknown as {
-        _oceanOnlyRefractionCapture?: boolean;
-      };
-      refrCtx._oceanOnlyRefractionCapture = !prevHasTransmission;
-      context._sceneHasTransmission = true;
-      try {
-        host._captureRefractionScene(config);
-      } finally {
-        context._sceneHasTransmission = prevHasTransmission;
-        refrCtx._oceanOnlyRefractionCapture = false;
+      // Above 1,150 m over water, OceanSurface.wgsl skips both shallow refraction
+      // (eyeDist > 520 m) and coastal SSR (eyeDist >= 1,100 m); avoid splitting the
+      // active HDR scene render pass mid-frame for an unused 16 MB color copy.
+      const oceanRefractionColorNeeded =
+        prevHasTransmission ||
+        cameraWithinRefractionAltitude ||
+        isOceanRefractionAltitudeActive(scene, 1150.0);
+      if (oceanRefractionColorNeeded) {
+        const refrCtx = context as unknown as {
+          _oceanOnlyRefractionCapture?: boolean;
+        };
+        refrCtx._oceanOnlyRefractionCapture = !prevHasTransmission;
+        context._sceneHasTransmission = true;
+        try {
+          host._captureRefractionScene(config);
+        } finally {
+          context._sceneHasTransmission = prevHasTransmission;
+          refrCtx._oceanOnlyRefractionCapture = false;
+        }
+      } else {
+        context._refractionSceneView = null;
       }
 
       // The depth the ocean's refraction column ends on: the no-surface
@@ -782,6 +798,7 @@ export function executeFrustumLoop(
       // `pickFromRay` resolve on the displaced water surface rather than the
       // seabed behind it; a transmissive list that draws repacks after it.
       if (
+        !cameraSubmerged &&
         !listRepacksDepth &&
         host._globeDepth &&
         config.useGlobeDepthFramebuffer &&

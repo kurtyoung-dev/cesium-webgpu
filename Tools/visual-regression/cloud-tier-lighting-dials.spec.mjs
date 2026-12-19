@@ -447,8 +447,10 @@ function mutate(source, pattern, replacement) {
   return mutated;
 }
 
+// The march passes `lightCosine`, which selects `cosTheta` unless the sample is
+// lit by the moon (`cloudDirectSource`, only when `cloud.moonStrength > 0`).
 const POWDER_CALL_PATTERN =
-  /multiScatterLight\(\s*lightOpticalDepth,\s*cosTheta,\s*cloud\.powderStrength,\s*msOctaves(?=\s*[,\)])/;
+  /multiScatterLight\(\s*lightOpticalDepth,\s*lightCosine,\s*cloud\.powderStrength,\s*msOctaves(?=\s*[,\)])/;
 const ISOTROPIC_GUARD_PATTERN =
   /if \(cloud\.isotropicFloor > 0\.0\) \{\s*ph = max\(ph, cloud\.isotropicFloor\);\s*\}/;
 const AMBIENT_GUARD_PATTERN =
@@ -748,7 +750,7 @@ const historicalSource = mutate(
     mutate(
       shippedSource,
       POWDER_CALL_PATTERN,
-      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves",
+      "multiScatterLight(lightOpticalDepth, lightCosine, 0.5, msOctaves",
     ),
     ISOTROPIC_GUARD_PATTERN,
     "",
@@ -1251,7 +1253,7 @@ test("MUTANT 1 — the call site reverted to the literal kills the dial", () => 
     mutate(
       shippedSource,
       POWDER_CALL_PATTERN,
-      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves",
+      "multiScatterLight(lightOpticalDepth, lightCosine, 0.5, msOctaves",
     ),
   );
   // The structural predicate rejects it...

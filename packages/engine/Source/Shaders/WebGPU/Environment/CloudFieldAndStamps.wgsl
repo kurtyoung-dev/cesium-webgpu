@@ -4,16 +4,15 @@
 // asperitas, Kelvin-Helmholtz billows, arcus, virga) projects onto true local
 // ENU via `cloudProjectEnuCoord` from CloudGeometryENU.wgsl.
 
-// Per-genus vertical density gradient: SLAB (0), BILLOWY (1), TOWERING_ANVIL (2).
+// A bilinearly sampled weather channel can lie between two cloud genera.
+// Blend the profiles themselves so a smooth weather front has no density step.
 fn heightGradientFor(h: f32, shape: f32, anvil: f32) -> f32 {
-  if (shape < 0.5) {
-    return smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.92, h);
-  } else if (shape < 1.5) {
-    return smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.7, h);
-  }
-  let base = smoothstep(0.0, 0.12, h);
+  let slab = smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.92, h);
+  let billowy = smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.7, h);
   let anvilTop = smoothstep(1.0, mix(0.85, 0.6, clamp(anvil, 0.0, 1.0)), h);
-  return base * anvilTop;
+  let towering = smoothstep(0.0, 0.12, h) * anvilTop;
+  let low = mix(slab, billowy, smoothstep(0.0, 1.0, shape));
+  return mix(low, towering, smoothstep(1.0, 2.0, shape));
 }
 
 // Per-genus fibrous (ice-crystal) morphology in local ENU tangent coordinates.
@@ -322,41 +321,6 @@ fn decodeWeatherChannels(gba: vec3<f32>, deckThickness: f32) -> WeatherChannels 
 // Hero Storm & Vortex Stamps). Bound on @group(1) whenever CLOUD_TOROIDAL_CLIPMAP
 // is set, leaving @group(0) byte-identical for all legacy and compute variants.
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
-struct CloudClipmapUniforms {
-  ring0CamRelAndCell: vec4<f32>,
-  ring1CamRelAndCell: vec4<f32>,
-  eastAndMaxHeight: vec4<f32>,
-  northAndInvWarp: vec4<f32>,
-  upAndWeight: vec4<f32>,
-  ringCentersEnu: vec4<f32>,
-  ringSpansAndFade: vec4<f32>,
-  cirrusParams: vec4<f32>,
-  flagsAndStorms: vec4<f32>,
-  reserved0: vec4<f32>,
-  reserved1: vec4<f32>,
-  reserved2: vec4<f32>,
-  reserved3: vec4<f32>,
-  reserved4: vec4<f32>,
-  reserved5: vec4<f32>,
-  reserved6: vec4<f32>,
-};
-
-struct CloudStormStamp {
-  centerRelAndRadius: vec4<f32>,
-  eastAndType: vec4<f32>,
-  northAndIntensity: vec4<f32>,
-  upAndTime: vec4<f32>,
-  altitudes: vec4<f32>,
-  shearAndWind: vec4<f32>,
-  lightningAndFeatures: vec4<f32>,
-  extra: vec4<f32>,
-};
-
-struct CloudStormStampBuffer {
-  header: vec4<u32>,
-  stamps: array<CloudStormStamp, 32>,
-};
-
 @group(1) @binding(0) var<uniform> cloudClipmap: CloudClipmapUniforms;
 @group(1) @binding(1) var cloudClipmapAtlas: texture_3d<f32>;
 @group(1) @binding(2) var cloudClipmapOccAtlas: texture_3d<f32>;
@@ -367,224 +331,284 @@ struct CloudStormStampBuffer {
 @group(1) @binding(5) var<storage, read> cloudStormAux: array<u32>;
 //>>endif
 
-struct CloudClipmapSample {
-  density: f32,
-  weight: f32,
-  detailMask: f32,
-  wispiness: f32,
-};
-
-fn sampleCloudClipmapOverlay(
-  worldPos: vec3<f32>,
+fn cloudCachedColumn(
+  camRel: vec3<f32>,
   altitudeMeters: f32,
 ) -> CloudClipmapSample {
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
-  let baseWeight = cloudClipmap.upAndWeight.w;
-  if (baseWeight <= 0.001) {
-    return CloudClipmapSample(0.0, 0.0, 1.0, 0.0);
-  }
-  let maxH = max(cloudClipmap.eastAndMaxHeight.w, 1000.0);
-  if (altitudeMeters < 0.0 || altitudeMeters > maxH) {
-    return CloudClipmapSample(0.0, 0.0, 1.0, 0.0);
-  }
-  let zNorm = pow(clamp(altitudeMeters / maxH, 0.0, 1.0), cloudClipmap.northAndInvWarp.w);
-  let camRel = worldPos - cloud.cameraPosition;
-  let delta = cloudClipmap.ring0CamRelAndCell.xyz + camRel;
-  let eastM = dot(delta, cloudClipmap.eastAndMaxHeight.xyz);
-  let northM = dot(delta, cloudClipmap.northAndInvWarp.xyz);
-
-  let d1Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.zw;
-  let dist1 = max(abs(d1Vec.x), abs(d1Vec.y));
-  let radialOuter = cloudClipmap.ringSpansAndFade.w;
-  if (dist1 >= radialOuter) {
-    return CloudClipmapSample(0.0, 0.0, 1.0, 0.0);
-  }
-  // Clamp z inside each 32-slice half so hardware trilinear never bleeds Ring 0 <-> Ring 1.
-  let zSafe = clamp(zNorm, 0.5 / 32.0, 31.5 / 32.0);
-  // Smooth 160-200 km radial handoff from Ring 1 into Ring 2 / global field.
-  let ring1Fade = 1.0 - smoothstep(cloudClipmap.ringSpansAndFade.z, radialOuter, dist1);
-  let invSpan1 = 1.0 / (128.0 * cloudClipmap.ring1CamRelAndCell.w);
-  let uv1 = vec3<f32>(eastM * invSpan1, northM * invSpan1, 0.5 + zSafe * 0.5);
-  let s1 = textureSampleLevel(cloudClipmapAtlas, cloudClipmapSampler, uv1, 0.0);
-
-  let d0Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.xy;
-  let dist0 = max(abs(d0Vec.x), abs(d0Vec.y));
-  let r0Half = cloudClipmap.ringSpansAndFade.x;
-  var chosen = s1;
-  if (dist0 < r0Half) {
-    let invSpan0 = 1.0 / (128.0 * cloudClipmap.ring0CamRelAndCell.w);
-    let uv0 = vec3<f32>(eastM * invSpan0, northM * invSpan0, zSafe * 0.5);
-    let s0 = textureSampleLevel(cloudClipmapAtlas, cloudClipmapSampler, uv0, 0.0);
-    let r0Blend = 1.0 - smoothstep(r0Half * 0.72, r0Half * 0.96, dist0);
-    chosen = mix(s1, s0, r0Blend);
-  }
-  return CloudClipmapSample(chosen.r, baseWeight * ring1Fade, chosen.a, chosen.b);
+  return cloudReadCachedColumn(
+    camRel, altitudeMeters, cloudClipmap, cloudClipmapAtlas, cloudClipmapSampler,
+  );
 //>>else
-  _ = worldPos;
+  _ = camRel;
   _ = altitudeMeters;
   return CloudClipmapSample(0.0, 0.0, 1.0, 0.0);
 //>>endif
 }
 
-// Single-ring 1-fetch clipmap density lookup for convective tower sun-marching.
-// Takes camera-relative offset directly (RTE-safe) and reads ONLY Ring 0 inside
-// r0Half or ONLY Ring 1 outside, halving 3D texture bandwidth vs full overlay.
-fn sampleCloudClipmapDensityFast(
-  camRelPos: vec3<f32>,
-  altitudeMeters: f32,
-) -> f32 {
+// Keep the profile scale independent of grid residency.
+fn cloudSatelliteWeight() -> f32 {
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
-  if (cloudClipmap.upAndWeight.w <= 0.01) {
-    return 0.0;
-  }
-  let maxH = max(cloudClipmap.eastAndMaxHeight.w, 1000.0);
-  if (altitudeMeters < 0.0 || altitudeMeters > maxH) {
-    return 0.0;
-  }
-  let zNorm = pow(clamp(altitudeMeters / maxH, 0.0, 1.0), cloudClipmap.northAndInvWarp.w);
-  let zSafe = clamp(zNorm, 0.5 / 32.0, 31.5 / 32.0);
-  let delta = cloudClipmap.ring0CamRelAndCell.xyz + camRelPos;
-  let eastM = dot(delta, cloudClipmap.eastAndMaxHeight.xyz);
-  let northM = dot(delta, cloudClipmap.northAndInvWarp.xyz);
-  let d0Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.xy;
-  if (max(abs(d0Vec.x), abs(d0Vec.y)) < cloudClipmap.ringSpansAndFade.x) {
-    let invSpan0 = 1.0 / (128.0 * cloudClipmap.ring0CamRelAndCell.w);
-    return textureSampleLevel(
-      cloudClipmapAtlas,
-      cloudClipmapSampler,
-      vec3<f32>(eastM * invSpan0, northM * invSpan0, zSafe * 0.5),
-      0.0,
-    ).r;
-  }
-  let d1Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.zw;
-  if (max(abs(d1Vec.x), abs(d1Vec.y)) >= cloudClipmap.ringSpansAndFade.w) {
-    return 0.0;
-  }
-  let invSpan1 = 1.0 / (128.0 * cloudClipmap.ring1CamRelAndCell.w);
-  return textureSampleLevel(
-    cloudClipmapAtlas,
-    cloudClipmapSampler,
-    vec3<f32>(eastM * invSpan1, northM * invSpan1, 0.5 + zSafe * 0.5),
-    0.0,
-  ).r;
+  return cloudClipmap.reserved5.y;
 //>>else
-  _ = camRelPos;
-  _ = altitudeMeters;
-  return 0.0;
+  return smoothstep(30000.0, 80000.0, cloud.cameraGeodeticHeight);
 //>>endif
 }
 
-// Conservative metric anisotropic 3D SDF empty-space sphere-trace jump (meters).
-// Returns 0.0 whenever the brick is occupied, near a ring boundary, or outside
-// the authoritative clipmap zone. Uses exact non-linear Z-warp slice exit so
-// steep rays can never tunnel through thin 1-2 km cumulus decks.
-fn sampleCloudClipmapSafeJumpMeters(
+fn sampleCloudClipmapOverlay(
   worldPos: vec3<f32>,
   altitudeMeters: f32,
-  rayDir: vec3<f32>,
-) -> f32 {
+) -> CloudClipmapSample {
+  return cloudColumnAtOffset(worldPos, altitudeMeters, worldPos - cloud.cameraPosition);
+}
+
 //>>ifdef CLOUD_TOROIDAL_CLIPMAP
-  if (cloudClipmap.flagsAndStorms.y > 0.5 || cloudClipmap.upAndWeight.w < 0.92) {
-    return 0.0;
-  }
-  let maxH = max(cloudClipmap.eastAndMaxHeight.w, 1000.0);
-  if (altitudeMeters < 0.0 || altitudeMeters > maxH) {
-    return 0.0;
-  }
-  let invWarp = cloudClipmap.northAndInvWarp.w;
-  let warpExp = 1.0 / max(invWarp, 1e-4);
-  let zNorm = pow(clamp(altitudeMeters / maxH, 0.0, 1.0), invWarp);
-  let oz = clamp(i32(floor(zNorm * 8.0)), 0, 7);
-  let delta = cloudClipmap.ring0CamRelAndCell.xyz + (worldPos - cloud.cameraPosition);
-  let eastM = dot(delta, cloudClipmap.eastAndMaxHeight.xyz);
-  let northM = dot(delta, cloudClipmap.northAndInvWarp.xyz);
-
-  let rdE = dot(rayDir, cloudClipmap.eastAndMaxHeight.xyz);
-  let rdN = dot(rayDir, cloudClipmap.northAndInvWarp.xyz);
-  let rdU = dot(rayDir, cloudClipmap.upAndWeight.xyz);
-  let rdHoriz = max(length(vec2<f32>(rdE, rdN)), 1e-4);
-
-  // Vertical exit distance to top/bottom of current non-linear Z brick slab.
-  let hMinBrick = maxH * pow(f32(oz) / 8.0, warpExp);
-  let hMaxBrick = maxH * pow(f32(oz + 1) / 8.0, warpExp);
-  let slabExitUpM = max(hMaxBrick - altitudeMeters, 0.0);
-  let slabExitDnM = max(altitudeMeters - hMinBrick, 0.0);
-  var tVertSafe: f32 = 32000.0;
-  if (rdU > 0.002) {
-    tVertSafe = slabExitUpM / rdU;
-  } else if (rdU < -0.002) {
-    tVertSafe = slabExitDnM / (-rdU);
-  }
-
-  let d0Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.xy;
-  let r0Limit = cloudClipmap.ringSpansAndFade.x * 0.88;
-  let d0Max = max(abs(d0Vec.x), abs(d0Vec.y));
-  if (d0Max < r0Limit) {
-    let brick0 = cloudClipmap.ring0CamRelAndCell.w * 4.0;
-    let bx0 = floor(eastM / brick0);
-    let by0 = floor(northM / brick0);
-    let ox = ((i32(bx0) % 32) + 32) % 32;
-    let oy = ((i32(by0) % 32) + 32) % 32;
-    let sdf = textureLoad(cloudClipmapOccAtlas, vec3<i32>(ox, oy, oz), 0);
-    if (sdf.a > 0.004) {
-      return 0.0;
-    }
-    let horizGapM = sdf.r * 32000.0;
-    let tHorizSafe = horizGapM / rdHoriz;
-    let distToEdge = max(r0Limit - d0Max, 0.0) / rdHoriz;
-    // Provably conservative vertical column jump using sdf.g (down) / sdf.b (up)
-    // bounded strictly inside the current horizontal brick footprint.
-    let locE0 = eastM - bx0 * brick0;
-    let locN0 = northM - by0 * brick0;
-    let tExitE0 = select(32000.0, select(locE0 / max(-rdE, 1e-4), (brick0 - locE0) / max(rdE, 1e-4), rdE > 0.0), abs(rdE) > 1e-4);
-    let tExitN0 = select(32000.0, select(locN0 / max(-rdN, 1e-4), (brick0 - locN0) / max(rdN, 1e-4), rdN > 0.0), abs(rdN) > 1e-4);
-    let tCellHoriz0 = min(tExitE0, tExitN0);
-    var tColVert0: f32 = 0.0;
-    if (rdU > 0.002) {
-      tColVert0 = min(tCellHoriz0, (slabExitUpM + sdf.b * 16000.0) / rdU);
-    } else if (rdU < -0.002) {
-      tColVert0 = min(tCellHoriz0, (slabExitDnM + sdf.g * 16000.0) / (-rdU));
-    }
-    let safeStep0 = max(min(tHorizSafe, tVertSafe), tColVert0);
-    return min(safeStep0, distToEdge) * 0.85;
-  }
-
-  let d1Vec = vec2<f32>(eastM, northM) - cloudClipmap.ringCentersEnu.zw;
-  let r1Limit = cloudClipmap.ringSpansAndFade.z * 0.94;
-  let d1Max = max(abs(d1Vec.x), abs(d1Vec.y));
-  if (d1Max < r1Limit) {
-    let brick1 = cloudClipmap.ring1CamRelAndCell.w * 4.0;
-    let bx1 = floor(eastM / brick1);
-    let by1 = floor(northM / brick1);
-    let ox = ((i32(bx1) % 32) + 32) % 32;
-    let oy = ((i32(by1) % 32) + 32) % 32;
-    let sdf = textureLoad(cloudClipmapOccAtlas, vec3<i32>(ox, oy, oz + 8), 0);
-    if (sdf.a > 0.004) {
-      return 0.0;
-    }
-    let horizGapM = sdf.r * 32000.0;
-    let tHorizSafe = horizGapM / rdHoriz;
-    let distToEdge = max(r1Limit - d1Max, 0.0) / rdHoriz;
-    let locE1 = eastM - bx1 * brick1;
-    let locN1 = northM - by1 * brick1;
-    let tExitE1 = select(32000.0, select(locE1 / max(-rdE, 1e-4), (brick1 - locE1) / max(rdE, 1e-4), rdE > 0.0), abs(rdE) > 1e-4);
-    let tExitN1 = select(32000.0, select(locN1 / max(-rdN, 1e-4), (brick1 - locN1) / max(rdN, 1e-4), rdN > 0.0), abs(rdN) > 1e-4);
-    let tCellHoriz1 = min(tExitE1, tExitN1);
-    var tColVert1: f32 = 0.0;
-    if (rdU > 0.002) {
-      tColVert1 = min(tCellHoriz1, (slabExitUpM + sdf.b * 16000.0) / rdU);
-    } else if (rdU < -0.002) {
-      tColVert1 = min(tCellHoriz1, (slabExitDnM + sdf.g * 16000.0) / (-rdU));
-    }
-    let safeStep1 = max(min(tHorizSafe, tVertSafe), tColVert1);
-    return min(safeStep1, distToEdge) * 0.85;
-  }
-  return 0.0;
+//>>ifdef CLOUD_REALIZED_PREVIEW
 //>>else
-  _ = worldPos;
+fn cloudColumnZ(altitudeMeters: f32) -> f32 {
+  return pow(clamp(altitudeMeters / max(cloudClipmap.eastAndMaxHeight.w, 1000.0), 0.0, 1.0),
+    cloudClipmap.northAndInvWarp.w);
+}
+
+fn cloudColumnMips(pixel: f32) -> vec3<f32> {
+  let res = textureDimensions(cloudShapeTex, 0).x;
+  let levels = textureNumLevels(cloudShapeTex);
+  return vec3<f32>(
+    cloudNoiseMipLevel(pixel, CLOUD_COLUMN_SCALE * CLOUD_DENSITY_WARP_RATIO, res, levels),
+    cloudNoiseMipLevel(pixel, CLOUD_COLUMN_SCALE, res, levels),
+    cloudNoiseMipLevel(pixel, CLOUD_COLUMN_FINE_SCALE, res, levels),
+  );
+}
+//>>endif
+//>>endif
+
+// Resolve the same weather for the visible column and its sunward neighbours.
+// Keep the atlas lookup camera-relative when the ray already has that offset.
+fn cloudColumnAtOffset(
+  worldPos: vec3<f32>,
+  altitudeMeters: f32,
+  cameraOffset: vec3<f32>,
+) -> CloudClipmapSample {
+  let column = cloudUncarvedColumn(worldPos, altitudeMeters, cameraOffset);
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
+  if (multiDeckEnabled()) { return column; }
+  if (column.weight > 0.0 && column.density > 0.0) {
+    return CloudClipmapSample(
+      cloudBaseMass(column.density, column.detailMask, altitudeMeters,
+        cloud.cloudLayerBottom, cloud.cloudLayerTop),
+      column.weight, column.detailMask, column.wispiness,
+    );
+  }
+//>>endif
+//>>endif
+  return column;
+}
+
+// Resolve the complete field before shaping the base. The column may
+// be entirely cached or include a local weather observation.
+fn cloudUncarvedColumn(
+  worldPos: vec3<f32>,
+  altitudeMeters: f32,
+  cameraOffset: vec3<f32>,
+) -> CloudClipmapSample {
+  var cached = cloudCachedColumn(cameraOffset, altitudeMeters);
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
+  // Resolve the coverage of a column before applying the density gate.
+  // Blending even a small fraction of unrelated opaque weather into a
+  // known empty cell hides the ocean through kilometres of atmosphere.
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  // The rolling grid contains parent weather only. Keep its share of the
+  // unobserved area so a trace of new support cannot replace an entire cell.
+  let regional = cloudRegionalCoverageSample(worldPos);
+  cached.weight *= 1.0 - regional.y;
+//>>endif
+//>>ifdef CLOUD_GEOGRAPHIC_WIND
+  if (cloud.materialFlowEnabled > 0.5) { return cached; }
+//>>endif
+  if (cached.weight >= 1.0 || multiDeckEnabled() ||
+      !noiseBakedEnabled() || cloud.coverage <= 0.0) {
+    return cached;
+  }
+  let unit = normalize(worldPos);
+  let radius = 1.0 / length(unit / cloudShellAxes(0.0));
+  var weather = vec4<f32>(cloud.coverage, 0.5, 0.0, 1.0);
+  if (cloud.weatherMapEnabled > 0.5) {
+    let uv = worldToWeatherUV(worldPos);
+//>>ifdef CLOUD_WEATHER_TRANSITION
+    let raw = cloudWeatherTransitionSample(uv);
+//>>else
+    let raw = textureSampleLevel(weatherTex, weatherSampler, uv, 0, 0.0);
+//>>endif
+    weather = cloudColumnWeather(raw, cloud.weatherStrength);
+  }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  // The uncached column fills the rest. Normalize its regional share so
+  // the final mix with the cached parent applies observation area once.
+  let share = clamp(regional.y / max(1.0 - cached.weight, 1e-6), 0.0, 1.0);
+  weather.x = mix(weather.x, regional.x, share);
+//>>endif
+  let zNorm = cloudColumnZ(altitudeMeters);
+  let bottom = max(cloud.cloudLayerBottom, 150.0);
+  let top = max(cloud.cloudLayerTop, bottom + 500.0);
+  let wind = vec3<f32>(cloud.windSpeed * cloud.time, cloud.windDirection);
+  // Filter the three column frequencies before the nonlinear coverage gate.
+  // The grid keeps its baked sampling scale. View and shadow share the LOD.
+  // The shape lookup normally biases one mip towards detail. Restore the
+  // full pixel filter as the projected column enters the satellite range.
+  let pixel = cloudClipmap.reserved5.z * exp2(cloudClipmap.reserved5.y);
+  let mip = cloudColumnMips(pixel);
+  let cell = cloudColumnProfile(
+    unit, radius, altitudeMeters, zNorm, weather, bottom, top, wind,
+    max(cloud.windSpeed, 0.0), false, 1.0, 0.0, mip, cloudShapeTex, cloudNoiseSampler,
+  );
+  cached = CloudClipmapSample(
+    mix(cell.r, cached.density, cached.weight),
+    1.0,
+    mix(cell.a, cached.detailMask, cached.weight),
+    mix(cell.b, cached.wispiness, cached.weight),
+  );
+//>>endif
+//>>endif
+  return cached;
+}
+
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+fn cloudColumnMacroAtOffset(worldPos: vec3<f32>, altitudeMeters: f32, cameraOffset: vec3<f32>, useFineRing: bool) -> f32 {
+  let bottom = max(cloud.cloudLayerBottom, 150.0);
+  let top = max(cloud.cloudLayerTop, bottom + 500.0);
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+//>>else
+  if (!multiDeckEnabled() && cloud.weatherMapEnabled <= 0.5 && cloud.coverage <= 0.42 &&
+      (altitudeMeters <= bottom || altitudeMeters >= top)) { return 0.0; }
+//>>endif
+  var cached = vec2<f32>(0.0);
+  if (useFineRing) {
+    cached = cloudReadCachedColumnDensityOnly(cameraOffset, altitudeMeters, cloudClipmap, cloudClipmapAtlas, cloudClipmapSampler, false);
+  } else {
+    cached = cloudReadCachedColumnMacro(cameraOffset, altitudeMeters, cloudClipmap, cloudClipmapAtlas, cloudClipmapSampler);
+  }
+//>>ifdef CLOUD_REALIZED_PREVIEW
+  return cached.x * cached.y;
+//>>else
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let regional = cloudRegionalCoverageSample(worldPos);
+  cached.y *= 1.0 - regional.y;
+//>>endif
+//>>ifdef CLOUD_GEOGRAPHIC_WIND
+  if (cloud.materialFlowEnabled > 0.5) { return cached.x * cached.y; }
+//>>endif
+  if (cached.y >= 0.999 || multiDeckEnabled() || !noiseBakedEnabled() || cloud.coverage <= 0.0) { return cached.x * cached.y; }
+  let unit = normalize(worldPos);
+  let radius = 1.0 / length(unit / cloudShellAxes(0.0));
+  var weather = vec4<f32>(cloud.coverage, 0.5, 0.0, 1.0);
+  if (cloud.weatherMapEnabled > 0.5) {
+    let uv = worldToWeatherUV(worldPos);
+//>>ifdef CLOUD_WEATHER_TRANSITION
+    let raw = cloudWeatherTransitionSample(uv);
+//>>else
+    let raw = textureSampleLevel(weatherTex, weatherSampler, uv, 0, 0.0);
+//>>endif
+    weather = cloudColumnWeather(raw, cloud.weatherStrength);
+  }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  weather.x = mix(weather.x, regional.x, clamp(regional.y / max(1.0 - cached.y, 1e-6), 0.0, 1.0));
+//>>endif
+  let pixel = cloudClipmap.reserved5.z * exp2(cloudClipmap.reserved5.y);
+  let coarse = cloudColumnProfileCoarse(unit, radius, altitudeMeters, cloudColumnZ(altitudeMeters), weather, bottom, top, vec3<f32>(cloud.windSpeed * cloud.time, cloud.windDirection), cloudColumnMips(pixel), cloudShapeTex, cloudNoiseSampler);
+  return mix(coarse, cached.x, cached.y);
+//>>endif
+}
+
+// Sample the profile on the light ray. A dated page can cover the view
+// sample, one of the sunward samples, or both. Resolve each independently.
+fn cloudSunColumns(worldPos: vec3<f32>, cameraOffset: vec3<f32>, altitudeMeters: f32, sunDir: vec3<f32>) -> vec3<f32> {
+  let sunUp = dot(normalize(worldPos), sunDir);
+  let distances = vec3<f32>(750.0, 2400.0, 5800.0);
+  let baseBand = min(0.22 * max(cloud.cloudLayerTop - cloud.cloudLayerBottom, 0.0), 500.0);
+  var profile = vec3<f32>(0.0);
+  for (var tap = 0u; tap < 3u; tap++) {
+    let meters = distances[tap];
+    let offset = sunDir * meters;
+    let tapPos = worldPos + offset;
+    let tapAlt = altitudeMeters + sunUp * meters;
+    let tapCamOff = cameraOffset + offset;
+    if (tap > 0u) {
+      profile[tap] = cloudColumnMacroAtOffset(tapPos, tapAlt, tapCamOff, true);
+    } else {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+      let sample = cloudColumnAtOffset(tapPos, tapAlt, tapCamOff);
+      profile[0] = sample.density * sample.weight;
+//>>else
+      if (cloudClipmap.upAndWeight.w < 0.999) {
+        profile[0] = cloudColumnMacroAtOffset(tapPos, tapAlt, tapCamOff, true);
+      } else if (!multiDeckEnabled() && abs(tapAlt - cloud.cloudLayerBottom) >= baseBand) {
+        let c0 = cloudReadCachedColumnDensityOnly(tapCamOff, tapAlt, cloudClipmap, cloudClipmapAtlas, cloudClipmapSampler, true);
+        if (c0.y >= 0.999) { profile[0] = c0.x; } else {
+          let sample = cloudColumnAtOffset(tapPos, tapAlt, tapCamOff);
+          profile[0] = sample.density * sample.weight;
+        }
+      } else {
+        let sample = cloudColumnAtOffset(tapPos, tapAlt, tapCamOff);
+        profile[0] = sample.density * sample.weight;
+      }
+//>>endif
+    }
+  }
+  return profile;
+}
+//>>endif
+
+// A brick contains four texels on each axis. A trilinear footprint can
+// reach across its face within half a texel (1/8 brick). Leave headroom
+// for coordinate rounding before certifying a sample without the atlas.
+const BRICK_FILTER_MARGIN = 0.14;
+
+fn cloudProbeBrickEmpty(cameraOffset: vec3<f32>, altitudeMeters: f32) -> bool {
+//>>ifdef CLOUD_TOROIDAL_CLIPMAP
+  let maxH = max(cloudClipmap.eastAndMaxHeight.w, 1000.0);
+  if (cloudClipmap.upAndWeight.w != 1.0 || altitudeMeters < 0.0 || altitudeMeters > maxH) {
+    return false;
+  }
+  let delta = cloudClipmap.ring0CamRelAndCell.xyz + cameraOffset;
+  let xy = vec2<f32>(
+    dot(delta, cloudClipmap.eastAndMaxHeight.xyz),
+    dot(delta, cloudClipmap.northAndInvWarp.xyz),
+  );
+  let nearDelta = abs(xy - cloudClipmap.ringCentersEnu.xy);
+  let farDelta = abs(xy - cloudClipmap.ringCentersEnu.zw);
+  let near = max(nearDelta.x, nearDelta.y) / cloudClipmap.ringSpansAndFade.x;
+  // Stay inside a single ring, away from both blend bands and the seam
+  // between the last and first logical bricks of a nonperiodic sweep.
+  if ((near > 0.70 && near < 0.98) ||
+      max(farDelta.x, farDelta.y) >= 0.90 * cloudClipmap.ringSpansAndFade.z) {
+    return false;
+  }
+  let outer = near >= 0.98;
+  let cell = select(cloudClipmap.ring0CamRelAndCell.w, cloudClipmap.ring1CamRelAndCell.w, outer);
+  let z = pow(altitudeMeters / maxH, cloudClipmap.northAndInvWarp.w);
+  let brick = vec3<f32>(xy / (4.0 * cell), clamp(z, 0.5 / 32.0, 31.5 / 32.0) * 8.0);
+  let base = vec3<i32>(floor(brick));
+  let index = vec3<i32>(base.xy & vec2<i32>(31), base.z + select(0, 8, outer));
+  let gap = textureLoad(cloudClipmapOccAtlas, index, 0);
+  if (gap.a > 0.0) { return false; }
+
+  // A positive face gap excludes even touching occupied neighbours.
+  // Horizontal clearance applies to this slab, vertical to this column.
+  // Neither proves anything across a simultaneous XY and Z boundary.
+  let loc = fract(brick);
+  let margin = min(loc, vec3<f32>(1.0) - loc);
+  let insideXY = min(margin.x, margin.y) >= BRICK_FILTER_MARGIN;
+  let insideZ = margin.z >= BRICK_FILTER_MARGIN;
+  if (insideZ && (insideXY || gap.r > 0.0)) { return true; }
+  return insideXY && select(gap.b, gap.g, loc.z < 0.5) > 0.0;
+//>>else
+  _ = cameraOffset;
   _ = altitudeMeters;
-  _ = rayDir;
-  return 0.0;
+  return false;
 //>>endif
 }
 
@@ -698,6 +722,8 @@ struct CloudStormStampSample {
   densityOverride: f32,
   overrideWeight: f32,
   lightningGlow: f32,
+  rainShaft: f32,
+  supercellBaseDarken: f32,
 };
 
 fn evaluateCloudStormStamps(
@@ -713,6 +739,6 @@ fn evaluateCloudStormStamps(
   return evaluateAllCloudStormStamps(worldPos);
 //>>else
   _ = worldPos;
-  return CloudStormStampSample(0.0, 0.0, 0.0, 0.0);
+  return CloudStormStampSample(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 //>>endif
 }

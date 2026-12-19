@@ -17,11 +17,12 @@
 import { defined, JulianDate } from "@cesium/core";
 import type { FlowSampleResult } from "../Core/HydroFlowTileCodec.js";
 import type TideConstituentGrid from "../Core/TideConstituentGrid.js";
+import { getGlobalBundledBathymetryTensor } from "./BathymetryTensorMap.js";
 import { HydroFlowArchiveCache } from "./HydroFlowArchiveCache.js";
 import {
   buildRing0BasePrior,
   clamp,
-  evaluateAnalyticEquilibriumTide,
+  evaluateHydroPointFast,
   evaluateProceduralOceanCurrent,
   float32ToFloat16,
   HALF_PI,
@@ -29,8 +30,9 @@ import {
   HYDRO_FLOW_WEBGL_VEL_MAX_MPS,
   packHalf2x16,
   packHydroWebGLAtlasBytes,
+  populateRing0TrigLuts,
+  populateRing1BasePrior,
   prepareEquilibriumTideFrame,
-  RAD_TO_DEG,
   sampleTwoRingClipmap,
   SECONDS_PER_YEAR,
   TWO_PI,
@@ -39,6 +41,15 @@ import {
   type AnalyticTideSample,
   type EquilibriumTideFrame,
 } from "./HydroFlowEvaluator.js";
+import {
+  rasterizeRiverFlowIntoRing1,
+  type RiverFlowSourceLike,
+} from "./HydroRiverFlowRasterizer.js";
+import {
+  getGlobalBundledOceanBasinTensor,
+  sampleOceanBasinFastPacked,
+  type OceanBasinTensorSet,
+} from "./OceanBasinTensorMap.js";
 import type {
   CreditDisplayFrameStateLike,
   PMTilesHydroArchive,
@@ -95,6 +106,12 @@ export interface HydroFlowClipmapOptions {
   riverFlowScale?: number;
   /** Global multiplier on intertidal surface-shift modulation (`1.0` default). */
   surfaceShiftScale?: number;
+  /** Optional ocean/inland basin tensor gating inland lakes out of tides (`OBT1`). */
+  oceanBasinTensor?: OceanBasinTensorSet | null;
+  /** Optional downhill-oriented river provider injected into Ring 1 when active. */
+  riverProvider?: RiverFlowSourceLike | null;
+  /** Opt-in flag enabling high-resolution Ring 1 river-flow rasterization (`false` default). */
+  enableRiverFlowRaster?: boolean;
 }
 
 export interface HydroFlowFrameLike extends CreditDisplayFrameStateLike {
@@ -167,6 +184,10 @@ export class HydroFlowClipmap {
   private _tideElevationAtlas: TideConstituentGrid | null;
   private _tideCurrentUAtlas: TideConstituentGrid | null;
   private _tideCurrentVAtlas: TideConstituentGrid | null;
+  private _oceanBasinTensor: OceanBasinTensorSet | null;
+  private _riverProvider: RiverFlowSourceLike | null;
+  private _enableRiverFlowRaster: boolean;
+  private readonly _customRing1HalfSpan: boolean;
 
   // Single GPU buffer (64 B header + (ring0 + ring1) * 8 B f16x4)
   private readonly _gpuBuffer: ArrayBuffer;
@@ -244,6 +265,10 @@ export class HydroFlowClipmap {
     this._tideElevationAtlas = options.tideElevationAtlas ?? null;
     this._tideCurrentUAtlas = options.tideCurrentUAtlas ?? null;
     this._tideCurrentVAtlas = options.tideCurrentVAtlas ?? null;
+    this._oceanBasinTensor = options.oceanBasinTensor ?? null;
+    this._riverProvider = options.riverProvider ?? null;
+    this._enableRiverFlowRaster = options.enableRiverFlowRaster === true;
+    this._customRing1HalfSpan = options.ring1HalfSpanMeters !== undefined;
     this._archiveCache = new HydroFlowArchiveCache(
       options.flowArchive ?? null,
       options.tideArchive ?? null,
@@ -278,25 +303,18 @@ export class HydroFlowClipmap {
 
     this._ring0CosLon = new Float64Array(this.ring0Width);
     this._ring0SinLon = new Float64Array(this.ring0Width);
-    for (let x = 0; x < this.ring0Width; x++) {
-      const lonR = -Math.PI + ((x + 0.5) / this.ring0Width) * TWO_PI;
-      this._ring0CosLon[x] = Math.cos(lonR);
-      this._ring0SinLon[x] = Math.sin(lonR);
-    }
     this._ring0CosLat = new Float64Array(this.ring0Height);
     this._ring0SinLat = new Float64Array(this.ring0Height);
     this._ring0CosLatSafe = new Float64Array(this.ring0Height);
-    for (let y = 0; y < this.ring0Height; y++) {
-      const latR = clamp(
-        -HALF_PI + ((y + 0.5) / this.ring0Height) * Math.PI,
-        -HALF_PI + 1.0e-4,
-        HALF_PI - 1.0e-4,
-      );
-      const c = Math.cos(latR);
-      this._ring0CosLat[y] = c;
-      this._ring0SinLat[y] = Math.sin(latR);
-      this._ring0CosLatSafe[y] = Math.max(0.15, c);
-    }
+    populateRing0TrigLuts(
+      this.ring0Width,
+      this.ring0Height,
+      this._ring0CosLon,
+      this._ring0SinLon,
+      this._ring0CosLat,
+      this._ring0SinLat,
+      this._ring0CosLatSafe,
+    );
     this._ring1CosLon = new Float64Array(this.ring1Size);
     this._ring1SinLon = new Float64Array(this.ring1Size);
 
@@ -376,6 +394,81 @@ export class HydroFlowClipmap {
       this._tideCurrentVAtlas = value ?? null;
       this._dirty = true;
     }
+  }
+
+  get oceanBasinTensor(): OceanBasinTensorSet | null {
+    return this._oceanBasinTensor;
+  }
+
+  set oceanBasinTensor(value: OceanBasinTensorSet | null) {
+    if (value !== this._oceanBasinTensor) {
+      this._oceanBasinTensor = value ?? null;
+      this._dirty = true;
+    }
+  }
+
+  get riverProvider(): RiverFlowSourceLike | null {
+    return this._riverProvider;
+  }
+
+  set riverProvider(value: RiverFlowSourceLike | null) {
+    if (value !== this._riverProvider) {
+      this._riverProvider = value ?? null;
+      this._dirty = true;
+    }
+  }
+
+  get enableRiverFlowRaster(): boolean {
+    return this._enableRiverFlowRaster;
+  }
+
+  set enableRiverFlowRaster(value: boolean) {
+    const next = Boolean(value);
+    if (next !== this._enableRiverFlowRaster) {
+      this._enableRiverFlowRaster = next;
+      this._dirty = true;
+    }
+  }
+
+  /** Honest runtime provenance of active tidal elevation/current forcing. */
+  get tideProvenance():
+    | "streamed-tcg1"
+    | "harmonic-atlas"
+    | "analytic-bathymetry-prior"
+    | "disabled" {
+    if (!this._lastTideEnabled) {
+      return "disabled";
+    }
+    if (this._archiveCache.hasTideTiles) {
+      return "streamed-tcg1";
+    }
+    if (
+      this._tideElevationAtlas !== null ||
+      this._tideCurrentUAtlas !== null ||
+      this._tideCurrentVAtlas !== null
+    ) {
+      return "harmonic-atlas";
+    }
+    return "analytic-bathymetry-prior";
+  }
+
+  /** Returns local spring tidal range (metres), strictly `0.0` on inland basins. */
+  getLocalSpringRangeMeters(lonRad: number, latRad: number): number {
+    const obt =
+      this._oceanBasinTensor ?? getGlobalBundledOceanBasinTensor() ?? null;
+    if (obt) {
+      const mem =
+        ((sampleOceanBasinFastPacked(obt, lonRad, latRad) >>> 16) & 0xff) /
+        255.0;
+      if (mem < 0.05) {
+        return 0.0;
+      }
+    }
+    const bathy = getGlobalBundledBathymetryTensor();
+    if (bathy) {
+      return Math.max(0.0, bathy.sample(lonRad, latRad).tidalRangeMeters);
+    }
+    return 1.08;
   }
 
   get ring1WestRad(): number {
@@ -481,143 +574,6 @@ export class HydroFlowClipmap {
     h[13] = this.oceanFlowScale;
     h[14] = this.riverFlowScale;
     h[15] = this.surfaceShiftScale;
-  }
-
-  /**
-   * Evaluates combined `(uSea, vSea, etaSurface, turbulence)` at a geographic
-   * point and scene clock without heap allocation, using precomputed per-frame
-   * ephemeris and trig values when available.
-   */
-  private _evaluatePointFast(
-    lonRad: number,
-    latRad: number,
-    cosLon: number,
-    sinLon: number,
-    cosLat: number,
-    sinLat: number,
-    cosLatSafe: number,
-    time: JulianDate | undefined,
-    seasonPhase01: number,
-    tideEnabled: boolean,
-    tideExaggeration: number,
-    tideFrame: EquilibriumTideFrame,
-    hasHarmonicSources: boolean,
-    hasStreamedFlow: boolean,
-    ring0Base: Float32Array | null,
-    ring0BaseOffset: number,
-    out: HydroFlowSample,
-  ): void {
-    let u: number;
-    let v: number;
-    let turb: number;
-    let tidalWeight: number;
-
-    // 1. Ocean surface circulation: streamed PMTiles flow tile -> cached prior -> procedural prior.
-    if (
-      hasStreamedFlow &&
-      this._archiveCache.lookupStreamedFlow(
-        lonRad,
-        latRad,
-        seasonPhase01,
-        scratchFlowSample,
-      )
-    ) {
-      u = scratchFlowSample.uMps;
-      v = scratchFlowSample.vMps;
-      turb = scratchFlowSample.turbulence;
-      tidalWeight = scratchFlowSample.tidalWeight;
-    } else if (ring0Base !== null) {
-      u = ring0Base[ring0BaseOffset];
-      v = ring0Base[ring0BaseOffset + 1];
-      turb = ring0Base[ring0BaseOffset + 2];
-      tidalWeight = ring0Base[ring0BaseOffset + 3];
-    } else {
-      evaluateProceduralOceanCurrent(lonRad, latRad, scratchFlowSample);
-      u = scratchFlowSample.uMps;
-      v = scratchFlowSample.vMps;
-      turb = scratchFlowSample.turbulence;
-      tidalWeight = scratchFlowSample.tidalWeight;
-    }
-
-    let eta = 0.0;
-
-    // 2. Time-of-day tides + barotropic tidal currents (harmonic atlas -> fast analytic equilibrium).
-    if (tideEnabled && tideFrame.valid) {
-      let etaSample = NaN;
-      let uTide = NaN;
-      let vTide = NaN;
-
-      if (hasHarmonicSources && defined(time)) {
-        const lonDeg = lonRad * RAD_TO_DEG;
-        const latDeg = latRad * RAD_TO_DEG;
-        const tideTile = this._archiveCache.lookupStreamedTideTile(
-          lonRad,
-          latRad,
-        );
-        etaSample = this._archiveCache.sampleHarmonicGrid(
-          tideTile?.etaGrid ?? this._tideElevationAtlas,
-          lonDeg,
-          latDeg,
-          time,
-        );
-        uTide = this._archiveCache.sampleHarmonicGrid(
-          tideTile?.uGrid ?? this._tideCurrentUAtlas,
-          lonDeg,
-          latDeg,
-          time,
-        );
-        vTide = this._archiveCache.sampleHarmonicGrid(
-          tideTile?.vGrid ?? this._tideCurrentVAtlas,
-          lonDeg,
-          latDeg,
-          time,
-        );
-      }
-
-      if (
-        !Number.isFinite(etaSample) ||
-        !Number.isFinite(uTide) ||
-        !Number.isFinite(vTide)
-      ) {
-        evaluateAnalyticEquilibriumTide(
-          tideFrame,
-          cosLat,
-          sinLat,
-          cosLon,
-          sinLon,
-          scratchAnalyticTide,
-        );
-        if (!Number.isFinite(etaSample)) {
-          etaSample = scratchAnalyticTide.etaM;
-        }
-        const barotropicGain = 0.55 * tidalWeight;
-        if (!Number.isFinite(uTide)) {
-          uTide = clamp(
-            (-scratchAnalyticTide.dEtaDLon / cosLatSafe) * barotropicGain,
-            -1.5,
-            1.5,
-          );
-        }
-        if (!Number.isFinite(vTide)) {
-          vTide = clamp(
-            -scratchAnalyticTide.dEtaDLat * barotropicGain,
-            -1.5,
-            1.5,
-          );
-        }
-      }
-
-      eta = etaSample * tideExaggeration;
-      u += uTide * tideExaggeration;
-      v += vTide * tideExaggeration;
-      const tideSpeed = Math.hypot(uTide, vTide);
-      turb = clamp(turb + tideSpeed * 0.28, 0.0, 1.0);
-    }
-
-    out.uMps = u;
-    out.vMps = v;
-    out.surfaceShiftM = eta;
-    out.turbulence = turb;
   }
 
   private _writeTexel(
@@ -744,6 +700,8 @@ export class HydroFlowClipmap {
       this._tideCurrentUAtlas !== null ||
       this._tideCurrentVAtlas !== null;
     const hasStreamedFlow = this._archiveCache.hasFlowTiles;
+    const activeObt =
+      this._oceanBasinTensor ?? getGlobalBundledOceanBasinTensor() ?? null;
     const scratchSample = scratchHydroSample;
 
     if (needRing0) {
@@ -767,7 +725,11 @@ export class HydroFlowClipmap {
         const rowOff = y * w0;
         for (let x = 0; x < w0; x++) {
           const lonR = -Math.PI + ((x + 0.5) / w0) * TWO_PI;
-          this._evaluatePointFast(
+          evaluateHydroPointFast(
+            this._archiveCache,
+            this._tideElevationAtlas,
+            this._tideCurrentUAtlas,
+            this._tideCurrentVAtlas,
             lonR,
             latR,
             cosLonArr[x],
@@ -784,6 +746,9 @@ export class HydroFlowClipmap {
             hasStreamedFlow,
             ring0Base,
             (rowOff + x) * 4,
+            activeObt,
+            scratchFlowSample,
+            scratchAnalyticTide,
             scratchSample,
           );
           this._writeTexel(true, x, y, scratchSample);
@@ -804,14 +769,22 @@ export class HydroFlowClipmap {
 
     if (needRing1) {
       const n1 = this.ring1Size;
+      const camHeightM =
+        frameState?.camera?.positionCartographic?.height ?? 50000.0;
+      const activeHalfSpanM =
+        this._enableRiverFlowRaster &&
+        !this._customRing1HalfSpan &&
+        camHeightM < 25000.0
+          ? Math.min(this.ring1HalfSpanMeters, 3000.0)
+          : this.ring1HalfSpanMeters;
       const cosLatCam = Math.max(0.2, Math.cos(lat));
       const halfSpanLat = Math.min(
         HALF_PI * 0.45,
-        this.ring1HalfSpanMeters / WGS84_MEAN_RADIUS_M,
+        activeHalfSpanM / WGS84_MEAN_RADIUS_M,
       );
       const halfSpanLon = Math.min(
         Math.PI * 0.45,
-        this.ring1HalfSpanMeters / (WGS84_MEAN_RADIUS_M * cosLatCam),
+        activeHalfSpanM / (WGS84_MEAN_RADIUS_M * cosLatCam),
       );
       const spanLon = halfSpanLon * 2.0;
       const spanLat = halfSpanLat * 2.0;
@@ -850,29 +823,17 @@ export class HydroFlowClipmap {
         if (this._ring1BaseF32 === null) {
           this._ring1BaseF32 = new Float32Array(n1 * n1 * 4);
         }
-        const r1Base = this._ring1BaseF32;
-        for (let x = 0; x < n1; x++) {
-          const lonR = wrapLonRad(nextWestRad + ((x + 0.5) / n1) * spanLon);
-          cosLon1[x] = Math.cos(lonR);
-          sinLon1[x] = Math.sin(lonR);
-        }
-        for (let y = 0; y < n1; y++) {
-          const latR = clamp(
-            nextSouthRad + ((y + 0.5) / n1) * spanLat,
-            -HALF_PI + 1.0e-4,
-            HALF_PI - 1.0e-4,
-          );
-          const rowOff = y * n1;
-          for (let x = 0; x < n1; x++) {
-            const lonR = wrapLonRad(nextWestRad + ((x + 0.5) / n1) * spanLon);
-            evaluateProceduralOceanCurrent(lonR, latR, scratchFlowSample);
-            const o4 = (rowOff + x) * 4;
-            r1Base[o4] = scratchFlowSample.uMps;
-            r1Base[o4 + 1] = scratchFlowSample.vMps;
-            r1Base[o4 + 2] = scratchFlowSample.turbulence;
-            r1Base[o4 + 3] = scratchFlowSample.tidalWeight;
-          }
-        }
+        populateRing1BasePrior(
+          n1,
+          nextWestRad,
+          nextSouthRad,
+          spanLon,
+          spanLat,
+          cosLon1,
+          sinLon1,
+          this._ring1BaseF32,
+          scratchFlowSample,
+        );
         this._ring1BaseValid = true;
       }
 
@@ -889,7 +850,11 @@ export class HydroFlowClipmap {
         const rowOff = y * n1;
         for (let x = 0; x < n1; x++) {
           const lonR = wrapLonRad(nextWestRad + ((x + 0.5) / n1) * spanLon);
-          this._evaluatePointFast(
+          evaluateHydroPointFast(
+            this._archiveCache,
+            this._tideElevationAtlas,
+            this._tideCurrentUAtlas,
+            this._tideCurrentVAtlas,
             lonR,
             latR,
             cosLon1[x],
@@ -906,10 +871,31 @@ export class HydroFlowClipmap {
             hasStreamedFlow,
             ring1Base,
             (rowOff + x) * 4,
+            activeObt,
+            scratchFlowSample,
+            scratchAnalyticTide,
             scratchSample,
           );
           this._writeTexel(false, x, y, scratchSample);
         }
+      }
+      if (this._enableRiverFlowRaster && this._riverProvider?.ready) {
+        const r0Count = this.ring0Width * this.ring0Height;
+        rasterizeRiverFlowIntoRing1(
+          this._riverProvider,
+          n1,
+          nextWestRad,
+          nextSouthRad,
+          spanLon,
+          spanLat,
+          this._ring1F32,
+          (tx, ty, uMps, vMps, shiftM, turb) => {
+            const gpuIdx = (r0Count + ty * n1 + tx) * 2;
+            this._texelsU32[gpuIdx] = packHalf2x16(uMps, vMps);
+            this._texelsU32[gpuIdx + 1] = packHalf2x16(shiftM, turb);
+          },
+          activeObt,
+        );
       }
     }
 

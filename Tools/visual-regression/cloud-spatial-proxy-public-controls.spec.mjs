@@ -51,6 +51,10 @@ const regionalDefaults = {
   regionalWeatherSource: undefined,
 };
 const regionalKeys = Object.keys(regionalDefaults);
+// The wind-tensor debug overlay mode (0 off, 1 to 4 an overlay), read only by
+// the cloud uniform packer, which ORs it into the quality flags.
+const debugDefaults = { cloudDebugWindTensor: 0 };
+const debugKeys = Object.keys(debugDefaults);
 const currentDefaults = { ...defaults, ...formedDefaults };
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -179,7 +183,8 @@ test("nine original and two formed keys are isolated; legacy core and experiment
         !formedKeys.includes(key) &&
         !laterKeys.includes(key) &&
         !intakeKeys.includes(key) &&
-        !regionalKeys.includes(key),
+        !regionalKeys.includes(key) &&
+        !debugKeys.includes(key),
     ),
     legacyKeys,
     "the legacy experimental keys, in order, and no unlisted key",
@@ -191,7 +196,8 @@ test("nine original and two formed keys are isolated; legacy core and experiment
         !formedKeys.includes(key) &&
         !laterKeys.includes(key) &&
         !intakeKeys.includes(key) &&
-        !regionalKeys.includes(key),
+        !regionalKeys.includes(key) &&
+        !debugKeys.includes(key),
     ),
     keys,
     "the spatial-proxy experimental keys, in order, and no unlisted key",
@@ -212,6 +218,10 @@ test("nine original and two formed keys are isolated; legacy core and experiment
   }
   for (const key of regionalKeys) {
     assert.equal(experimental[key], regionalDefaults[key], key);
+  }
+  for (const key of debugKeys) {
+    assert.ok(Object.keys(experimental).includes(key), key + ": present");
+    assert.equal(experimental[key], debugDefaults[key], key + ": off");
   }
   for (const key of legacyKeys) {
     assert.equal(experimental[key], fixture.experimentalDefaults[key], key);
@@ -312,9 +322,19 @@ test("all 89 original constructor assignments survive unchanged", () => {
     .map((node) => node.getText(parsed).replace(/\s/g, ""));
   const legacy = assignments.filter(
     (text) =>
-      ![...laterKeys, ...intakeKeys].some((key) =>
+      ![...laterKeys, ...intakeKeys, ...debugKeys].some((key) =>
         text.startsWith(`experimental.${key}=`),
       ),
+  );
+  assert.deepEqual(
+    assignments.filter((text) =>
+      debugKeys.some((key) => text.startsWith(`experimental.${key}=`)),
+    ),
+    debugKeys.map(
+      (key) =>
+        `experimental.${key}=options.experimental?.${key}??${debugDefaults[key]};`,
+    ),
+    "the debug overlay's constructor assignment",
   );
   assert.deepEqual(
     assignments.filter((text) =>

@@ -6,6 +6,8 @@
  * @module WebGPUPostProcessFrameData
  */
 
+import SceneMode from "../../Scene/SceneMode.js";
+import DynamicAtmosphereLightingType from "../../Scene/DynamicAtmosphereLightingType.js";
 import type { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
 // The sun glow's shape and its one derived screen quantity, shared with the
 // WebGL chain so neither backend carries a second set of literals.
@@ -120,8 +122,17 @@ export function updateAerialPerspectiveFrameData(
       // which is threaded from `contextOptions.webgpu.envMapMultiScatter`.
       envMapMultiScatter?: boolean;
     };
-    camera?: { frustum?: { near?: number; far?: number } };
+    mode?: number;
+    camera?: {
+      frustum?: { near?: number; far?: number };
+      positionCartographic?: { height: number };
+    };
     skyAtmosphere?: {
+      show?: boolean;
+      dynamicLighting?: number;
+      useScatteringLut?: boolean;
+      altitudeAwareSkyView?: boolean;
+      multipleScattering?: boolean;
       atmosphereLightIntensity?: number;
       atmosphereRayleighCoefficient?: { x: number; y: number; z: number };
       atmosphereMieCoefficient?: { x: number; y: number; z: number };
@@ -267,13 +278,35 @@ export function updateAerialPerspectiveFrameData(
   // (`lutExtendedScattering`).
   const followSky = skyAtmo?.lutFollowsAtmosphereCoefficients === true;
   const extendedScattering = skyAtmo?.lutExtendedScattering === true;
+  // The sky table uses geodetic observer height. At midlatitudes subtracting
+  // the equatorial radius from the ECEF magnitude can lose an entire cloud layer.
+  const height = sceneAny?.camera?.positionCartographic?.height;
+  const localShell =
+    sceneAny?.mode === SceneMode.SCENE3D &&
+    typeof height === "number" &&
+    Number.isFinite(height);
+  const observerAltitude =
+    localShell &&
+    height >= 0 &&
+    height < AP_ATMOSPHERE_THICKNESS &&
+    skyAtmo?.show === true &&
+    skyAtmo.useScatteringLut === true &&
+    skyAtmo.altitudeAwareSkyView === true &&
+    skyAtmo.multipleScattering === true &&
+    skyAtmo.dynamicLighting === DynamicAtmosphereLightingType.SUNLIGHT &&
+    us.inverseProjection[11] !== 0
+      ? height
+      : undefined;
   const rCoef = followSky ? skyAtmo?.atmosphereRayleighCoefficient : undefined;
   const mCoef = followSky ? skyAtmo?.atmosphereMieCoefficient : undefined;
   const ozCoef = followSky ? skyAtmo?.atmosphereOzoneCoefficient : undefined;
   const ozoneEnabled = followSky && skyAtmo?.ozone === true;
   fx.setFrameData({
     cameraPositionWC: [cam.x, cam.y, cam.z],
-    innerRadius: AP_WGS84_MAX_RADIUS,
+    innerRadius: localShell
+      ? Math.hypot(cam.x, cam.y, cam.z) - height
+      : AP_WGS84_MAX_RADIUS,
+    observerAltitude,
     sunDirectionWC: [sun.x, sun.y, sun.z],
     lightIntensity,
     rayleighCoefficient: rCoef

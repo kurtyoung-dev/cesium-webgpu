@@ -222,3 +222,32 @@ fn cloudCoverageGate(baseNoise: f32, threshold: f32) -> f32 {
   if (threshold >= 1.0) { return 0.0; }
   return smoothstep(threshold, 1.0, baseNoise);
 }
+
+struct CloudEnuBasis {
+  east: vec3<f32>,
+  north: vec3<f32>,
+  up: vec3<f32>,
+};
+
+// Pole-safe local East-North-Up tangent basis at any ECEF world position.
+// For synthetic flat fixtures near the origin (length <= 1 m), falls back to
+// the historical X/Z horizontal, Y-up frame.
+fn cloudEnuBasis(worldPos: vec3<f32>) -> CloudEnuBasis {
+  let lenSq = dot(worldPos, worldPos);
+  if (!(lenSq > 1.0)) {
+    return CloudEnuBasis(
+      vec3<f32>(1.0, 0.0, 0.0),
+      vec3<f32>(0.0, 0.0, 1.0),
+      vec3<f32>(0.0, 1.0, 0.0),
+    );
+  }
+  let up = worldPos * inverseSqrt(lenSq);
+  let horizLenSq = up.x * up.x + up.y * up.y;
+  var east = vec3<f32>(1.0, 0.0, 0.0);
+  if (horizLenSq > 1.0e-8) {
+    let invH = inverseSqrt(horizLenSq);
+    east = vec3<f32>(-up.y * invH, up.x * invH, 0.0);
+  }
+  let north = cross(up, east);
+  return CloudEnuBasis(east, north, up);
+}

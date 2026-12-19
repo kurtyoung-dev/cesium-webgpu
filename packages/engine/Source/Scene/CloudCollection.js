@@ -708,7 +708,11 @@ class CloudCollection {
       if (
         this.show &&
         this._renderMode === CloudRenderMode.VOLUMETRIC &&
-        this.volumetric.enabled === true
+        this.volumetric.enabled === true &&
+        frameState.passes?.render !== false &&
+        !frameState.passes?.pick &&
+        !frameState.passes?.pickVoxel &&
+        !frameState.passes?.offscreen
       ) {
         context.requestVolumetricClouds(this._resolveVolumetricConfig());
       }

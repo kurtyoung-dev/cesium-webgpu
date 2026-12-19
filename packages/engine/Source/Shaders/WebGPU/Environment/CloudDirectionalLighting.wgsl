@@ -14,16 +14,18 @@ fn cloudDirectionalLight(
 //>>endif
   height: f32, bottom: f32, top: f32,
   coordinates: CloudDensityCoordinates, morphology: vec3<f32>,
+  sun: vec3<f32>, lunar: bool,
 ) -> f32 {
   let relative = coordinates.canonical / CLOUD_DENSITY_WORLD_TO_NOISE;
-  let sunLength = length(cloud.sunDirection);
-  if (!(sunLength > 0.0) || height <= 0.0 || height >= 1.0) { return 0.0; }
-  let sun = cloud.sunDirection / sunLength;
+  if (dot(sun, sun) <= 0.0 || height <= 0.0 || height >= 1.0) { return 0.0; }
   let exit = cloudDirectionalExit(relative, sun, bottom, top);
   if (exit <= 0.0) { return 0.0; }
   var cached = vec3<f32>(0.0);
 //>>ifdef CLOUD_DEEP_SHADOW_CACHE
-  cached = cloudDeepShadowRead(relative, bottom, top, cloudDeepShadowFrame.control.x);
+  // The shared deep shadow prefix was integrated toward the Sun.
+  if (!lunar) {
+    cached = cloudDeepShadowRead(relative, bottom, top, cloudDeepShadowFrame.control.x);
+  }
 //>>else
 //>>endif
   let prefix = cached.y > 0.0;

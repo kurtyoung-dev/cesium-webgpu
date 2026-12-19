@@ -22,7 +22,6 @@ import {
   resolveOceanSurfaceShaderSource,
   type OceanLogContext,
 } from "./WebGPUOceanLifecycle.js";
-import type { OceanPrimitiveLike } from "./WebGPUOceanSpdAndMultiRate.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import {
   ShaderDefine,
@@ -34,10 +33,7 @@ import type {
   WebGPURenderPipelineDescriptor,
 } from "./WebGPURenderPipelineCache.js";
 import {
-  OCEAN_ATMO_BUFFER_OFFSET,
-  OCEAN_ATMO_UNIFORM_FLOATS,
   OCEAN_COMBINED_UNIFORM_BYTES,
-  packOceanAtmosphereUniforms,
   packOceanCameraUniforms,
   rebuildOceanRenderBindGroup,
   resolveLiveCloudShadowView,
@@ -47,6 +43,14 @@ import {
 import { resolveLiveToroidalClipmapView } from "./WebGPUOceanToroidalClipmap.js";
 import { resolveOceanReflectionProbeBinding } from "./WebGPUOceanReflectionProbe.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
+import {
+  makeBindGroupLayout,
+  uniformBuffer,
+  storageBuffer,
+  texture as textureEntry,
+  sampler as samplerEntry,
+  Stage,
+} from "./WebGPUBindGroupLayoutHelpers.js";
 import { OCEAN_VESSEL_WAKE_BUFFER_BYTES } from "../../Scene/OceanVesselWakePacker.js";
 
 export const OCEAN_GRID_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
@@ -108,10 +112,12 @@ export function buildOceanSurfacePipelineDescriptor(
   mrtActive: boolean,
   useShaderF16 = false,
   wholeEarthCdlod = false,
+  hardwareDepthOnly = false,
 ): {
   renderModule: GPUShaderModule;
   renderPipelineDescriptor: WebGPURenderPipelineDescriptor;
 } {
+  const hwDepth = hardwareDepthOnly && !logDepthActive;
   const renderModule = getOceanShaderModuleCache(device).getOrCreate(
     ShaderSourceId.OCEAN_SURFACE,
     resolveOceanSurfaceShaderSource(OceanSurfaceWGSL, useShaderF16),
@@ -128,8 +134,15 @@ export function buildOceanSurfacePipelineDescriptor(
   };
   const resolvedDs = resolveSceneDepthStencil(device, baseDs);
   const prefix = wholeEarthCdlod ? "Ocean CDLOD pipeline" : "Ocean pipeline";
+  const fragEntry = hwDepth
+    ? mrtActive
+      ? "fragmentMainMrtEarlyZ"
+      : "fragmentMainEarlyZ"
+    : mrtActive
+      ? "fragmentMainMrt"
+      : "fragmentMain";
   const renderPipelineDescriptor: WebGPURenderPipelineDescriptor = {
-    name: `${prefix} [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}${useShaderF16 ? "/f16=1" : ""}]`,
+    name: `${prefix} [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}${useShaderF16 ? "/f16=1" : ""}${hwDepth ? "/ez=1" : ""}]`,
     layout: pipelineLayout,
     vertex: {
       module: renderModule,
@@ -140,7 +153,7 @@ export function buildOceanSurfacePipelineDescriptor(
     },
     fragment: {
       module: renderModule,
-      entryPoint: mrtActive ? "fragmentMainMrt" : "fragmentMain",
+      entryPoint: fragEntry,
       ...(getOceanFragmentConstants(device, logDepthActive)
         ? { constants: getOceanFragmentConstants(device, logDepthActive) }
         : {}),
@@ -149,7 +162,7 @@ export function buildOceanSurfacePipelineDescriptor(
         emitsGBuffer: mrtActive,
       }),
     },
-    primitive: { topology: "triangle-list", cullMode: "none" },
+    primitive: { topology: "triangle-list", frontFace: "cw", cullMode: "back" },
     depthStencil:
       resolvedDs && typeof resolvedDs.format === "string" ? resolvedDs : baseDs,
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
@@ -264,7 +277,7 @@ export function prepareOceanRenderBindGroupAndCamera(
     draw._lastToroidalClipmapView !==
       resolveLiveToroidalClipmapView(wgpuContext) ||
     draw._lastSkyCloudProbeView !==
-      resolveOceanReflectionProbeBinding(device).probeView
+      resolveOceanReflectionProbeBinding(device, draw).probeView
   ) {
     draw.renderBindGroup = null;
     draw.renderBindGroups = [null, null];
@@ -283,34 +296,6 @@ export function prepareOceanRenderBindGroupAndCamera(
   writeOceanCameraUniforms(device, draw, cd);
 }
 
-export function writeOceanAtmoUniformBlock(
-  device: GPUDevice,
-  cache: OceanCache,
-  wgpuContext: WebGPUContext,
-  draw: OceanDrawState,
-  p: OceanPrimitiveLike,
-): void {
-  const ad =
-    draw.oceanAtmoData ??
-    cache.oceanAtmoData ??
-    (draw.oceanAtmoData = new Float32Array(OCEAN_ATMO_UNIFORM_FLOATS));
-  packOceanAtmosphereUniforms(
-    wgpuContext.uniformState,
-    wgpuContext,
-    p,
-    ad,
-    device,
-    draw,
-  );
-  device.queue.writeBuffer(
-    draw.oceanUniformBuffer!,
-    OCEAN_ATMO_BUFFER_OFFSET,
-    ad.buffer,
-    ad.byteOffset,
-    ad.byteLength,
-  );
-}
-
 export function preparePlanarOceanDrawCommand(
   device: GPUDevice,
   cache: OceanCache,
@@ -318,12 +303,20 @@ export function preparePlanarOceanDrawCommand(
   draw: OceanDrawState,
   activePipeline: GPURenderPipeline,
 ): WebGPUDrawCommand {
+  (draw as { _resolverCtx?: WebGPUContext })._resolverCtx = wgpuContext;
   if (!draw.command) {
     draw.command = new WebGPUDrawCommand({
       pipeline: activePipeline,
       bindGroups: [draw.renderBindGroup!],
       bindGroupResolvers: [
-        () => resolveOceanRenderBindGroup(device, cache, wgpuContext, draw),
+        () =>
+          resolveOceanRenderBindGroup(
+            device,
+            cache,
+            (draw as { _resolverCtx?: WebGPUContext })._resolverCtx ??
+              wgpuContext,
+            draw,
+          ),
       ],
       vertexBuffers: [cache.gridVertexBuffer!],
       indexBuffer: cache.gridIndexBuffer!,
@@ -338,10 +331,7 @@ export function preparePlanarOceanDrawCommand(
   command.pipeline = activePipeline;
   command.bindGroups[0] = draw.renderBindGroup!;
   command.bindGroup = command.bindGroups[0];
-  command.bindGroupResolvers = [
-    () => resolveOceanRenderBindGroup(device, cache, wgpuContext, draw),
-  ];
-  command.vertexBuffers = [cache.gridVertexBuffer!];
+  command.vertexBuffers[0] = cache.gridVertexBuffer!;
   command.indexBuffer = cache.gridIndexBuffer!;
   command.indexCount = cache.gridIndexCount;
   command.instanceCount = 1;
@@ -349,4 +339,53 @@ export function preparePlanarOceanDrawCommand(
   command.cull = false;
   command._isOceanSurface = true;
   return command;
+}
+
+export function createOceanRenderLayouts(
+  device: GPUDevice,
+  cache: OceanCache,
+): void {
+  cache.renderBindGroupLayout = makeBindGroupLayout(
+    device,
+    "Ocean render BGL",
+    [
+      uniformBuffer(0, Stage.VERTEX_FRAGMENT),
+      uniformBuffer(1, Stage.VERTEX_FRAGMENT),
+      textureEntry(2, Stage.VERTEX_FRAGMENT, {
+        sampleType: "float",
+        viewDimension: "2d-array",
+      }),
+      samplerEntry(3, Stage.VERTEX_FRAGMENT, "filtering"),
+      textureEntry(4, Stage.VERTEX_FRAGMENT, {
+        sampleType: "float",
+        viewDimension: "2d-array",
+      }),
+      textureEntry(5, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(6, Stage.VERTEX_FRAGMENT, {
+        sampleType: "unfilterable-float",
+      }),
+      textureEntry(7, Stage.VERTEX_FRAGMENT, {
+        sampleType: "float",
+        viewDimension: "2d-array",
+      }),
+      storageBuffer(8, Stage.VERTEX_FRAGMENT, { readOnly: true }),
+      uniformBuffer(9, Stage.VERTEX_FRAGMENT),
+      textureEntry(10, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(11, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(14, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(15, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      storageBuffer(16, Stage.FRAGMENT, { readOnly: true }),
+      uniformBuffer(17, Stage.VERTEX_FRAGMENT),
+      textureEntry(18, Stage.VERTEX_FRAGMENT, {
+        sampleType: "float",
+        viewDimension: "2d-array",
+      }),
+      textureEntry(19, Stage.FRAGMENT, { sampleType: "float" }),
+      textureEntry(20, Stage.FRAGMENT, { sampleType: "float" }),
+      samplerEntry(21, Stage.FRAGMENT, "filtering"),
+    ],
+  );
+  cache.renderPipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [cache.renderBindGroupLayout],
+  });
 }

@@ -252,6 +252,7 @@ const SSR_REAL = [
   "WebGPUBindGroupLayoutHelpers",
   "WebGPULogDepth",
   "WebGPUPostProcessF16Templates",
+  "WebGPUShaderModuleCache",
   "WebGPUShaderPreprocessor",
   "WebGPUShaderDefines",
   "WebGPUWgslIncludeChunks",
@@ -273,8 +274,8 @@ const { getShaderSource } = await bundle({
   stubSources: generatedShaderStubs([SHADERS_PATH]),
 });
 
-// The real `WebGPUSSREffect`, with only its layout helpers and log-depth
-// predicate real around it.
+// The real `WebGPUSSREffect`, with only its layout helpers, shader module
+// cache and log-depth predicate real around it.
 const ssrModule = await bundleWithShaders({
   path: SSR_EFFECT_PATH,
   source: readLF(SSR_EFFECT_PATH),

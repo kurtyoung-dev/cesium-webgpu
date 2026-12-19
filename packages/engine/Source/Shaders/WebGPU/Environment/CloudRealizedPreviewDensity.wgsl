@@ -145,8 +145,9 @@ fn cloudMacroSampleAt(
   deckTop: f32,
   footprintMeters: f32,
 ) -> CloudMacroSample {
-  let coordinates = inputCoordinates;
-  let morphologyCoordinate = inputMorphologyCoordinate;
+  let materialOffset = cloudSampleWindNoise(worldPos);
+  let coordinates = cloudSampleNoiseCoordinates(inputCoordinates, materialOffset);
+  let morphologyCoordinate = inputMorphologyCoordinate + materialOffset;
   // Weather remains anchored to its published geographic slice.
   var effectiveCoverage = cloud.coverage;
   var wch = makeWeatherChannels(1.0, 0.0, cloud.profileShape);

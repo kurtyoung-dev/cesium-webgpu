@@ -184,9 +184,11 @@ const WEBGPU_ENTRY_SOURCE = [
 ].join("\n");
 
 // WebGPUOceanWeatherCoupling.ts is real: the camera-blocks packer reads its
-// storm lightning bounce (0 with no storm).
+// storm lightning bounce (0 with no storm). WebGPUOceanComputeChain.ts is
+// real: the ocean renderer builds its twiddle scratch from N and LOG2N when
+// the module loads.
 const WEBGPU_REAL =
-  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUOceanWeatherCoupling.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts GlobeSurfaceWeathering.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
+  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUOceanWeatherCoupling.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts GlobeSurfaceWeathering.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanComputeChain.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
     " ",
   );
 

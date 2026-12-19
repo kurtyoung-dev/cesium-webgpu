@@ -3425,14 +3425,13 @@ fn evaluatePhotomeshAndNightLighting(
     let edgeWidth = effects.clippingEdgeWidth;
     if (edgeWidth > 0.0 && clipDist < edgeWidth) {
       // Clipping edge: no material work has run yet, so there is no PBR result
-      // and no normal map. Emit the geometric vertex normal and a 0.5 roughness
-      // placeholder. The edge band is thin — `clippingEdgeWidth` is around a
-      // metre in eye space — so the placeholder costs consumers little.
+      // and no normal map. Emit the geometric vertex normal and a matte 0.90
+      // roughness so dry clipped surfaces do not trigger SSR ray-marching.
       var out: FragOutput;
       out.color = effects.clippingEdgeColor;
       //>>ifdef CAPTURE_MODE
       //>>else
-      out.normalRoughness = vec4<f32>(geomNormalEC, 0.5);
+      out.normalRoughness = vec4<f32>(geomNormalEC, 0.90);
       //>>endif
       //>>ifdef LOG_DEPTH
       out.depth = csm_writeLogDepth(input.v_logDepth, camera.logDepthFactor);
@@ -3535,9 +3534,9 @@ fn evaluatePhotomeshAndNightLighting(
     silhouetteOut.color = modelSilhouetteStageFS(material._pad_cc0);
     //>>ifdef CAPTURE_MODE
     //>>else
-    // Benign G-buffer emit (geometric normal + 0.5 roughness placeholder)
-    // — same convention as the clipping-edge / unlit early-outs.
-    silhouetteOut.normalRoughness = vec4<f32>(geomNormalEC, 0.5);
+    // Benign matte G-buffer emit (geometric normal + 0.90 roughness)
+    // so silhouette rims do not trigger SSR ray-marching.
+    silhouetteOut.normalRoughness = vec4<f32>(geomNormalEC, 0.90);
     //>>endif
     //>>ifdef LOG_DEPTH
     silhouetteOut.depth = csm_writeLogDepth(input.v_logDepth, camera.logDepthFactor);
@@ -3650,10 +3649,10 @@ fn evaluatePhotomeshAndNightLighting(
     //>>ifdef WATER_SCENE_VOLUME
     out.normalRoughness = vec4<f32>(
       geomNormalEC,
-      select(0.5, mix(0.5, 0.08, waterSceneSample.wetness), waterSceneSample.enabled),
+      select(0.90, mix(0.90, 0.08, waterSceneSample.wetness), waterSceneSample.enabled),
     );
     //>>else
-    out.normalRoughness = vec4<f32>(geomNormalEC, 0.5);
+    out.normalRoughness = vec4<f32>(geomNormalEC, 0.90);
     //>>endif
     //>>endif
     //>>ifdef LOG_DEPTH

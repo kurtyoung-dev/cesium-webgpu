@@ -18,6 +18,20 @@ fn cloudDensityLodFootprint(distance: f32, projectionScale: f32, resolution: f32
   return min(cloudViewPixelFootprint(distance, projectionScale, resolution), fineStep);
 }
 
+// Bisect the first interval when flying inside a deep front. The second
+// half ends at the original boundary so farther samples stay in place.
+// Preserve nearby detail even inside dense cloud. Farther out, split
+// only while the wall remains visible through the foreground. Two
+// consecutive empty base samples return the march to its normal spacing.
+// Shorter marches keep the refinement confined to the first 320 m.
+fn cloudSplitFrontStep(
+  t: f32, steps: i32, fraction: f32, transmittance: f32, emptyRun: i32,
+) -> bool {
+  return (steps >= 64 && t == 0.0) ||
+    (fraction > 0.27 && (t < 320.0 || (steps >= 64 && t < 16000.0 &&
+      (t < 1440.0 || (transmittance >= 0.65 && emptyRun < 2)))));
+}
+
 // Integer interval boundaries keep coarse probes and refinement on one lattice.
 //
 // Reference: Shota Matsuda, Takram — `@takram/three-clouds` in
@@ -43,23 +57,12 @@ fn cloudMarchIntervalBoundary(
   return chord * u * (linearFraction + (1.0 - linearFraction) * u);
 }
 
-// Analytic inverse of cloudMarchIntervalBoundary for SDF sphere-trace empty jumps.
-// Keeps jumped ray distance strictly locked to the normalized interval lattice.
-fn cloudMarchIntervalForDistance(
-  relDist: f32, count: f32, chord: f32, entryDistance: f32,
-  thickness: f32, growthExponent: f32,
-) -> f32 {
-  let f = clamp(relDist / max(chord, 1.0), 0.0, 1.0);
-  let exponent = min(growthExponent, 8.0);
-  if (growthExponent > 0.001) {
-    let u = log(1.0 + f * (exp(exponent) - 1.0)) / exponent;
-    return clamp(u * count, 0.0, count);
-  }
-  let lin = clamp(max(entryDistance, thickness) / max(chord, 1.0), 0.0625, 1.0);
-  if (lin >= 0.999) {
-    return clamp(f * count, 0.0, count);
-  }
-  let a = 1.0 - lin;
-  let u = (-lin + sqrt(max(lin * lin + 4.0 * a * f, 0.0))) / (2.0 * a);
-  return clamp(u * count, 0.0, count);
+// A shadow texel addresses a line along -Sun. The map plane can lie inside
+// the cloud or behind its base at low Sun, so both endpoints stay signed.
+// A missed inner shell leaves the entire outer chord. A missed outer shell
+// has equal roots and the caller skips its zero-length interval.
+fn cloudShadowSunwardInterval(outer: vec2<f32>, inner: vec2<f32>) -> vec2<f32> {
+  let hitInner = inner.y > inner.x;
+  let exit = select(outer.y, min(outer.y, inner.x), hitInner);
+  return vec2<f32>(outer.x, exit);
 }

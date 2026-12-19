@@ -11,7 +11,11 @@
  *
  * @private
  */
-import { eclipseCloudDirectionalFraction } from "../../Scene/EclipseCloudResponse.js";
+import {
+  prepareGlobeShadow,
+  resumeCloudMask,
+  updateCloudColumns,
+} from "./WebGPUCloudGlobeFrame.js";
 import DeepShadowBuildWGSL from "../../Shaders/WebGPU/Compute/CloudDeepShadowCache.js";
 import CloudAerialTransportWGSL from "../../Shaders/WebGPU/Environment/CloudAerialTransport.js";
 import CloudAirLightWGSL from "../../Shaders/WebGPU/Environment/CloudAirLight.js";
@@ -19,10 +23,12 @@ import CloudDeckResolveWGSL from "../../Shaders/WebGPU/Environment/CloudDeckReso
 import CloudDeepShadowWGSL from "../../Shaders/WebGPU/Environment/CloudDeepShadow.js";
 import CloudDensityCacheWGSL from "../../Shaders/WebGPU/Environment/CloudDensityCache.js";
 import CloudDensityDomainWGSL from "../../Shaders/WebGPU/Environment/CloudDensityDomain.js";
+import CloudColumnProfileWGSL from "../../Shaders/WebGPU/Environment/CloudColumnProfile.js";
 import CloudDensityFormationWGSL from "../../Shaders/WebGPU/Environment/CloudDensityFormation.js";
 import CloudDensityMomentsWGSL from "../../Shaders/WebGPU/Environment/CloudDensityMoments.js";
 import CloudDirectionalLightingWGSL from "../../Shaders/WebGPU/Environment/CloudDirectionalLighting.js";
 import CloudLightingBudgetWGSL from "../../Shaders/WebGPU/Environment/CloudLightingBudget.js";
+import CloudCachedColumnWGSL from "../../Shaders/WebGPU/Environment/CloudCachedColumn.js";
 import CloudFieldAndStampsWGSL from "../../Shaders/WebGPU/Environment/CloudFieldAndStamps.js";
 import CloudCirrusDeckWGSL from "../../Shaders/WebGPU/Environment/CloudCirrusDeck.js";
 import CloudGeometryENUWGSL from "../../Shaders/WebGPU/Environment/CloudGeometryENU.js";
@@ -58,7 +64,6 @@ import {
 } from "./WebGPUCloudBindGroupFactory.js";
 import {
   CLOUD_HALF_FORMAT,
-  CLOUD_MARCH_EMIT_DEFINES_HI,
   CLOUD_MARCH_EMITTED_FORMAT,
   type CloudCache,
   type CloudFrameOutcome,
@@ -83,22 +88,27 @@ import {
   invalidateCloudFrameMask,
   verifyCloudMutationLease,
 } from "./WebGPUCloudDestroyLifecycle.js";
-import { packAndUploadCloudFrameUniforms } from "./WebGPUCloudFrameUniformPacker.js";
+import {
+  packAndUploadCloudFrameUniforms,
+  supportsCloudTemporalReprojection,
+} from "./WebGPUCloudFrameUniformPacker.js";
 import {
   cloudLinearHdrActive,
   cloudMarchActiveFeatures,
   cloudMarchFeatureDefines,
   cloudMarchFeatureDefinesExt,
-  type CloudMarchFeatures,
 } from "./WebGPUCloudMarchFeatures.js";
 import {
   cloudMarchRecipeKey,
   prepareCloudMarchVariant,
+  requestCloudMarchVariant,
   requirePendingCloudMarch,
 } from "./WebGPUCloudMarchPipelines.js";
 import {
+  cloudCheckerboardAllowed,
   cloudMarchDefines,
   cloudMarchDefinesExt,
+  cloudMarchDefinesExt2,
   initialCloudMarchRecipe,
 } from "./WebGPUCloudMarchRecipe.js";
 import {
@@ -130,12 +140,8 @@ import type { CloudSpatialProxyReaderOptions } from "./WebGPUCloudSpatialProxyQu
 import { markCloudTemporalInactive } from "./WebGPUCloudTemporalAndAttachments.js";
 import { CLOUD_TEMPORAL_RESET_RESOURCE } from "./WebGPUCloudTemporalHistory.js";
 import { CloudTypedWeather } from "./WebGPUCloudTypedWeather.js";
-import {
-  syncCloudToroidalClipmap,
-  updateCloudToroidalClipmapFrame,
-} from "./WebGPUCloudClipmapFrame.js";
+import { syncCloudToroidalClipmap } from "./WebGPUCloudClipmapFrame.js";
 import { updateCloudCheckerboardActive } from "./WebGPUCloudCheckerboard.js";
-import { ShaderDefineExt2 } from "./WebGPUShaderDefines.js";
 
 export type {
   CloudCache,
@@ -150,6 +156,7 @@ export { isPreparedCloudFrame } from "./WebGPUCloudCompositeAndMaskPass.js";
 export {
   destroyCloudContextResources,
   destroyProceduralCloudResources,
+  releaseCloudRegionalCoverage,
   releaseCloudViewResources,
   reportCloudLifecycleError,
 } from "./WebGPUCloudDestroyLifecycle.js";
@@ -174,7 +181,7 @@ export {
   invalidateCloudFrameMask,
 };
 
-const PROCEDURAL_CLOUDS_SOURCE = `${CloudDensityDomainWGSL}\n${CloudMarchSamplingWGSL}\n${CloudSolarLightingWGSL}\n${CloudAerialTransportWGSL}\n${CloudAirLightWGSL}\n${CloudDensityFormationWGSL}\n${CloudDensityMomentsWGSL}\n${CloudMaterialFlowWGSL}\n${CloudWeatherTransitionWGSL}\n${CloudWeatherMaterialWGSL}\n${CloudWeatherVerticalWGSL}\n${CloudPopulationWeatherWGSL}\n${CloudPopulationLightingWGSL}\n${CloudPopulationMarchWGSL}\n${CloudSpatialOccupancyWGSL}\n${CloudWeatherVolumeBoundsWGSL}\n${CloudDensityCacheWGSL}\n${CloudPrimaryDensityWGSL}\n${CloudLightingBudgetWGSL}\n${CloudDeepShadowWGSL}\n${CloudDirectionalLightingWGSL}\n${CloudRayEllipsoidWGSL}\n${CloudRealizedPreviewDensityWGSL}\n${CloudRealizedPreviewViewWGSL}\n${CloudRealizedPreviewShadowWGSL}\n${ProceduralCloudsWGSL}\n${CloudGeometryENUWGSL}\n${CloudFieldAndStampsWGSL}\n${CloudStormStampsWGSL}\n${CloudLightingAndTransportWGSL}\n${CloudLightMarchWGSL}\n${CloudDeckResolveWGSL}\n${CloudCirrusDeckWGSL}\n${CloudViewIntegrationWGSL}`;
+const PROCEDURAL_CLOUDS_SOURCE = `${CloudDensityDomainWGSL}\n${CloudColumnProfileWGSL}\n${CloudMarchSamplingWGSL}\n${CloudSolarLightingWGSL}\n${CloudAerialTransportWGSL}\n${CloudAirLightWGSL}\n${CloudDensityFormationWGSL}\n${CloudDensityMomentsWGSL}\n${CloudMaterialFlowWGSL}\n${CloudWeatherTransitionWGSL}\n${CloudWeatherMaterialWGSL}\n${CloudWeatherVerticalWGSL}\n${CloudPopulationWeatherWGSL}\n${CloudPopulationLightingWGSL}\n${CloudPopulationMarchWGSL}\n${CloudSpatialOccupancyWGSL}\n${CloudWeatherVolumeBoundsWGSL}\n${CloudDensityCacheWGSL}\n${CloudPrimaryDensityWGSL}\n${CloudLightingBudgetWGSL}\n${CloudDeepShadowWGSL}\n${CloudDirectionalLightingWGSL}\n${CloudRayEllipsoidWGSL}\n${CloudRealizedPreviewDensityWGSL}\n${CloudRealizedPreviewViewWGSL}\n${CloudRealizedPreviewShadowWGSL}\n${ProceduralCloudsWGSL}\n${CloudGeometryENUWGSL}\n${CloudCachedColumnWGSL}\n${CloudFieldAndStampsWGSL}\n${CloudStormStampsWGSL}\n${CloudLightingAndTransportWGSL}\n${CloudLightMarchWGSL}\n${CloudDeckResolveWGSL}\n${CloudCirrusDeckWGSL}\n${CloudViewIntegrationWGSL}`;
 const PRODUCER_SOURCE_PROVIDERS = createCloudProducerSourceProviders(
   PROCEDURAL_CLOUDS_SOURCE,
   DeepShadowBuildWGSL,
@@ -197,126 +204,10 @@ function ensureNoiseBaked(
   );
 }
 
-function requestCloudMarchPipeline(
-  context: CesiumGraphicsContext,
-  cache: CloudCache,
-  format: GPUTextureFormat,
-  emit: boolean,
-  features: CloudMarchFeatures = cloudMarchActiveFeatures(cache),
-  definesExt2 = (cache.linearHdrActive
-    ? ShaderDefineExt2.CLOUD_LINEAR_HDR
-    : 0) | (cache.marchOptionDefinesExt2 ?? 0),
-  residentOnly = false,
-): GPURenderPipeline | null {
-  const primaryReuse = features.primaryReuseDefinesHi !== undefined;
-  const definesHi = cloudMarchDefines(
-    cache.uniformData,
-    features,
-    cache.geographicWindRequested,
-    emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,
-  );
-  const definesExt = cloudMarchDefinesExt(
-    cache.uniformData,
-    features,
-    cache.geographicWindRequested,
-    emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,
-    cache.realizedPreviewSourceOff,
-    cache.singleDeckSpecialization,
-  );
-  const prepared = prepareCloudMarchVariant(
-    context,
-    cache,
-    PROCEDURAL_CLOUDS_SOURCE,
-    { format, definesHi, definesExt, definesExt2 },
-    CLOUD_MARCH_EMITTED_FORMAT,
-    emit,
-    primaryReuse,
-    residentOnly,
-  );
-  if (!prepared) {
-    return null;
-  }
-  let { pipeline: ready, module } = prepared;
-  let readyExt = definesExt;
-  if (
-    !ready &&
-    !emit &&
-    !primaryReuse &&
-    cache.selectedMarchPipeline &&
-    cache.selectedMarchFormat === format &&
-    cache.selectedMarchDefinesHi === definesHi &&
-    cache.selectedMarchDefinesExt !== definesExt
-  ) {
-    // Leaving the single-deck specialization: while this ordinary recipe
-    // compiles, the specialized march already drawing stands in when this
-    // recipe is its ordinary form, so leaving never blanks a frame. The
-    // full-quality march folds four frame decisions to constants; while the
-    // frame's decisions equal them the image is the same. Nothing compiles for
-    // the stand-in.
-    const family = (ext: number, specialization: boolean): number =>
-      cloudMarchDefinesExt(
-        cache.uniformData,
-        { selectedDefinesHi: definesHi, selectedDefinesExt: ext },
-        cache.geographicWindRequested,
-        0,
-        cache.realizedPreviewSourceOff,
-        specialization,
-      );
-    const specialized = (ext: number): boolean =>
-      family(ext, true) === ext && family(ext, false) !== ext;
-    const drawnExt = cache.selectedMarchDefinesExt;
-    if (
-      family(drawnExt, false) === family(definesExt, false) &&
-      specialized(drawnExt)
-    ) {
-      return cache.selectedMarchPipeline;
-    }
-  }
-  if (!ready && !emit && !primaryReuse) {
-    // While the specialization compiles, the frame's ordinary counterpart (the
-    // same request resolved without it) draws in its place if it is already
-    // compiled, whatever march drew before. Nothing compiles for it, so a cold
-    // start still waits for the one march it requested.
-    const ordinaryExt = cloudMarchDefinesExt(
-      cache.uniformData,
-      features,
-      cache.geographicWindRequested,
-      0,
-      cache.realizedPreviewSourceOff,
-      false,
-    );
-    if (ordinaryExt !== definesExt) {
-      const counterpart = prepareCloudMarchVariant(
-        context,
-        cache,
-        PROCEDURAL_CLOUDS_SOURCE,
-        { format, definesHi, definesExt: ordinaryExt, definesExt2 },
-        CLOUD_MARCH_EMITTED_FORMAT,
-        false,
-        false,
-        true,
-      );
-      if (counterpart) {
-        ready = counterpart.pipeline;
-        module = counterpart.module;
-        readyExt = ordinaryExt;
-      }
-    }
-  }
-  // Pending recipes must not invalidate the selected mask and shadow modules.
-  if (ready && !emit && !primaryReuse) {
-    cache.selectedMarchFormat = format;
-    cache.selectedMarchDefinesHi = definesHi;
-    cache.selectedMarchDefinesExt = readyExt;
-    cache.selectedMarchDefinesExt2 = definesExt2;
-  }
-  if (ready && !emit && !primaryReuse && cache.maskShaderModule !== module) {
-    cache.maskShaderModule = module;
-    cache.maskPipeline = null;
-    cache.shadowPipeline = null;
-  }
-  return ready;
-}
+const requestCloudMarchPipeline = requestCloudMarchVariant.bind(
+  undefined,
+  PROCEDURAL_CLOUDS_SOURCE,
+);
 
 // Progressive startup is opt-in: only an explicit `true` draws the preview
 // lighting while the final march pipeline compiles. Frames drawn while startup
@@ -349,9 +240,7 @@ function selectCloudMarchPipeline(
   // While the full variant compiles, a variant without an optional feature
   // draws in its place, dropping features in the order of this ladder.
   const active = cloudMarchActiveFeatures(cache);
-  const definesExt2 =
-    (cache.linearHdrActive ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0) |
-    (cache.marchOptionDefinesExt2 ?? 0);
+  const definesExt2 = cloudMarchDefinesExt2(cache);
   // Optional ladders retain their existing foreground scheduling. A scalar march has one exact upgrade.
   if (
     progressive &&
@@ -555,9 +444,7 @@ function selectAndEmitCloudMarchPipelines(
     const targetFormat =
       outputFormat ?? (context._canvasFormat || "bgra8unorm");
     cache.linearHdrActive = cloudLinearHdrActive(frameState, targetFormat);
-    const hdrDefine =
-      (cache.linearHdrActive ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0) |
-      (cache.marchOptionDefinesExt2 ?? 0);
+    const hdrDefine = cloudMarchDefinesExt2(cache);
     const marchFormat = halfResActive ? CLOUD_HALF_FORMAT : targetFormat;
     const marchPipeline = selectCloudMarchPipeline(
       context,
@@ -617,7 +504,10 @@ export function prepareCloudFrameAndEncodeMask(
   config: CloudVolumetricsConfig,
   captureRequested: boolean,
   outputFormat?: GPUTextureFormat,
-): CloudFrameOutcome {
+  beforeGlobe = false,
+):
+  | CloudFrameOutcome
+  | ((color: GPUTextureView, depth: GPUTextureView) => CloudFrameOutcome) {
   const targetFormat = outputFormat ?? (context._canvasFormat || "bgra8unorm");
   const slot = acquireCloudPreparationSlot(context, frameState, attemptValue);
   if ("abortedOutcome" in slot) {
@@ -653,6 +543,10 @@ export function prepareCloudFrameAndEncodeMask(
   try {
     if (cloudShellOutsideFrustum(frameState, config)) {
       markCloudTemporalInactive(cache);
+      cache.regionalResources?.setCoverageProvider(
+        attempt.view ?? frameState.camera ?? context,
+        undefined,
+      );
       cache.observability.culledFrames++;
       return finishNegativeCloudFrameAttempt(attempt, "culled");
     }
@@ -685,14 +579,12 @@ export function prepareCloudFrameAndEncodeMask(
           {
             reverseZDepth: directReverseZDepth,
             singleDeckFull: cache.singleDeckFullRequested,
+            targets: cache,
+            checkerboardEligible:
+              supportsCloudTemporalReprojection(frameState) &&
+              cloudCheckerboardAllowed(cache, config, captureRequested),
           },
         );
-        const initialExt2 =
-          (cache.linearHdrActive ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0) |
-          (cache.marchOptionDefinesExt2 ?? 0);
-        if (recipe && initialExt2 !== 0) {
-          recipe = { ...recipe, definesExt2: initialExt2 };
-        }
         //>>includeStart('debug', pragmas.debug);
         if (cache.realizationOverride) {
           recipe = null;
@@ -738,6 +630,8 @@ export function prepareCloudFrameAndEncodeMask(
           cache,
           config as RegionalCloudConfigLike,
           packed.weatherProvider,
+          attempt.view ?? frameState.camera ?? context,
+          packed,
         );
         const aux = prepareCloudAuxiliaryVolumes(
           context,
@@ -825,155 +719,203 @@ export function prepareCloudFrameAndEncodeMask(
       cloudWindY,
       cloudTimeSeconds,
     } = packed;
-    const { uniformEpoch, nonColorBindings, materialFlowBuffer } =
-      assembleCloudNonColorBindings(
-        device,
-        frameState,
-        cache,
-        lease,
-        depthTextureView,
-        noise,
-        packed,
-        aux,
-        lutViews,
-      );
-
-    const candidateSpatialFamily = prepareCloudSpatialRootBridgeFrame(
-      context,
+    const {
+      uniformEpoch,
+      nonColorBindings: initialBindings,
+      materialFlowBuffer,
+    } = assembleCloudNonColorBindings(
       device,
+      frameState,
+      cache,
+      lease,
+      depthTextureView,
+      noise,
+      packed,
+      aux,
+      lutViews,
+    );
+
+    updateCloudColumns(
+      context,
+      encoder,
       frameState,
       attempt,
       cache,
       config,
-      lease,
-      spatialRequested,
-      spatialOptions,
-      PROCEDURAL_CLOUDS_SOURCE,
-      marchPipeline,
-      marchFormat,
-      data,
-      cloudWindX,
-      cloudWindY,
-      originWindSpeed,
-      cloudTimeSeconds,
-      publication,
-      weatherView,
-      weatherProvider,
-      providerVersion,
-      noise,
-      nonColorBindings,
-    );
-    const spatialEarlyDraw = candidateSpatialFamily?.forEncoder(
-      encoder,
-      colorTextureView,
-    );
-    const spatialFamily = spatialEarlyDraw ? candidateSpatialFamily : null;
-    const earlyMaskGroup = getOrCreateCloudMainBindGroup(
-      device,
-      cache,
-      colorTextureView,
-      depthTextureView,
-      weatherView,
-      noise.shapeView,
-      noise.detailView,
-      noise.sampler,
-      lutViews,
-      lease,
-      nonColorBindings,
-    );
-
-    cache.shadowStrength = eclipseCloudDirectionalFraction(frameState);
-    updateCloudToroidalClipmapFrame(
-      context,
-      encoder,
-      frameState,
-      cache,
-      config,
-      noise,
       packed,
+      noise,
     );
     stages.endStage(CloudCpuStage.PACK);
     packStageOpen = false;
 
-    const { reuseRequested, reuseEmitDepth } =
-      resolveCloudPrimaryReuseEligibility(
+    // The sun pass has no scene-depth input. Only the mask and visible pass
+    // may bind the resolved camera depth, after terrain and all frustums.
+    const finishMask = (
+      colorTextureView: GPUTextureView,
+      depthTextureView: GPUTextureView,
+      encoder: GPUCommandEncoder,
+    ): CloudFrameOutcome => {
+      const nonColorBindings =
+        initialBindings.depth === depthTextureView
+          ? initialBindings
+          : Object.freeze({ ...initialBindings, depth: depthTextureView });
+      const candidateSpatialFamily = prepareCloudSpatialRootBridgeFrame(
+        context,
         device,
         frameState,
-        context,
+        attempt,
         cache,
         config,
         lease,
-        captureRequested,
-        halfResActive,
-        temporalReprojectionSupported,
+        spatialRequested,
+        spatialOptions,
+        PROCEDURAL_CLOUDS_SOURCE,
+        marchPipeline,
+        marchFormat,
+        data,
+        cloudWindX,
+        cloudWindY,
+        originWindSpeed,
+        cloudTimeSeconds,
+        publication,
+        weatherView,
+        weatherProvider,
+        providerVersion,
+        noise,
+        nonColorBindings,
       );
-    const reuseMarchPipeline = reuseRequested
-      ? requestCloudMarchPipeline(
+      const spatialEarlyDraw = candidateSpatialFamily?.forEncoder(
+        encoder,
+        colorTextureView,
+      );
+      const spatialFamily = spatialEarlyDraw ? candidateSpatialFamily : null;
+      const earlyMaskGroup = getOrCreateCloudMainBindGroup(
+        device,
+        cache,
+        colorTextureView,
+        depthTextureView,
+        weatherView,
+        noise.shapeView,
+        noise.detailView,
+        noise.sampler,
+        lutViews,
+        lease,
+        nonColorBindings,
+      );
+
+      const { reuseRequested, reuseEmitDepth } =
+        resolveCloudPrimaryReuseEligibility(
+          device,
+          frameState,
           context,
           cache,
-          CLOUD_HALF_FORMAT,
-          reuseEmitDepth,
-          {
-            primaryReuseDefinesHi: cache.selectedMarchDefinesHi,
-            primaryReuseDefinesExt: cache.selectedMarchDefinesExt,
-          },
-          (cache.linearHdrActive ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0) |
-            (cache.marchOptionDefinesExt2 ?? 0),
-        )
-      : null;
-    const reuseRuntime = finalizeCloudPrimaryReuse(
-      context,
-      device,
-      cache,
-      halfResActive,
-      reuseRequested,
-      reuseEmitDepth,
-      reuseMarchPipeline,
-      targetFormat,
-    );
+          config,
+          lease,
+          captureRequested,
+          halfResActive,
+          temporalReprojectionSupported,
+        );
+      const reuseMarchPipeline = reuseRequested
+        ? requestCloudMarchPipeline(
+            context,
+            cache,
+            CLOUD_HALF_FORMAT,
+            reuseEmitDepth,
+            {
+              primaryReuseDefinesHi: cache.selectedMarchDefinesHi,
+              primaryReuseDefinesExt: cache.selectedMarchDefinesExt,
+            },
+            cloudMarchDefinesExt2(cache),
+          )
+        : null;
+      const reuseRuntime = finalizeCloudPrimaryReuse(
+        context,
+        device,
+        cache,
+        halfResActive,
+        reuseRequested,
+        reuseEmitDepth,
+        reuseMarchPipeline,
+        targetFormat,
+      );
 
-    const executeLate = createCloudLateExecutor(
-      context,
-      device,
-      frameState,
-      cache,
-      config,
-      lease,
-      spatialFamily,
-      packed,
-      noise,
-      materialFlowBuffer,
-      nonColorBindings,
-      reuseRuntime,
-      PROCEDURAL_CLOUDS_SOURCE,
-      scalarZeroMarchSource,
-      marchPipeline,
-      attempt.view,
-      planIdentity,
-      runCloudLateCompositeAndShadow,
-    );
+      const executeLate = createCloudLateExecutor(
+        context,
+        device,
+        frameState,
+        cache,
+        config,
+        lease,
+        spatialFamily,
+        packed,
+        noise,
+        materialFlowBuffer,
+        nonColorBindings,
+        reuseRuntime,
+        PROCEDURAL_CLOUDS_SOURCE,
+        scalarZeroMarchSource,
+        marchPipeline,
+        attempt.view,
+        planIdentity,
+        runCloudLateCompositeAndShadow,
+      );
 
-    return encodeCloudMaskAndPublishOutcome(
+      return encodeCloudMaskAndPublishOutcome(
+        context,
+        device,
+        encoder,
+        frameState,
+        attempt,
+        cache,
+        lease,
+        planIdentity,
+        captureRequested,
+        reuseRuntime,
+        halfResActive,
+        canvasW,
+        canvasH,
+        uniformEpoch,
+        nonColorBindings,
+        spatialFamily,
+        spatialEarlyDraw,
+        earlyMaskGroup,
+        executeLate,
+      );
+    };
+    if (!beforeGlobe) {
+      return finishMask(colorTextureView, depthTextureView, encoder);
+    }
+
+    prepareGlobeShadow(
       context,
       device,
       encoder,
       frameState,
-      attempt,
       cache,
+      config,
       lease,
-      planIdentity,
-      captureRequested,
-      reuseRuntime,
-      halfResActive,
-      canvasW,
-      canvasH,
-      uniformEpoch,
-      nonColorBindings,
-      spatialFamily,
-      spatialEarlyDraw,
-      earlyMaskGroup,
-      executeLate,
+      weatherView,
+      noise,
+      materialFlowBuffer,
+      initialBindings,
     );
+    stages.pauseStage(CloudCpuStage.TOTAL, attempt.totalGeneration);
+    attempt.totalPaused = true;
+    return (color, depth) => {
+      try {
+        const active = resumeCloudMask(lease, frameState);
+        if (!active) {
+          return finishNegativeCloudFrameAttempt(attempt, "encoder-mismatch");
+        }
+        stages.resumeStage(CloudCpuStage.TOTAL, attempt.totalGeneration);
+        attempt.totalPaused = false;
+        return finishMask(color, depth, active);
+      } catch (error: unknown) {
+        lease.attempt.originalError = error;
+        cancelCloudPreparationLease(lease);
+        throw error;
+      }
+    };
   } catch (error: unknown) {
     lease.attempt.originalError = error;
     if (packStageOpen) {

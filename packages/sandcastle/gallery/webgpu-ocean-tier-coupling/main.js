@@ -24,6 +24,9 @@ if (scene.skyAtmosphere) {
   scene.skyAtmosphere.useScatteringLut = true;
   scene.skyAtmosphere.multipleScattering = true;
   scene.skyAtmosphere.hillaireLut = true;
+  scene.skyAtmosphere.lutFollowsAtmosphereCoefficients = true;
+  scene.skyAtmosphere.lutExtendedScattering = true;
+  scene.skyAtmosphere.lutRebakePacing = true;
   scene.skyAtmosphere.ozone = true;
   scene.skyAtmosphere.improvedMiePhase = true;
   scene.skyAtmosphere.altitudeAwareSkyView = true;
@@ -52,26 +55,32 @@ globe.globalWaterMask = false;
 globe.lakeWaterMask = true;
 globe.riverWaterMask = true;
 globe.enableEnhancedOcean = true;
+globe.enableOceanShoreDetail = true;
 globe.hydroClipmapQuality = "medium";
 // World Terrain's 30 m water mask reaches the ocean through the globe's own
 // ocean-only clipmap, which the globe builds only when asked.
 globe.autoHydroClipmap = true;
+scene.msaaSamples = 1;
+globe.maximumScreenSpaceError = 4.0;
 globe.water.flowAdvectionEnabled = true;
 globe.water.ocean.choppiness = 1.66;
 globe.water.ocean.foamStrength = 1.3;
 globe.water.ocean.spectrumModel = "hasselmann";
-globe.water.ocean.deepColor = new Cesium.Color(0.008, 0.056, 0.128, 1.0);
+globe.water.ocean.deepColor = new Cesium.Color(0.005, 0.036, 0.095, 1.0);
 globe.water.ocean.cascadeLengths = [379, 67, 11];
 globe.water.ocean.windSpeed = 12.0;
 globe.water.ocean.windDirection = Cesium.Math.toRadians(225);
 globe.water.ocean.enabled = true;
 globe.water.ocean.celestialReflection = true;
+globe.water.ocean.skyCloudReflectionProbe = true;
 globe.water.ocean.wholeEarthCdlod = true;
 globe.water.ocean.autoWholeEarthCdlod = true;
+globe.water.ocean.cdlodMaxNodes = 64;
 
 const enableCoupling = document.getElementById("enableCoupling");
 const enableHydro = document.getElementById("enableHydro");
 const enableFlow = document.getElementById("enableFlow");
+const enableRibbons = document.getElementById("enableRibbons");
 const windSlider = document.getElementById("windSlider");
 const windVal = document.getElementById("windVal");
 const windDirSlider = document.getElementById("windDirSlider");
@@ -80,7 +89,7 @@ const presetSelect = document.getElementById("presetSelect");
 const clipmapPresetSelect = document.getElementById("clipmapPresetSelect");
 const statusEl = document.getElementById("oceanStatus");
 
-function syncOcean() {
+function syncOcean(applyQualityPreset = false) {
   const wind = Number(windSlider.value);
   const windDirDeg = Number(windDirSlider.value);
   windVal.textContent = String(wind);
@@ -89,8 +98,13 @@ function syncOcean() {
   globe.water.ocean.windDirection = Cesium.Math.toRadians(windDirDeg);
   globe.water.flowAdvectionEnabled = Boolean(enableFlow.checked);
   globe.hydroClipmapQuality = clipmapPresetSelect.value;
-  scene.qualityPreset = presetSelect.value;
+  if (applyQualityPreset) {
+    scene.qualityPreset = presetSelect.value;
+  }
   globe.water.ocean.enabled = Boolean(enableHydro.checked);
+  if (enableRibbons) {
+    globe.water.ocean.enableShorebreakRibbons = Boolean(enableRibbons.checked);
+  }
   const prim = globe.water.ocean.primitive;
   if (prim) {
     prim.enableTierCoupling = enableCoupling.checked;
@@ -161,13 +175,16 @@ scene.postRender.addEventListener(() => {
     `SSR/Env: ${ssrW}/${envW} | ${flowText}`;
 });
 
-enableCoupling.addEventListener("change", syncOcean);
-enableHydro.addEventListener("change", syncOcean);
-enableFlow.addEventListener("change", syncOcean);
-windSlider.addEventListener("input", syncOcean);
-windDirSlider.addEventListener("input", syncOcean);
-presetSelect.addEventListener("change", syncOcean);
-clipmapPresetSelect.addEventListener("change", syncOcean);
+enableCoupling.addEventListener("change", () => syncOcean(false));
+enableHydro.addEventListener("change", () => syncOcean(false));
+enableFlow.addEventListener("change", () => syncOcean(false));
+if (enableRibbons) {
+  enableRibbons.addEventListener("change", () => syncOcean(false));
+}
+windSlider.addEventListener("input", () => syncOcean(false));
+windDirSlider.addEventListener("input", () => syncOcean(false));
+presetSelect.addEventListener("change", () => syncOcean(true));
+clipmapPresetSelect.addEventListener("change", () => syncOcean(false));
 document
   .getElementById("altOrbitBtn")
   .addEventListener("click", () => setAltitudeView(250000, -55));
@@ -177,6 +194,22 @@ document
 document
   .getElementById("altSeaBtn")
   .addEventListener("click", () => setAltitudeView(22, -7.5));
+const altBeachBtn = document.getElementById("altBeachBtn");
+if (altBeachBtn) {
+  altBeachBtn.addEventListener("click", () => {
+    if (enableRibbons) {
+      enableRibbons.checked = true;
+    }
+    scene.enableSSR = true;
+    scene.ssrTemporalDenoise = true;
+    scene.ssrHalfResolution = true;
+    scene.ssrReflectionStrength = 0.88;
+    windSlider.value = "11";
+    windDirSlider.value = "215";
+    setAltitudeView(29, -11.0, -159.5045, 22.2072, 165);
+    syncOcean(false);
+  });
+}
 document.getElementById("altGulfStreamBtn").addEventListener("click", () => {
   enableFlow.checked = true;
   windSlider.value = "15";

@@ -750,7 +750,7 @@ test("Mutants M1..M5: disabling checkerboard parity, Marangoni damping, anisotro
     surfaceRaw,
     [
       [
-        "return clamp((dAniso / max(1.0 + lambdaV + lambdaL, 1.0e-6)) / max(dIso * gIso, 1.0e-7), 0.05, 4.0);",
+        "return clamp((dAniso / max(1.0 + lambdaV + lambdaL, 1.0e-6)) / max(dIso * gIso, 1.0e-7), 0.001, 4.0);",
         "return 1.0;",
       ],
     ],
@@ -811,7 +811,7 @@ test("Mutants M1..M5: disabling checkerboard parity, Marangoni damping, anisotro
     surfaceRaw,
     [
       [
-        "return max(vec3<f32>(1.0, 1.0, 1.0) + focusBoost * evaluateBeerLambertTransmittance(bathyJerlov, bathyDepth) * gate, vec3<f32>(0.25, 0.25, 0.25));",
+        "return max(vec3<f32>(1.0, 1.0, 1.0) + focusBoost * evaluateBeerLambertTransmittance(bathyJerlov, bathyDepth) * gate, vec3<f32>(0.82, 0.82, 0.82));",
         "return vec3<f32>(1.0, 1.0, 1.0);",
       ],
     ],

@@ -139,6 +139,85 @@ export function scanImports(source) {
 }
 
 /**
+ * The value bindings a module exports by name: declarations and `export { }`
+ * lists, with `as` renames. Type-only exports and `export *` are not listed.
+ *
+ * @param {string} source Module source.
+ * @param {boolean} [lineStart=true] Only count an `export` that starts a line,
+ *   so prose in comments is not read as code. A spec's one-line stub source
+ *   passes false.
+ * @returns {Set<string>} The exported names.
+ */
+export function scanExportNames(source, lineStart = true) {
+  const names = new Set();
+  const at = lineStart ? "^" : "\\b";
+  const flags = lineStart ? "gm" : "g";
+  const declared = new RegExp(
+    `${at}export\\s+(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|const|let|var|class|abstract\\s+class|enum|const\\s+enum)\\s+([A-Za-z_$][\\w$]*)`,
+    flags,
+  );
+  for (const [, name] of source.matchAll(declared)) {
+    names.add(name);
+  }
+  const lists = new RegExp(`${at}export\\s+\\{([^}]*)\\}`, flags);
+  for (const [, list] of source.matchAll(lists)) {
+    const clean = list
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
+    for (const part of clean.split(",")) {
+      const item = part.trim();
+      if (item.length === 0 || /^type\s/.test(item)) {
+        continue;
+      }
+      const [local, renamed] = item.split(/\s+as\s+/);
+      names.add((renamed ?? local).trim());
+    }
+  }
+  return names;
+}
+
+// The module a named stub stands in for, read from disk; undefined when the
+// specifier names no file next to its importer.
+function readStubbedModule(importerDir, specifier) {
+  if (!importerDir || !specifier.startsWith(".")) {
+    return undefined;
+  }
+  const base = resolve(importerDir, specifier).replace(/\.js$/, "");
+  for (const candidate of [`${base}.ts`, `${base}.js`]) {
+    try {
+      return readFileSync(candidate, "utf8");
+    } catch {
+      // Try the next extension.
+    }
+  }
+  return undefined;
+}
+
+// A spec's named stub source, with each name an importer takes that the stub
+// does not declare answered by an inert Proxy, but only when the real module
+// exports that name: a name the real module lacks still fails the build.
+function namedStubContents(stubSource, requested = [], importerDir, specifier) {
+  const declared = scanExportNames(stubSource, false);
+  const missing = [...requested].filter((name) => !declared.has(name));
+  if (missing.length === 0) {
+    return stubSource;
+  }
+  const realSource = readStubbedModule(importerDir, specifier);
+  const realExports = realSource
+    ? scanExportNames(realSource.split("\r\n").join("\n"))
+    : new Set();
+  const fills = missing.filter((name) => realExports.has(name));
+  if (fills.length === 0) {
+    return stubSource;
+  }
+  return [
+    stubSource,
+    MAKE.replace(/\bmake\b/g, "__namedStubFill"),
+    ...fills.map((name) => `export const ${name} = __namedStubFill();`),
+  ].join("\n");
+}
+
+/**
  * The basename of a module path with its extension dropped, so an allowlist
  * written against `Foo.ts` matches the `./Foo.js` specifier that imports it.
  *
@@ -195,6 +274,13 @@ export const SPLIT_COMPANIONS = new Map([
   ],
   ["WebGPUSceneRendererFrustumLoop", ["WebGPUSceneRendererFrustumSlicePlan"]],
   [
+    "WebGPUSceneRendererPostFrustumChain",
+    [
+      "WebGPUSceneRendererGlobePreparation",
+      "WebGPUSceneRendererPrepareGlobeClouds",
+    ],
+  ],
+  [
     "WebGPURenderPipelineCache",
     [
       "WebGPURenderPipelineTypes",
@@ -241,11 +327,19 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUCloudRegionalAndWeatherTextures",
       "WebGPUCloudScalarZeroMarch",
       "WebGPUCloudShadowDispatch",
+      "WebGPUCloudShadowTargets",
       "WebGPUCloudTemporalAndAttachments",
       "WebGPUCloudRegionalResources",
       "WebGPUCloudFrameUniformPacker",
     ],
   ],
+  ["WebGPUCloudDestroyLifecycle", ["WebGPUCloudShadowTargets"]],
+  [
+    "WebGPUCloudShadowDispatch",
+    ["WebGPUCloudShadowTargets", "WebGPUCloudAuxiliaryVolumes"],
+  ],
+  ["WebGPUCloudShadowScheduled", ["WebGPUCloudShadowTargets"]],
+  ["WebGPUSkyAtmosphereRenderer", ["WebGPUSkyLutDirection"]],
   ["WebGPUCloudRenderer", ["WebGPUCloudResourcesAndVelocity"]],
   [
     "WebGPUVolumetricFogRenderer",
@@ -391,7 +485,10 @@ export const SPLIT_COMPANIONS = new Map([
   ["WebGPUWaterClipmapCompute", ["WebGPUAlignmentAndMathUtils"]],
   ["WebGPUGlobeSurfaceWaterUB", ["WebGPUAlignmentAndMathUtils"]],
   ["WebGPUNagaTranspiler", ["WebGPUAlignmentAndMathUtils"]],
-  ["EllipsoidalOceanQuadtree", ["EllipsoidalOceanQuadtreeSeams"]],
+  [
+    "EllipsoidalOceanQuadtree",
+    ["EllipsoidalOceanQuadtreeSeams", "OceanCdlodBalanceHelper"],
+  ],
   [
     "ModelPrimitiveGeometry",
     ["ModelAttributeConversion", "ModelPrimitiveGeometrySignature"],
@@ -478,7 +575,9 @@ export function mutateOrFail(original, rewrite, name) {
  *   sources keyed by an import specifier exactly as it occurs in the importer.
  *   These take precedence over `real` and `realDir`, letting a focused spec
  *   replace one dependency with bounded fake exports while keeping its caller
- *   real.
+ *   real. A name an importer takes that the stub does not declare becomes an
+ *   inert Proxy when the real module next to the importer exports it; a name
+ *   the real module lacks still fails the build.
  * @returns {Promise<Record<string, unknown>>} The module namespace.
  */
 export async function bundle({
@@ -500,9 +599,11 @@ export async function bundle({
       `stub source for ${specifier} must be an ESM source string`,
     );
   }
-  let text = source;
+  // The entry is LF-normalised like every module loaded from disk below, so a
+  // mutation anchor written with `\n` matches on a CRLF checkout too.
+  let text = source.split("\r\n").join("\n");
   if (mutate) {
-    text = mutateOrFail(source, mutate, label);
+    text = mutateOrFail(text, mutate, label);
   }
   const resolveDir = dirname(path);
   const sourcefile = path.split(/[\\/]/).pop();
@@ -588,7 +689,11 @@ export async function bundle({
               return { path: ENTRY_ID, namespace: "entry" };
             }
             if (namedStubSources.has(args.path)) {
-              return { path: args.path, namespace: "stub" };
+              return {
+                path: args.path,
+                namespace: "stub",
+                pluginData: { importerDir: args.resolveDir },
+              };
             }
             if (args.path === "@cesium/core") {
               return realDirCoversCore
@@ -685,7 +790,15 @@ export async function bundle({
           pluginBuild.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
             const namedStubSource = namedStubSources.get(args.path);
             if (namedStubSource !== undefined) {
-              return { contents: namedStubSource, loader: "js" };
+              return {
+                contents: namedStubContents(
+                  namedStubSource,
+                  importsBySpecifier.get(args.path)?.names,
+                  args.pluginData?.importerDir,
+                  args.path,
+                ),
+                loader: "js",
+              };
             }
             const pkgSpec = PACKAGE_EXPORTS[args.path];
             if (pkgSpec) {

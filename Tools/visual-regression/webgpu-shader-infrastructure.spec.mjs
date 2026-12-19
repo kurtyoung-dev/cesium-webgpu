@@ -133,6 +133,10 @@ test("infrastructure imports close without cloud renderers or generated shaders"
       // Its ocean companion: hand-written ocean-surface chunks the registry
       // imports, import-free, neither a renderer nor generated.
       "WebGPUWgslOceanChunks.ts",
+      // Its shoreline companion: hand-written shoaling, surf and shallow-water
+      // chunks the registry imports, import-free, neither a renderer nor
+      // generated.
+      "WebGPUWgslBeachSurfChunks.ts",
       ...frozen.keys(),
     ].sort(),
   );

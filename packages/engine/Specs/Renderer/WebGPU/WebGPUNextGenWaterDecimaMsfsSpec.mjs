@@ -21,7 +21,7 @@ const { ShaderDefineExt } = await importBundledTs(
 await importBundledTs("Renderer/WebGPU/WebGPUWgslIncludeChunks.ts");
 
 describe("Next-Gen WebGPU Water (Decima + MSFS 2024 Waves A-D)", () => {
-  it("validates OceanSurface (8 variants), OceanSkyCloudProbe, OceanSpindrift, OceanFoamAdvect, and GlobeTerrain via Naga v27", () => {
+  it("validates OceanSurface (8 variants), OceanSkyCloudProbe, OceanSpindrift, OceanFoamAdvect, and GlobeTerrain via Naga v27", async () => {
     const oceanRaw = readFileSync(
       path.join(engineSourceDir, "Shaders/WebGPU/Ocean/OceanSurface.wgsl"),
       "utf8",
@@ -38,17 +38,10 @@ describe("Next-Gen WebGPU Water (Decima + MSFS 2024 Waves A-D)", () => {
       assert.doesNotThrow(() => naga.validate_wgsl(code));
     }
 
-    const probeTs = readFileSync(
-      path.join(
-        engineSourceDir,
-        "Renderer/WebGPU/WebGPUOceanReflectionProbe.ts",
-      ),
-      "utf8",
+    const { OCEAN_SKY_CLOUD_PROBE_WGSL } = await importBundledTs(
+      "Renderer/WebGPU/WebGPUOceanReflectionProbe.ts",
     );
-    const pStart = probeTs.indexOf("const PI: f32");
-    const pEnd = probeTs.indexOf("`;", pStart);
-    assert.ok(pStart > 0 && pEnd > pStart);
-    assert.doesNotThrow(() => naga.validate_wgsl(probeTs.slice(pStart, pEnd)));
+    assert.doesNotThrow(() => naga.validate_wgsl(OCEAN_SKY_CLOUD_PROBE_WGSL));
 
     for (const rel of [
       "Shaders/WebGPU/Ocean/OceanSpindrift.wgsl",
@@ -71,7 +64,7 @@ describe("Next-Gen WebGPU Water (Decima + MSFS 2024 Waves A-D)", () => {
     assert.doesNotThrow(() => naga.validate_wgsl(globeEnhanced));
   });
 
-  it("generates 128x128 4-mip tileable FoamLaceLut and destroys with zero leaks", async () => {
+  it("generates 256x256 5-mip tileable FoamLaceLut and destroys with zero leaks", async () => {
     const {
       OCEAN_FOAM_LUT_MIPS,
       OCEAN_FOAM_LUT_SIZE,
@@ -82,9 +75,11 @@ describe("Next-Gen WebGPU Water (Decima + MSFS 2024 Waves A-D)", () => {
     const device = fake.device ?? fake;
     let texWrites = 0;
     const destroyed = [];
+    const created = [];
     const origCreateTex = device.createTexture.bind(device);
     device.createTexture = (desc) => {
       const t = origCreateTex(desc);
+      created.push(desc);
       t.destroy = () => destroyed.push(desc.label);
       return t;
     };
@@ -94,8 +89,14 @@ describe("Next-Gen WebGPU Water (Decima + MSFS 2024 Waves A-D)", () => {
     const r1 = resolveOceanFoamLutResources(device);
     const r2 = resolveOceanFoamLutResources(device);
     assert.equal(r1.foamLutView, r2.foamLutView);
-    assert.equal(OCEAN_FOAM_LUT_SIZE, 128);
-    assert.equal(texWrites, OCEAN_FOAM_LUT_MIPS);
+    assert.equal(OCEAN_FOAM_LUT_SIZE, 256);
+    assert.equal(OCEAN_FOAM_LUT_MIPS, 5);
+    assert.equal(created.length, 1);
+    assert.deepEqual(
+      [created[0].size.width, created[0].size.height, created[0].mipLevelCount],
+      [256, 256, 5],
+    );
+    assert.equal(texWrites, 5);
     releaseOceanFoamLutResources(device);
     assert.equal(destroyed.length, 1);
   });

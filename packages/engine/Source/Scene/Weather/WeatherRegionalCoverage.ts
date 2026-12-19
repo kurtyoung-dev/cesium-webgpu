@@ -330,8 +330,16 @@ export class RegionalCoverageResidency extends WeatherRegionalPageCache<
       this.release(consumer);
       return null;
     }
-    const view = "samples" in demand;
-    const candidates = view ? demand.samples : [demand];
+    // The renderer supplies both the visible hits and the legacy center.
+    // Only a source with a view index can use the hit list. A view-only
+    // request has no fallback point and must never guess one.
+    const view =
+      "samples" in demand && typeof owner.describeView === "function";
+    const candidates = view
+      ? demand.samples
+      : "longitude" in demand
+        ? [demand]
+        : [];
     if (candidates.length > 49) {
       this.release(consumer);
       return null;

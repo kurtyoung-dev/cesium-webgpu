@@ -273,8 +273,11 @@ function compileChain(sources = {}, table = undefined) {
   };
   const params =
     "t: f32, curStep: f32, marchSamplePhase: f32, deckBottom: f32, heightFraction: f32, layerThickness: f32";
+  // The sample distance reads marchDeck's local `samplePhase`, which the
+  // default recipe initialises from `marchSamplePhase` (the clipmap recipe
+  // narrows it near resolved cells); its initialiser is run too.
   const expressions = `
-fn __sampleDistance(${params}) -> f32 { return ${grab(/let sampleDistance = ([^;]+);/, "sampleDistance")}; }
+fn __sampleDistance(${params}) -> f32 { let samplePhase = ${grab(/var samplePhase = ([^;]+);/, "the sample phase")}; return ${grab(/let sampleDistance = ([^;]+);/, "sampleDistance")}; }
 fn __visibleDistance(${params}, sampleDistance: f32) -> f32 { return ${grab(/visibleDistanceSum \+= sampleWeight \* ([^;]+);/, "the distance accumulation")}; }
 fn __visibleAltitude(${params}, sampleDistance: f32) -> f32 { return ${grab(/visibleAltitudeSum \+= sampleWeight \* ([^;]+);/, "the altitude accumulation")}; }
 `;
@@ -758,7 +761,11 @@ test("N5: the march's sample phase moves neither the representative distance nor
 test("N3/H1 have no subject on this tree: the aerial reads no sky-view row, and the march reads the table only on the ambient axis", () => {
   const selected = stripComments(defaultVariant(SHIPPED.air));
   assert.doesNotMatch(selected, /cloudSampleSkyViewLut|cloudSkyViewLut/);
-  const march = stripComments(defaultVariant(SHIPPED.march));
+  // The march takes its ambient table reads through cloudAmbientPalette in
+  // CloudLightingAndTransport.wgsl; both texts are read.
+  const march = [SHIPPED.march, read("CloudLightingAndTransport.wgsl")]
+    .map((text) => stripComments(defaultVariant(text)))
+    .join("\n");
   const reads = [...march.matchAll(/cloudSampleSkyViewLut\(([^)]*)\)/g)].map(
     (m) => m[1].replace(/\s+/g, " ").trim(),
   );

@@ -85,6 +85,51 @@ fn samplePrevFoamAndFreshnessBilinear(
   return top + (bot - top) * fy;
 }
 
+fn samplePrevFoamAndFreshnessBfecc(
+  posTexel: vec2<f32>,
+  driftTexel: vec2<f32>,
+  layer: i32,
+  n: i32,
+) -> vec2<f32> {
+  let bx = floor(posTexel.x);
+  let by = floor(posTexel.y);
+  let fx = posTexel.x - bx;
+  let fy = posTexel.y - by;
+  let ix0 = wrapCoord(i32(bx), n);
+  let iy0 = wrapCoord(i32(by), n);
+  let ix1 = wrapCoord(ix0 + 1, n);
+  let iy1 = wrapCoord(iy0 + 1, n);
+
+  let t00 = textureLoad(PrevFoam, vec2<i32>(ix0, iy0), layer, 0);
+  let t10 = textureLoad(PrevFoam, vec2<i32>(ix1, iy0), layer, 0);
+  let t01 = textureLoad(PrevFoam, vec2<i32>(ix0, iy1), layer, 0);
+  let t11 = textureLoad(PrevFoam, vec2<i32>(ix1, iy1), layer, 0);
+
+  let f00 = vec2<f32>(t00.x, t00.w);
+  let f10 = vec2<f32>(t10.x, t10.w);
+  let f01 = vec2<f32>(t01.x, t01.w);
+  let f11 = vec2<f32>(t11.x, t11.w);
+
+  let top = f00 + (f10 - f00) * fx;
+  let bot = f01 + (f11 - f01) * fx;
+  let phiBack = top + (bot - top) * fy;
+
+  // Monotone-clamped Laplacian anti-diffusion along the advection direction:
+  // zero bias on constant/linear fields, clamped strictly to [fMin, fMax] of
+  // the 4-texel stencil so trailing cobweb filaments stay crisp with zero ringing.
+  let fMin = min(min(f00, f10), min(f01, f11));
+  let fMax = max(max(f00, f10), max(f01, f11));
+  let driftLen = length(driftTexel);
+  if (driftLen > 1.0e-4) {
+    let stepDir = driftTexel / driftLen;
+    let phiMinus = samplePrevFoamAndFreshnessBilinear(posTexel - stepDir, layer, n);
+    let phiPlus = samplePrevFoamAndFreshnessBilinear(posTexel + stepDir, layer, n);
+    let antiDiff = phiBack + 0.35 * (phiBack - 0.5 * (phiMinus + phiPlus));
+    return clamp(antiDiff, fMin, fMax);
+  }
+  return phiBack;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn advectFoam(@builtin(global_invocation_id) id: vec3<u32>) {
   if (
@@ -108,12 +153,10 @@ fn advectFoam(@builtin(global_invocation_id) id: vec3<u32>) {
   let dtPos = max(layerDtAt(layer), 0.0);
   let texelsPerMeter = f32(params.size) / lengthM;
   let driftScale = 0.085 * params.windSpeed * dtPos * texelsPerMeter;
-  let backPos = vec2<f32>(
-    f32(id.x) - params.windX * driftScale,
-    f32(id.y) - params.windZ * driftScale,
-  );
+  let driftTexel = vec2<f32>(params.windX * driftScale, params.windZ * driftScale);
+  let backPos = vec2<f32>(f32(id.x), f32(id.y)) - driftTexel;
 
-  let prevPair = samplePrevFoamAndFreshnessBilinear(backPos, layer, n);
+  let prevPair = samplePrevFoamAndFreshnessBfecc(backPos, driftTexel, layer, n);
   // Keep cascade 0 (macro swell) foam decay exact; accelerate micro-cascade
   // (67 m / 11 m) foam decay 0.45x and gate injection by crest height so
   // small chop never floods deep troughs with milky foam soup.

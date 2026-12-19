@@ -131,6 +131,8 @@ export interface AerialPerspectiveFrameData {
    * `scene.aerialPerspectiveFroxel`.
    */
   froxelEnabled?: boolean;
+  /** Geodetic height when the visible sky uses the solar observer table. */
+  observerAltitude?: number;
   /**
    * Item 2.3 — the distance (metres) the last froxel slice covers (squared
    * slice distribution). Undefined → the effect's configured default.
@@ -505,18 +507,27 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     // Item 2.3 (AERIAL-FROXEL, Batch Q23) — froxelParams (vec4): x = enabled,
     // y = max slice distance, z/w = reserved. Default (0,…) → analytic march →
     // byte-identical.
-    const froxelMaxDistance =
-      d.froxelMaxDistance ?? this._config.froxelMaxDistance;
+    const useObserverSky =
+      this._hillaireLutsReady &&
+      this._skyViewView !== null &&
+      d.observerAltitude !== undefined;
+    const height = useObserverSky ? d.observerAltitude! : 0;
+    // The final stored slice is centred half a texel before the end. Cover
+    // the observer's tangent distance at that centre on the quadratic grid.
+    const horizon = Math.sqrt(height * (2 * d.innerRadius + height));
+    const lastSlice = 1 - 0.5 / FROXEL_DIM;
+    const froxelMaxDistance = Math.max(
+      d.froxelMaxDistance ?? this._config.froxelMaxDistance,
+      horizon / (lastSlice * lastSlice),
+    );
     const depthMode = d.depthMode ?? 1.0;
     const isLinearHdrFrame =
       (d.linearHdrOutput ?? this._config.linearHdrOutput) === true;
-    const froxelMode = !this._config.froxel
-      ? 0.0
-      : this._hillaireLutsReady
-        ? isLinearHdrFrame
-          ? 3.0
-          : 2.0
-        : 1.0;
+    // 0 disabled, 1 legacy, 2/3 Hillaire SDR/HDR, 4/5 with observer endpoint.
+    let froxelMode = this._config.froxel ? 1 : 0;
+    if (this._config.froxel && this._hillaireLutsReady) {
+      froxelMode = (useObserverSky ? 4 : 2) + Number(isLinearHdrFrame);
+    }
     f[o++] = froxelMode;
     f[o++] = froxelMaxDistance;
     f[o++] = depthMode;

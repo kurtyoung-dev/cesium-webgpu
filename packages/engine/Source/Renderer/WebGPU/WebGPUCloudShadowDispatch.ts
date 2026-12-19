@@ -20,8 +20,6 @@ import {
   CLOUD_SHADOW_LIGHT_STEPS,
   CLOUD_SHADOW_SIZE,
   CLOUD_SHADOW_UNIFORM_BYTES,
-  WEATHER_TEX_H,
-  WEATHER_TEX_W,
   WGS84_EQUATORIAL_RADIUS,
   WGS84_POLAR_RADIUS,
   openCloudFrameAttempts,
@@ -36,19 +34,11 @@ import {
   executePreparedCloudFrame,
 } from "./WebGPUCloudCompositeAndMaskPass.js";
 import { isViewFeatureResourcesCurrent } from "../../Scene/ViewFeatureResources.js";
-import { CloudDeepShadowCache } from "./WebGPUCloudDeepShadowCache.js";
-import { CloudDensityCache } from "./WebGPUCloudDensityCache.js";
 import {
   cloudDensityCacheProgram,
   cloudDensityComputeProgram,
 } from "./WebGPUCloudDensityCacheProgram.js";
-import { CloudDensityMomentsResources } from "./WebGPUCloudDensityMoments.js";
 import { verifyCloudMutationLease } from "./WebGPUCloudDestroyLifecycle.js";
-import type { PackedCloudUniformState } from "./WebGPUCloudFrameUniformPacker.js";
-import {
-  CloudLightingBudget,
-  resolveCloudLightingBudget,
-} from "./WebGPUCloudLightingBudget.js";
 import type { CloudNoiseBindings } from "./WebGPUCloudNoisePreparation.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
 import { getOrCreateCloudShadowBindGroup } from "./WebGPUCloudShadowBindGroupCache.js";
@@ -57,22 +47,26 @@ import {
   writeCloudShadowInverseViewProjectionRelativeToEye,
   writeCloudShadowViewProjection,
 } from "./WebGPUCloudShadowFrame.js";
+import { cloudShadowReceiverBounds } from "./WebGPUCloudShadowCascadeSchedule.js";
 import {
   bindCloudShadowClipmapGroup,
   encodeScheduledCloudShadowPasses,
 } from "./WebGPUCloudShadowScheduled.js";
-import { CloudSpatialOccupancy } from "./WebGPUCloudSpatialOccupancy.js";
-import { CLOUD_TEMPORAL_RESET_RESOURCE } from "./WebGPUCloudTemporalHistory.js";
 import {
-  CLOUD_QF_HIGH_PRECISION,
-  CLOUD_QF_MULTI_DECK,
-  CLOUD_QF_NOISE_BAKED,
-  CLOUD_QF_PLANET_DENSITY,
-} from "./WebGPUCloudTierPresets.js";
-import { CLOUD_QUALITY_FLAGS_SLOT } from "./WebGPUCloudUniformLayout.js";
-import { CloudWeatherBounds } from "./WebGPUCloudWeatherBounds.js";
+  invalidateCloudShadowSchedule,
+  isCloudShadowPipelineAwaited,
+  requestCloudShadowPipeline,
+  selectLocalCloudShadowTarget,
+  takeUnreportedCloudShadowFailure,
+} from "./WebGPUCloudShadowTargets.js";
+import { createRenderPipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
 import { prepareCloudFrameAndEncodeMask } from "./WebGPUProceduralCloudRenderer.js";
-import { ShaderDefineExt2, ShaderDefineHi } from "./WebGPUShaderDefines.js";
+import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
+
+export {
+  prepareCloudAuxiliaryVolumes,
+  type PreparedCloudAuxiliaryVolumes,
+} from "./WebGPUCloudAuxiliaryVolumes.js";
 
 export interface CloudProducerSourceProviders {
   readonly getDensityProducerSource: () => string;
@@ -117,397 +111,11 @@ export function createCloudProducerSourceProviders(
   });
 }
 
-export interface PreparedCloudAuxiliaryVolumes {
-  readonly densityMomentsView: GPUTextureView;
-  readonly occupancyView: GPUTextureView;
-  readonly occupancyUniformBuffer: GPUBuffer;
-  readonly weatherBoundsBuffer: GPUBuffer | null;
-  readonly densityCacheView: GPUTextureView;
-  readonly densityCacheUniform: GPUBuffer;
-  readonly deepShadowView: GPUTextureView;
-  readonly deepShadowUniform: GPUBuffer;
-}
-
-export function prepareCloudAuxiliaryVolumes(
-  context: CesiumGraphicsContext,
-  device: GPUDevice,
-  frameState: CesiumFrameState,
-  cache: CloudCache,
-  config: CloudVolumetricsConfig,
-  noise: CloudNoiseBindings,
-  packed: PackedCloudUniformState,
-  sources: CloudProducerSourceProviders,
-): PreparedCloudAuxiliaryVolumes {
-  const data = cache.uniformData;
-  const camPos = frameState.camera?.positionWC;
-  const {
-    weatherView,
-    publication,
-    weatherTransition,
-    temporalReprojectionSupported,
-    cloudWindX,
-    cloudWindY,
-    originWindSpeed,
-    cloudTimeSeconds,
-    cloudPuffSize,
-  } = packed;
-
-  const typedBufferBefore = cache.typedWeather!.buffer;
-  cache.typedWeather!.prepare(
-    publication?.current,
-    cache.weatherTransitionRequested
-      ? (weatherTransition.previous ?? undefined)
-      : undefined,
-    cache.weatherPopulationsRequested,
-    frameState.frameNumber,
-    config.cloudWeatherMaterials === true && weatherView === cache.weatherView,
-    cache.weatherProviderBytes,
-  );
-  cache.weatherMaterialsRequested = cache.typedWeather!.active;
-  if (typedBufferBefore !== cache.typedWeather!.buffer) {
-    cache.temporalHistoryPendingResetReasons |= CLOUD_TEMPORAL_RESET_RESOURCE;
-  }
-
-  const baseDensityMaterial =
-    !cache.weatherMaterialsRequested &&
-    !cache.weatherPopulationsRequested &&
-    data[75] <= 0 &&
-    data[128] <= 0 &&
-    (data[132] < 0.5 || data[133] <= 0) &&
-    (data[136] < 0.5 || data[137] <= 0) &&
-    (data[140] < 0.5 || data[141] <= 0) &&
-    data[168] <= 0;
-  cache.densityMomentsEnabled = false;
-  let densityMomentsView = noise.shapeView;
-  if (
-    config.cloudDistantDensityMoments === true &&
-    !cache.weatherVerticalRequested &&
-    !cache.weatherTransitionActive &&
-    baseDensityMaterial &&
-    cache.noiseBaked &&
-    cache.executeSerial > 0 &&
-    (data[CLOUD_QUALITY_FLAGS_SLOT] & CLOUD_QF_PLANET_DENSITY) !== 0
-  ) {
-    cache.densityMoments ??= new CloudDensityMomentsResources(
-      device,
-      typeof context.scheduleCloudResourceDestroy === "function"
-        ? (resource, destroyed, failed) => {
-            context.scheduleCloudResourceDestroy!(resource, (success) => {
-              if (success) {
-                destroyed();
-              } else {
-                failed?.();
-              }
-            });
-          }
-        : undefined,
-    );
-    const view = cache.densityMoments.prepare(
-      noise.shapeView,
-      noise.detailView,
-      noise.sampler,
-      data[96],
-    );
-    if (view) {
-      densityMomentsView = view;
-      cache.densityMomentsEnabled = true;
-    }
-  }
-
-  cache.spatialOccupancyActive = false;
-  const occupancyEligible =
-    config.cloudSpatialOccupancy === true &&
-    baseDensityMaterial &&
-    cache.executeSerial > 0 &&
-    !cache.usingStartupPreview &&
-    cache.noiseBaked &&
-    !cache.geographicWindRequested &&
-    !cache.densityMomentsEnabled &&
-    temporalReprojectionSupported &&
-    (data[74] &
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION)) ===
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION) &&
-    data[79] >= 0 &&
-    data[79] < 1;
-  if (occupancyEligible) {
-    cache.spatialOccupancy ??= new CloudSpatialOccupancy(device);
-  }
-  if (cache.spatialOccupancy) {
-    const shape =
-      noise.shapeView === cache.noise?.shapePWSampleView
-        ? cache.noise?.shapePWTexture
-        : cache.noise?.shapeTexture;
-    const detail = cache.noise?.detailTexture;
-    cache.spatialOccupancyActive = cache.spatialOccupancy.prepare(
-      shape && detail ? { shape, detail, sampler: noise.sampler } : null,
-      [
-        (camPos?.x ?? 0) + cloudWindX * originWindSpeed * cloudTimeSeconds,
-        camPos?.y ?? 0,
-        (camPos?.z ?? 0) + cloudWindY * originWindSpeed * cloudTimeSeconds,
-      ],
-      cloudPuffSize,
-      occupancyEligible,
-      config.cloudSpatialOccupancyRefreshPages,
-      context,
-    );
-  }
-
-  cache.weatherBoundsActive = false;
-  let weatherBoundsBuffer: GPUBuffer | null = null;
-  const weatherBoundsEligible =
-    !cache.weatherPopulationsRequested &&
-    config.cloudWeatherVolumeBounds === true &&
-    !cache.weatherTransitionActive &&
-    occupancyEligible &&
-    data[64] > 0.5 &&
-    weatherView === cache.weatherView;
-  if (weatherBoundsEligible) {
-    cache.weatherBounds ??= new CloudWeatherBounds(
-      device,
-      (
-        context as CesiumGraphicsContext & {
-          readonly asyncResources?: AsyncResourceMonitor;
-        }
-      ).asyncResources,
-    );
-  }
-  if (cache.weatherBounds) {
-    const decks =
-      (data[74] & CLOUD_QF_MULTI_DECK) !== 0
-        ? [
-            [data[114], data[115]],
-            [data[116], data[117]],
-            [data[118], data[119]],
-          ].filter((deck) => deck[1] > deck[0])
-        : cache.weatherVerticalRequested
-          ? [[data[114], data[115]]]
-          : [[data[40], data[41]]];
-    const bounds = cache.weatherBounds.prepare(
-      cache.weatherProviderBytes ?? cache.proceduralWeatherBytes,
-      WEATHER_TEX_W,
-      WEATHER_TEX_H,
-      cache.weatherContentVersion,
-      {
-        equatorialRadius: data[42],
-        polarRadius: data[62],
-        bottom: Math.min(...decks.map((deck) => deck[0])),
-        top: Math.max(...decks.map((deck) => deck[1])),
-        tightBounds: !cache.weatherVerticalRequested,
-        baseHeightStrength: data[65],
-        layers: !cache.weatherVerticalRequested ? decks : undefined,
-      },
-      weatherBoundsEligible,
-      frameState.frameNumber,
-    );
-    if (bounds && cache.spatialOccupancyActive) {
-      weatherBoundsBuffer = bounds;
-      cache.weatherBoundsActive = true;
-    }
-  }
-  const occupancyView = cache.spatialOccupancyActive
-    ? cache.spatialOccupancy!.view!
-    : noise.shapeView;
-  const occupancyUniformBuffer = cache.spatialOccupancyActive
-    ? cache.spatialOccupancy!.uniform!
-    : cache.uniformBuffer!;
-
-  cache.densityCacheActive = false;
-  const densityCacheEligible =
-    (config.cloudDensityCache === true ||
-      config.cloudPrimaryDensityCache === true) &&
-    !cache.weatherTransitionActive &&
-    baseDensityMaterial &&
-    cache.executeSerial > 0 &&
-    !cache.usingStartupPreview &&
-    cache.noiseBaked &&
-    !cache.geographicWindRequested &&
-    !cache.densityMomentsEnabled &&
-    temporalReprojectionSupported &&
-    (data[74] &
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION)) ===
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION);
-  if (densityCacheEligible) {
-    const source = cache.weatherVerticalRequested
-      ? sources.getVerticalDensityProducerSource
-      : sources.getDensityProducerSource;
-    if (cache.densityCache && !cache.densityCache.usesSource(source)) {
-      cache.densityCache.destroy();
-      cache.densityCache = null;
-    }
-    cache.densityCache ??= new CloudDensityCache(
-      device,
-      source,
-      (
-        context as CesiumGraphicsContext & {
-          readonly asyncResources?: AsyncResourceMonitor;
-        }
-      ).asyncResources,
-    );
-  }
-  if (cache.densityCache) {
-    cache.densityCacheActive = cache.densityCache.prepare(
-      {
-        weather: weatherView,
-        weatherSampler: cache.weatherSampler!,
-        shape: noise.shapeView,
-        detail: noise.detailView,
-        noiseSampler: noise.sampler,
-        weatherBytes:
-          cache.weatherProviderBytes ?? cache.proceduralWeatherBytes,
-        verticalWeather: cache.weatherVerticalRequested,
-        weatherVertical: cache.weatherVerticalRequested
-          ? cache.weatherVertical
-          : undefined,
-        weatherSize: { width: WEATHER_TEX_W, height: WEATHER_TEX_H },
-        weatherVersion: cache.weatherContentVersion,
-      },
-      data,
-      [camPos?.x ?? 0, camPos?.y ?? 0, camPos?.z ?? 0],
-      [
-        cloudWindX * originWindSpeed * cloudTimeSeconds,
-        0,
-        cloudWindY * originWindSpeed * cloudTimeSeconds,
-      ],
-      densityCacheEligible,
-      config,
-      context,
-    );
-    if (cache.densityCache.needsFrame) {
-      frameState.afterRender?.push(() => true);
-    }
-  }
-  cache.primaryDensityActive =
-    config.cloudPrimaryDensityCache === true &&
-    cache.densityCacheActive &&
-    cache.densityCache!.ready &&
-    Number.isFinite(config.cloudPrimaryDensityStrength ?? 1) &&
-    (config.cloudPrimaryDensityStrength ?? 1) > 0;
-  const densityCacheView = cache.densityCacheActive
-    ? cache.densityCache!.view!
-    : noise.shapeView;
-  const densityCacheUniform = cache.densityCacheActive
-    ? cache.densityCache!.uniform!
-    : cache.uniformBuffer!;
-
-  cache.directionalLightingRequested =
-    !cache.weatherPopulationsRequested &&
-    (config.cloudDirectionalLighting === true ||
-      config.cloudDeepShadowCache === true) &&
-    (data[74] &
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION)) ===
-      (CLOUD_QF_PLANET_DENSITY |
-        CLOUD_QF_NOISE_BAKED |
-        CLOUD_QF_HIGH_PRECISION);
-  cache.deepShadowActive = false;
-  const deepShadowEligible =
-    config.cloudDeepShadowCache === true &&
-    cache.directionalLightingRequested &&
-    !cache.weatherTransitionActive &&
-    baseDensityMaterial &&
-    cache.executeSerial > 0 &&
-    !cache.usingStartupPreview &&
-    !cache.geographicWindRequested &&
-    !cache.densityMomentsEnabled &&
-    temporalReprojectionSupported;
-  if (deepShadowEligible) {
-    const source = cache.weatherVerticalRequested
-      ? sources.getVerticalDeepShadowProducerSource
-      : sources.getDeepShadowProducerSource;
-    if (cache.deepShadowCache && !cache.deepShadowCache.usesSource(source)) {
-      cache.deepShadowCache.destroy();
-      cache.deepShadowCache = null;
-    }
-    cache.deepShadowCache ??= new CloudDeepShadowCache(
-      device,
-      source,
-      (
-        context as CesiumGraphicsContext & {
-          readonly asyncResources?: AsyncResourceMonitor;
-        }
-      ).asyncResources,
-    );
-  }
-  if (cache.deepShadowCache) {
-    cache.deepShadowActive = cache.deepShadowCache.prepare(
-      {
-        weather: weatherView,
-        weatherSampler: cache.weatherSampler!,
-        shape: noise.shapeView,
-        detail: noise.detailView,
-        noiseSampler: noise.sampler,
-        weatherBytes:
-          cache.weatherProviderBytes ?? cache.proceduralWeatherBytes,
-        verticalWeather: cache.weatherVerticalRequested,
-        weatherVertical: cache.weatherVerticalRequested
-          ? cache.weatherVertical
-          : undefined,
-        weatherSize: { width: WEATHER_TEX_W, height: WEATHER_TEX_H },
-        weatherVersion: cache.weatherContentVersion,
-        density: cache.densityCacheActive
-          ? cache.densityCache!.samplingSnapshot
-          : null,
-      },
-      data,
-      [camPos?.x ?? 0, camPos?.y ?? 0, camPos?.z ?? 0],
-      [
-        cloudWindX * originWindSpeed * cloudTimeSeconds,
-        0,
-        cloudWindY * originWindSpeed * cloudTimeSeconds,
-      ],
-      deepShadowEligible,
-      config,
-      context,
-    );
-    if (cache.deepShadowCache.needsFrame) {
-      frameState.afterRender?.push(() => true);
-    }
-  }
-  const deepShadowView = cache.deepShadowActive
-    ? cache.deepShadowCache!.view!
-    : noise.shapeView;
-  const deepShadowUniform = cache.deepShadowActive
-    ? cache.deepShadowCache!.uniform!
-    : cache.uniformBuffer!;
-
-  const lightingBudgetData = resolveCloudLightingBudget(config);
-  cache.contributionLightingActive = false;
-  if (
-    lightingBudgetData &&
-    !cache.weatherPopulationsRequested &&
-    cache.executeSerial > 0 &&
-    !cache.usingStartupPreview
-  ) {
-    cache.lightingBudget ??= new CloudLightingBudget(device);
-    cache.contributionLightingActive =
-      cache.lightingBudget.prepare(lightingBudgetData) !== null;
-  }
-
-  return {
-    densityMomentsView,
-    occupancyView,
-    occupancyUniformBuffer,
-    weatherBoundsBuffer,
-    densityCacheView,
-    densityCacheUniform,
-    deepShadowView,
-    deepShadowUniform,
-  };
-}
-
 export function ensureShadowResources(
   device: GPUDevice,
   cache: CloudCache,
   lease: CloudPreparationLease,
+  monitor?: AsyncResourceMonitor,
 ): boolean {
   verifyCloudMutationLease(cache, lease);
   if (!cache.shadowPlaceholderView) {
@@ -535,7 +143,11 @@ export function ensureShadowResources(
       addressModeV: "clamp-to-edge",
     });
   }
-  if (!cache.shadowTexture || cache.shadowSize !== CLOUD_SHADOW_SIZE) {
+  if (
+    !cache.shadowTexture ||
+    (cache.shadowSize !== CLOUD_SHADOW_SIZE &&
+      cache.shadowTexture !== cache.planetaryShadowTexture)
+  ) {
     cache.shadowTexture?.destroy();
     cache.shadowTexture = device.createTexture({
       label: "CloudShadow Map (sun-view optical depth)",
@@ -550,6 +162,8 @@ export function ensureShadowResources(
     });
     cache.shadowView = cache.shadowTexture.createView();
     cache.shadowSize = CLOUD_SHADOW_SIZE;
+    cache.localShadowTexture = cache.shadowTexture;
+    cache.localShadowView = cache.shadowView;
   }
   if (!cache.shadowUniformBuffer) {
     cache.shadowUniformBuffer = device.createBuffer({
@@ -558,7 +172,7 @@ export function ensureShadowResources(
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
   }
-  if (!cache.shadowPipeline) {
+  if (!cache.shadowBindGroupLayout) {
     cache.shadowBindGroupLayout = makeBindGroupLayout(
       device,
       "CloudShadow BGL",
@@ -587,31 +201,32 @@ export function ensureShadowResources(
         },
       ],
     );
-    const shaderModule = cache.maskShaderModule!;
-    cache.shadowPipeline = device.createRenderPipeline({
-      label: "CloudShadow pipeline",
-      layout: device.createPipelineLayout({
-        label: "CloudShadow pipeline layout",
-        bindGroupLayouts:
-          cache.toroidalClipmap &&
-          ((cache.selectedMarchDefinesExt2 ?? 0) &
-            ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP) !==
-            0
-            ? [
-                cache.shadowBindGroupLayout,
-                cache.toroidalClipmap.bindGroupLayout,
-              ]
-            : [cache.shadowBindGroupLayout],
-      }),
-      vertex: { module: shaderModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: shaderModule,
-        entryPoint: "cloudShadowMain",
-        targets: [{ format: CLOUD_SHADOW_FORMAT }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
   }
+  requestCloudShadowPipeline(
+    device,
+    cache,
+    (module, bindGroupLayouts, onResolved, onRejected) =>
+      createRenderPipelinePreferAsync(
+        device,
+        {
+          label: "CloudShadow pipeline",
+          layout: device.createPipelineLayout({
+            label: "CloudShadow pipeline layout",
+            bindGroupLayouts,
+          }),
+          vertex: { module, entryPoint: "vertexMain" },
+          fragment: {
+            module,
+            entryPoint: "cloudShadowMain",
+            targets: [{ format: CLOUD_SHADOW_FORMAT }],
+          },
+          primitive: { topology: "triangle-list" },
+        },
+        onResolved,
+        onRejected,
+      ),
+    monitor,
+  );
   return (
     !!cache.shadowView &&
     !!cache.shadowPipeline &&
@@ -674,9 +289,6 @@ export function encodeCloudShadowPasses(
 ): void {
   const counters = cache.observability;
   const stages = cache.cpuStages;
-  const us = frameState.context?.uniformState ?? context.uniformState;
-  const camPos = frameState.camera?.positionWC;
-  const sunDir = us?.sunDirectionWC ?? us?.sunDirectionEC;
 
   cache.shadowActive = false;
   cache.shadowCascadeActive = false;
@@ -688,224 +300,266 @@ export function encodeCloudShadowPasses(
     stages.beginStage(CloudCpuStage.SHADOW);
     shadowStageOpen = true;
     if (config.cloudCastShadows === true) {
-      const shadowOk = ensureShadowResources(device, cache, lease);
-      if (!shadowOk) {
+      const shadowOk = ensureShadowResources(
+        device,
+        cache,
+        lease,
+        (
+          context as CesiumGraphicsContext & {
+            readonly asyncResources?: AsyncResourceMonitor;
+          }
+        ).asyncResources,
+      );
+      const failure = takeUnreportedCloudShadowFailure(cache);
+      if (failure) {
         console.error(
-          `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow map allocation failed; falling back to no-shadow placeholder.`,
+          `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow pipeline failed to compile; it is not requested again for this cloud program.`,
+          failure.error,
         );
-      } else if (
-        (config as CloudVolumetricsConfig & { cloudShadowScheduling?: boolean })
-          .cloudShadowScheduling === true
-      ) {
-        encodeScheduledCloudShadowPasses(
-          context,
-          device,
-          encoder,
-          frameState,
-          cache,
-          config,
-          weatherView,
-          noise,
-          materialFlowBuffer,
-          nonColorBindings,
-          camPos,
-          sunDir,
-        );
-      } else {
-        const cpx = camPos?.x ?? 0;
-        const cpy = camPos?.y ?? 0;
-        const cpz = camPos?.z ?? 0;
-        const sdx = sunDir?.x ?? 0;
-        const sdy = sunDir?.y ?? 1;
-        const sdz = sunDir?.z ?? 0;
-        const frameOk = computeCloudShadowFrame(
-          cache.shadowFrame,
-          cpx,
-          cpy,
-          cpz,
-          sdx,
-          sdy,
-          sdz,
-          CLOUD_SHADOW_FOOTPRINT_M,
-          WGS84_EQUATORIAL_RADIUS,
-          WGS84_POLAR_RADIUS,
-        );
-        if (!frameOk) {
+      }
+      if (!shadowOk) {
+        if (!isCloudShadowPipelineAwaited(cache)) {
           console.error(
-            `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow sun-view frame is degenerate; leaving the shadow map inert this frame.`,
+            `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow map allocation failed; falling back to no-shadow placeholder.`,
           );
         }
-        writeCloudShadowViewProjection(
-          cache.shadowSunViewVP,
-          0,
-          cache.shadowFrame,
-        );
-        writeCloudShadowInverseViewProjectionRelativeToEye(
-          cache.shadowUniformData,
-          0,
-          cache.shadowFrame,
-          cpx,
-          cpy,
-          cpz,
-        );
-        cache.shadowUniformData[16] = sdx;
-        cache.shadowUniformData[17] = sdy;
-        cache.shadowUniformData[18] = sdz;
-        cache.shadowUniformData[19] = CLOUD_SHADOW_LIGHT_STEPS;
-        device.queue.writeBuffer(
-          cache.shadowUniformBuffer!,
-          0,
-          cache.shadowUniformData,
-        );
-        cache.shadowAbsorption = 0.04;
-
-        const shadowBindGroup = getOrCreateCloudShadowBindGroup(
-          device,
-          cache.shadowBindGroups,
-          0,
-          cache.shadowBindGroupLayout!,
-          cache.uniformBuffer!,
-          weatherView,
-          cache.weatherSampler!,
-          noise.shapeView,
-          noise.detailView,
-          noise.sampler,
-          cache.shadowUniformBuffer!,
-          0,
-          CLOUD_SHADOW_UNIFORM_BYTES,
-          materialFlowBuffer,
-          nonColorBindings.occupancyView,
-          nonColorBindings.occupancyUniformBuffer,
-          nonColorBindings.densityCacheView,
-          nonColorBindings.densityCacheUniform,
-          nonColorBindings.deepShadowView,
-          nonColorBindings.deepShadowUniform,
-          nonColorBindings.weatherTransition,
-          nonColorBindings.weatherMaterialBuffer,
-          nonColorBindings.densityCacheUniformSize ?? 48,
-          nonColorBindings.lutSampler,
-        );
-        const shadowPass = encoder.beginRenderPass(
-          timedCloudPass(context, {
-            label: "CloudShadow map pass",
-            colorAttachments: [
-              {
-                view: cache.shadowView!,
-                clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                loadOp: "clear",
-                storeOp: "store",
-              },
-            ],
-          }),
-        );
-        shadowPass.setPipeline(cache.shadowPipeline!);
-        shadowPass.setBindGroup(0, shadowBindGroup);
-        bindCloudShadowClipmapGroup(shadowPass, cache);
-        shadowPass.draw(3);
-        shadowPass.end();
-        cache.shadowActive = frameOk;
-        counters.shadowPassCount++;
-        counters.shadowSize = cache.shadowSize;
-
-        if (config.cloudShadowCascades === true) {
-          const cascadeOk = ensureCascadeResources(device, cache);
-          if (!cascadeOk) {
+      } else {
+        const camPos = context.uniformState?.cameraPosition;
+        const sunDir = context.uniformState?.sunDirectionWC;
+        if (
+          (
+            config as CloudVolumetricsConfig & {
+              cloudShadowScheduling?: boolean;
+            }
+          ).cloudShadowScheduling === true
+        ) {
+          encodeScheduledCloudShadowPasses(
+            context,
+            device,
+            encoder,
+            frameState,
+            cache,
+            config,
+            weatherView,
+            noise,
+            materialFlowBuffer,
+            nonColorBindings,
+            camPos,
+            sunDir,
+          );
+        } else {
+          // A local draw replaces the projection described by any scheduled key.
+          selectLocalCloudShadowTarget(cache);
+          invalidateCloudShadowSchedule(cache);
+          const cpx = camPos?.x ?? 0;
+          const cpy = camPos?.y ?? 0;
+          const cpz = camPos?.z ?? 0;
+          const sdx = sunDir?.x ?? 0;
+          const sdy = sunDir?.y ?? 1;
+          const sdz = sunDir?.z ?? 0;
+          const frameOk = computeCloudShadowFrame(
+            cache.shadowFrame,
+            cpx,
+            cpy,
+            cpz,
+            sdx,
+            sdy,
+            sdz,
+            CLOUD_SHADOW_FOOTPRINT_M,
+            WGS84_EQUATORIAL_RADIUS,
+            WGS84_POLAR_RADIUS,
+          );
+          if (!frameOk) {
             console.error(
-              `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow cascade atlas allocation failed; falling back to single beer-shadow-map.`,
+              `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow sun-view frame is degenerate; leaving the shadow map inert this frame.`,
             );
-          } else {
-            const cud = cache.shadowCascadeUniformData;
-            for (let ci = 0; ci < CLOUD_SHADOW_CASCADE_COUNT; ci++) {
-              const base = ci * CLOUD_SHADOW_CASCADE_STRIDE_FLOATS;
-              const fwd = cache.shadowCascadeVP.subarray(ci * 16, ci * 16 + 16);
-              const invVP = cud.subarray(base, base + 16);
-              const cascadeFrame = cache.shadowCascadeFrames[ci];
-              computeCloudShadowFrame(
-                cascadeFrame,
-                cpx,
-                cpy,
-                cpz,
-                sdx,
-                sdy,
-                sdz,
-                CLOUD_SHADOW_CASCADE_FOOTPRINTS_M[ci],
-                WGS84_EQUATORIAL_RADIUS,
-                WGS84_POLAR_RADIUS,
-              );
-              writeCloudShadowViewProjection(fwd, 0, cascadeFrame);
-              writeCloudShadowInverseViewProjectionRelativeToEye(
-                invVP,
-                0,
-                cascadeFrame,
-                cpx,
-                cpy,
-                cpz,
-              );
-              cud[base + 16] = sdx;
-              cud[base + 17] = sdy;
-              cud[base + 18] = sdz;
-              cud[base + 19] = CLOUD_SHADOW_CASCADE_STEPS[ci];
-            }
-            device.queue.writeBuffer(cache.shadowCascadeUniformBuffer!, 0, cud);
+          }
+          writeCloudShadowViewProjection(
+            cache.shadowSunViewVP,
+            0,
+            cache.shadowFrame,
+          );
+          writeCloudShadowInverseViewProjectionRelativeToEye(
+            cache.shadowUniformData,
+            0,
+            cache.shadowFrame,
+            cpx,
+            cpy,
+            cpz,
+          );
+          cache.shadowUniformData[16] = sdx;
+          cache.shadowUniformData[17] = sdy;
+          cache.shadowUniformData[18] = sdz;
+          cache.shadowUniformData[19] = CLOUD_SHADOW_LIGHT_STEPS;
+          device.queue.writeBuffer(
+            cache.shadowUniformBuffer!,
+            0,
+            cache.shadowUniformData,
+          );
+          cache.shadowAbsorption = 0.04;
 
-            const cascadePass = encoder.beginRenderPass(
-              timedCloudPass(context, {
-                label: "CloudShadow cascade atlas pass",
-                colorAttachments: [
-                  {
-                    view: cache.shadowCascadeView!,
-                    clearValue: { r: 0, g: 0, b: 0, a: 0 },
-                    loadOp: "clear",
-                    storeOp: "store",
-                  },
-                ],
-              }),
-            );
-            cascadePass.setPipeline(cache.shadowPipeline!);
-            for (let ci = 0; ci < CLOUD_SHADOW_CASCADE_COUNT; ci++) {
-              cascadePass.setViewport(
-                0,
-                ci * CLOUD_SHADOW_SIZE,
-                CLOUD_SHADOW_SIZE,
-                CLOUD_SHADOW_SIZE,
-                0,
-                1,
-              );
-              const cascadeBindGroup = getOrCreateCloudShadowBindGroup(
-                device,
-                cache.shadowBindGroups,
-                ci + 1,
-                cache.shadowBindGroupLayout!,
-                cache.uniformBuffer!,
-                weatherView,
-                cache.weatherSampler!,
-                noise.shapeView,
-                noise.detailView,
-                noise.sampler,
-                cache.shadowCascadeUniformBuffer!,
-                ci * CLOUD_SHADOW_CASCADE_STRIDE_BYTES,
-                CLOUD_SHADOW_UNIFORM_BYTES,
-                materialFlowBuffer,
-                nonColorBindings.occupancyView,
-                nonColorBindings.occupancyUniformBuffer,
-                nonColorBindings.densityCacheView,
-                nonColorBindings.densityCacheUniform,
-                nonColorBindings.deepShadowView,
-                nonColorBindings.deepShadowUniform,
-                nonColorBindings.weatherTransition,
-                nonColorBindings.weatherMaterialBuffer,
-                nonColorBindings.densityCacheUniformSize ?? 48,
-                nonColorBindings.lutSampler,
-              );
-              cascadePass.setBindGroup(0, cascadeBindGroup);
-              bindCloudShadowClipmapGroup(cascadePass, cache);
-              cascadePass.draw(3);
+          const shadowBindGroup = getOrCreateCloudShadowBindGroup(
+            device,
+            cache.shadowBindGroups,
+            0,
+            cache.shadowBindGroupLayout!,
+            cache.uniformBuffer!,
+            weatherView,
+            cache.weatherSampler!,
+            noise.shapeView,
+            noise.detailView,
+            noise.sampler,
+            cache.shadowUniformBuffer!,
+            0,
+            CLOUD_SHADOW_UNIFORM_BYTES,
+            materialFlowBuffer,
+            nonColorBindings.occupancyView,
+            nonColorBindings.occupancyUniformBuffer,
+            nonColorBindings.densityCacheView,
+            nonColorBindings.densityCacheUniform,
+            nonColorBindings.deepShadowView,
+            nonColorBindings.deepShadowUniform,
+            nonColorBindings.weatherTransition,
+            nonColorBindings.weatherMaterialBuffer,
+            nonColorBindings.densityCacheUniformSize ?? 48,
+            nonColorBindings.lutSampler,
+          );
+          const shadowPass = encoder.beginRenderPass(
+            timedCloudPass(context, {
+              label: "CloudShadow map pass",
+              colorAttachments: [
+                {
+                  view: cache.shadowView!,
+                  clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                  loadOp: "clear",
+                  storeOp: "store",
+                },
+              ],
+            }),
+          );
+          shadowPass.setPipeline(cache.shadowPipeline!);
+          shadowPass.setBindGroup(0, shadowBindGroup);
+          bindCloudShadowClipmapGroup(shadowPass, cache);
+          shadowPass.draw(3);
+          shadowPass.end();
+          cache.shadowActive = frameOk;
+          if (frameOk) {
+            const bounds = cloudShadowReceiverBounds(cache);
+            cache.shadowBottomMeters = bounds.shadowBottomMeters;
+            cache.shadowTopMeters = bounds.shadowTopMeters;
+            if (typeof frameState.frameNumber === "number") {
+              cache.shadowRenderedFrame = frameState.frameNumber;
             }
-            cascadePass.end();
-            cache.shadowCascadeActive = frameOk;
-            counters.shadowPassCount++;
-            counters.shadowCascadeSize = cache.shadowCascadeSize;
-            counters.shadowCascadeCount = CLOUD_SHADOW_CASCADE_COUNT;
+          }
+          counters.shadowPassCount++;
+          counters.shadowSize = cache.shadowSize;
+
+          if (config.cloudShadowCascades === true) {
+            const cascadeOk = ensureCascadeResources(device, cache);
+            if (!cascadeOk) {
+              console.error(
+                `[CesiumJS:webgpu:ctx-${context.id ?? "?"}] Cloud shadow cascade atlas allocation failed; falling back to single beer-shadow-map.`,
+              );
+            } else {
+              const cud = cache.shadowCascadeUniformData;
+              for (let ci = 0; ci < CLOUD_SHADOW_CASCADE_COUNT; ci++) {
+                const base = ci * CLOUD_SHADOW_CASCADE_STRIDE_FLOATS;
+                const fwd = cache.shadowCascadeVP.subarray(
+                  ci * 16,
+                  ci * 16 + 16,
+                );
+                const invVP = cud.subarray(base, base + 16);
+                const cascadeFrame = cache.shadowCascadeFrames[ci];
+                computeCloudShadowFrame(
+                  cascadeFrame,
+                  cpx,
+                  cpy,
+                  cpz,
+                  sdx,
+                  sdy,
+                  sdz,
+                  CLOUD_SHADOW_CASCADE_FOOTPRINTS_M[ci],
+                  WGS84_EQUATORIAL_RADIUS,
+                  WGS84_POLAR_RADIUS,
+                );
+                writeCloudShadowViewProjection(fwd, 0, cascadeFrame);
+                writeCloudShadowInverseViewProjectionRelativeToEye(
+                  invVP,
+                  0,
+                  cascadeFrame,
+                  cpx,
+                  cpy,
+                  cpz,
+                );
+                cud[base + 16] = sdx;
+                cud[base + 17] = sdy;
+                cud[base + 18] = sdz;
+                cud[base + 19] = CLOUD_SHADOW_CASCADE_STEPS[ci];
+              }
+              device.queue.writeBuffer(
+                cache.shadowCascadeUniformBuffer!,
+                0,
+                cud,
+              );
+              const cascadePass = encoder.beginRenderPass(
+                timedCloudPass(context, {
+                  label: "CloudShadow cascade atlas pass",
+                  colorAttachments: [
+                    {
+                      view: cache.shadowCascadeView!,
+                      clearValue: { r: 0, g: 0, b: 0, a: 0 },
+                      loadOp: "clear",
+                      storeOp: "store",
+                    },
+                  ],
+                }),
+              );
+              cascadePass.setPipeline(cache.shadowPipeline!);
+              for (let ci = 0; ci < CLOUD_SHADOW_CASCADE_COUNT; ci++) {
+                cascadePass.setViewport(
+                  0,
+                  ci * CLOUD_SHADOW_SIZE,
+                  CLOUD_SHADOW_SIZE,
+                  CLOUD_SHADOW_SIZE,
+                  0,
+                  1,
+                );
+                const cascadeBindGroup = getOrCreateCloudShadowBindGroup(
+                  device,
+                  cache.shadowBindGroups,
+                  ci + 1,
+                  cache.shadowBindGroupLayout!,
+                  cache.uniformBuffer!,
+                  weatherView,
+                  cache.weatherSampler!,
+                  noise.shapeView,
+                  noise.detailView,
+                  noise.sampler,
+                  cache.shadowCascadeUniformBuffer!,
+                  ci * CLOUD_SHADOW_CASCADE_STRIDE_BYTES,
+                  CLOUD_SHADOW_UNIFORM_BYTES,
+                  materialFlowBuffer,
+                  nonColorBindings.occupancyView,
+                  nonColorBindings.occupancyUniformBuffer,
+                  nonColorBindings.densityCacheView,
+                  nonColorBindings.densityCacheUniform,
+                  nonColorBindings.deepShadowView,
+                  nonColorBindings.deepShadowUniform,
+                  nonColorBindings.weatherTransition,
+                  nonColorBindings.weatherMaterialBuffer,
+                  nonColorBindings.densityCacheUniformSize ?? 48,
+                  nonColorBindings.lutSampler,
+                );
+                cascadePass.setBindGroup(0, cascadeBindGroup);
+                bindCloudShadowClipmapGroup(cascadePass, cache);
+                cascadePass.draw(3);
+              }
+              cascadePass.end();
+              cache.shadowCascadeActive = frameOk;
+              counters.shadowPassCount++;
+              counters.shadowCascadeSize = cache.shadowCascadeSize;
+              counters.shadowCascadeCount = CLOUD_SHADOW_CASCADE_COUNT;
+            }
           }
         }
       }

@@ -47,20 +47,36 @@ function liftWriterBody() {
   return rendererSource.slice(start, end).trimEnd();
 }
 
-function liftHazardSafeWriter() {
-  const start = uniqueOffset(
-    dirtySource,
-    "export function writeOceanBufferHazardSafe(",
-  );
-  let i = dirtySource.indexOf("): void {", start) + "): void ".length;
-  for (let depth = 0; i < dirtySource.length; i += 1) {
-    if (dirtySource[i] === "{") depth += 1;
-    else if (dirtySource[i] === "}") {
+// The writer also marks the draw encoder's use of the cache, so teardown waits
+// for that encoder's submit; the mark is lifted from its shipped source too.
+// With no frame encoder it returns before it records anything.
+const ownershipSource = readFileSync(
+  resolve(
+    process.cwd(),
+    "packages/engine/Source/Renderer/WebGPU/WebGPUOceanOwnership.ts",
+  ),
+  "utf8",
+).replace(/\r\n/g, "\n");
+
+function liftExportedVoidFunction(source, name) {
+  const start = uniqueOffset(source, `export function ${name}(`);
+  let i = source.indexOf("): void {", start) + "): void ".length;
+  for (let depth = 0; i < source.length; i += 1) {
+    if (source[i] === "{") depth += 1;
+    else if (source[i] === "}") {
       depth -= 1;
       if (depth === 0) break;
     }
   }
-  return dirtySource.slice(start + "export ".length, i + 1);
+  return source.slice(start + "export ".length, i + 1);
+}
+
+function liftHazardSafeWriter() {
+  return liftExportedVoidFunction(dirtySource, "writeOceanBufferHazardSafe");
+}
+
+function liftEncoderUseMark() {
+  return liftExportedVoidFunction(ownershipSource, "markOceanEncoderUse");
 }
 
 function compileWriter(body) {
@@ -72,6 +88,9 @@ function stageFrameBufferWrite(): void {
 }
 
 ${liftHazardSafeWriter()}
+type OceanDrawBinding = { cache: object; draw: object };
+type CesiumGraphicsContext = { enqueueAfterCommandEncoderSubmit?: unknown };
+${liftEncoderUseMark()}
 const CASCADE_COUNT = 3;
 const LOG2N = 8;
 
@@ -112,6 +131,9 @@ export function writePerFrame(
 ): void {
   const bake = false;
   const frameEncoder = null;
+  const drawEncoder = null;
+  const context = {};
+  const binding = { cache, draw: {} };
   const wholeEarthCdlod = false;
   const cL0 = patchLength;
   const cL1 = 42.0;

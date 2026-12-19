@@ -316,6 +316,16 @@ const REAL_PATHS = [
   "CloudStormStamps.js",
   "CloudLightingAndTransport.js",
   "CloudCirrusDeck.js",
+  // The two march chunks the template joins when the renderer module loads,
+  // the temporal resources the attachments module re-exports and the lunar
+  // light the packer reads: a stub of any of them answers a Proxy where the
+  // frame needs a string, a number or the history work. The storm registry the
+  // grouped dials construct stays real wherever a frame reaches it.
+  "CloudColumnProfile.js",
+  "CloudCachedColumn.js",
+  "WebGPUCloudTemporalResources.ts",
+  "WebGPULunarLighting.ts",
+  "CloudStormRegistry.ts",
 ];
 
 // The real renderer-side modules, whose imports are folded into the stub map

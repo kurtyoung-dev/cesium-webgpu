@@ -10,6 +10,7 @@ import {
   type MaterialPipelineCacheEntry,
 } from "./WebGPUGlobeMaterial.js";
 import { buildGlobePipelineCacheKey } from "./WebGPUGlobeSurfacePipelineKey.js";
+import { noteGlobeDepthPipeline } from "./WebGPUGlobeSurfaceOceanTiers.js";
 import { descriptorToGPU } from "./WebGPUGlobeSurfacePipelines.js";
 import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
 import type { GPUBufferSlice } from "./WebGPUSharedTypes.js";
@@ -41,7 +42,10 @@ import {
   packToroidalClipmapUniformFloats,
   type ToroidalClipmapRendererHost,
 } from "./WebGPUGlobeToroidalClipmap.js";
-import { syncHydroFlowGpuBuffer } from "./WebGPUHydroFlowBuffer.js";
+import {
+  HYDRO_FLOW_MIN_BINDING_BYTES,
+  syncHydroFlowGpuBuffer,
+} from "./WebGPUHydroFlowBuffer.js";
 import { getOrCreateWaterMaskTexture as getOrCreateWaterMaskTextureHelper } from "./WebGPUGlobeSurfaceWaterMasks.js";
 import {
   resolveVectorTileBuffer,
@@ -455,7 +459,12 @@ export function resolveGlobeGroup2Resources(
   if (!host._placeholderVectorBuffer) {
     host._placeholderVectorBuffer = device.createBuffer({
       label: "Globe vector tile placeholder",
-      size: VECTOR_TILE_PLACEHOLDER_BYTES,
+      // Binding 14 shares these zeros when flow is disabled. An enhanced
+      // pipeline can still draw while its classic replacement compiles.
+      size: Math.max(
+        VECTOR_TILE_PLACEHOLDER_BYTES,
+        HYDRO_FLOW_MIN_BINDING_BYTES,
+      ),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
   }
@@ -471,8 +480,8 @@ export function resolveGlobeGroup2Resources(
     host._placeholderVectorBuffer,
   );
   // Binding 14 is declared only by the enhanced-ocean shader. With no enabled
-  // flow source and the enhanced ocean off, no compiled variant reads it, so
-  // the vector placeholder fills the layout slot and no hydro-flow buffer is
+  // flow source and the enhanced ocean off, the vector placeholder (sized for
+  // the flow binding above) fills the layout slot and no hydro-flow buffer is
   // created.
   const hydroFlowSource = tileProvider?.hydroFlowClipmap;
   const hydroFlowBuffer =
@@ -902,6 +911,11 @@ export function emitGlobePrimaryAndTranslucentPassCommands(
       );
       for (let i = backStart; i < commands.length; i++) {
         commands[i].globeOpaqueBackFace = true;
+        // The back can still draw a classic fallback after the front has
+        // resolved. Its depth reaches refraction before the blended front.
+        if (host._enhancedOceanEnabled) {
+          noteGlobeDepthPipeline(frameState, commands[i].pipeline);
+        }
       }
     }
   }

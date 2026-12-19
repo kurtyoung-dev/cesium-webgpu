@@ -118,6 +118,9 @@ async function loadEnvironmentalEffects(mutate, label) {
       "AtmosphericEffects",
       "AtmosphereDerivedLighting",
       "WebGPUSceneRendererEnvironmentDemand",
+      // The demand reads whether a globe cloud frame was recorded; with none
+      // recorded it adds no demand.
+      "WebGPUSceneRendererGlobePreparation",
     ],
     stubSources: {
       "./WebGPUEnvironmentalEffectsCompositor.js": COMPOSITOR_STUB,

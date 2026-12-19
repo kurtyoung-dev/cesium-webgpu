@@ -15,6 +15,7 @@ import {
   resolveCloudInverseCurrentVpRte,
   timedCloudPass,
   type CloudCache,
+  type CloudFogCapture,
   type CloudFrameOutcome,
   type CloudMainUniformEpoch,
   type CloudMaskReceipt,
@@ -36,7 +37,15 @@ import {
 import type { PackedCloudUniformState } from "./WebGPUCloudFrameUniformPacker.js";
 import type { CloudNoiseBindings } from "./WebGPUCloudNoisePreparation.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
-import { CloudPrimaryReuseResources } from "./WebGPUCloudPrimaryReuse.js";
+import type {
+  CloudPrimaryReuseResources,
+  PrimaryCloudReuseRuntime,
+} from "./WebGPUCloudPrimaryReuse.js";
+export {
+  finalizeCloudPrimaryReuse,
+  resolveCloudPrimaryReuseEligibility,
+  type PrimaryCloudReuseRuntime,
+} from "./WebGPUCloudPrimaryReuse.js";
 import {
   CLOUD_MARCH_EMITTED_SLOT,
   CLOUD_OWNED_ATTACHMENTS,
@@ -47,13 +56,17 @@ import {
   buildCloudMarchColorAttachments,
   ensureCloudCheckerboardResources,
   packCloudUpscaleUniforms,
+  resolveCheckerboardBayerSlot,
 } from "./WebGPUCloudCheckerboard.js";
 import {
   cloudReconstructionVariantReady,
   encodeCloudAttachmentsAndTemporalResolve,
   ensureCloudAttachmentResources,
 } from "./WebGPUCloudTemporalAndAttachments.js";
-import { selectFixedLowCloudMarchPipeline } from "./WebGPUCloudMarchPipelines.js";
+import {
+  resolvedCloudColumnPipeline,
+  selectFixedLowCloudMarchPipeline,
+} from "./WebGPUCloudMarchPipelines.js";
 import { cloudMarchActiveFeatures } from "./WebGPUCloudMarchFeatures.js";
 import {
   cloudMarchDefines,
@@ -113,6 +126,7 @@ export interface CloudVisibleCompositeParams {
   readonly marchPipeline?: GPURenderPipeline;
   readonly attemptView?: object | null;
   readonly packed?: PackedCloudUniformState;
+  readonly fog?: CloudFogCapture;
 }
 
 export function encodeCloudVisibleCompositePass(
@@ -227,6 +241,15 @@ export function encodeCloudVisibleCompositePass(
         CLOUD_QUALITY_FLAGS_SLOT,
         encoder,
       );
+      const columnPipeline =
+        useCheckerboard && packed && cache.halfPipeline === marchPipeline
+          ? resolvedCloudColumnPipeline(
+              context,
+              cache,
+              proceduralCloudsSource,
+              encoder,
+            )
+          : null;
       const halfPass = encoder.beginRenderPass(
         timedCloudPass(context, {
           label: useCheckerboard
@@ -295,6 +318,7 @@ export function encodeCloudVisibleCompositePass(
         emitReconstruction
           ? cache.halfEmitPipeline!
           : (spatialDraw?.mainPipeline ??
+              columnPipeline ??
               fixedPipeline ??
               steady?.pipeline ??
               cache.halfPipeline),
@@ -360,6 +384,28 @@ export function encodeCloudVisibleCompositePass(
     upscalePass.setBindGroup(0, upscaleBindGroup);
     upscalePass.draw(3);
     upscalePass.end();
+
+    // Only a march which wrote both targets can supply distances. A cached
+    // attachment may be a previous view or a geometry-based estimate.
+    if (params.fog) {
+      const emitted = reusedPrimary ? reusedPrimaryDepth : emitReconstruction;
+      const range = useCheckerboard
+        ? cache.quarterDepthView
+        : emitted
+          ? cache.attachmentViews[CLOUD_MARCH_EMITTED_SLOT - 1]
+          : undefined;
+      if (range && (!useCheckerboard || upscaleSourceView !== cache.halfView)) {
+        params.fog.layer = {
+          color: upscaleSourceView,
+          range,
+          bayerSlot: resolveCheckerboardBayerSlot(
+            useCheckerboard,
+            Math.round(data[76]),
+          ),
+          encoder,
+        };
+      }
+    }
   } else if (
     reusedPrimary &&
     primaryColorView &&
@@ -622,6 +668,7 @@ export function executePreparedCloudFrame(
   depthTextureView: GPUTextureView,
   outputView: GPUTextureView,
   outcome: unknown,
+  fog?: CloudFogCapture,
 ): boolean {
   const preparedOutcome = asPublishedPreparedOutcome(outcome);
   if (!preparedOutcome) {
@@ -668,6 +715,7 @@ export function executePreparedCloudFrame(
       depthTextureView,
       outputView,
       encoder,
+      fog,
     );
   } finally {
     lease.lateVisibleFutureOpen = false;
@@ -690,96 +738,6 @@ export function cancelPreparedCloudFrame(outcome: unknown): void {
       error,
     );
   }
-}
-
-export interface PrimaryCloudReuseRuntime {
-  readonly reuseEmitDepth: boolean;
-  readonly reuseMarchPipeline: GPURenderPipeline | null;
-  readonly reuseOwner: CloudPrimaryReuseResources | null;
-  readonly reuseCompositePipeline: GPURenderPipeline | null;
-  readonly reuseReady: boolean;
-  reusedPrimary: boolean;
-  reusedPrimaryDepth: boolean;
-  primaryColorView: GPUTextureView | null;
-}
-
-export function resolveCloudPrimaryReuseEligibility(
-  device: GPUDevice,
-  frameState: CesiumFrameState,
-  context: CesiumGraphicsContext,
-  cache: CloudCache,
-  config: CloudVolumetricsConfig,
-  lease: CloudPreparationLease,
-  captureRequested: boolean,
-  halfResActive: boolean,
-  temporalReprojectionSupported: boolean,
-): { readonly reuseRequested: boolean; readonly reuseEmitDepth: boolean } {
-  const us = frameState.context?.uniformState ?? context.uniformState;
-  const primaryReuseRequested =
-    captureRequested &&
-    config.cloudReusePrimaryIntegral === true &&
-    cache.executeSerial > 0 &&
-    !cache.usingStartupPreview;
-  let reuseEmitDepth = false;
-  if (
-    primaryReuseRequested &&
-    halfResActive &&
-    cache.reconstructionEnabled &&
-    cache.attachmentsEnabled &&
-    cache.halfView
-  ) {
-    const targetsReady =
-      resolveCloudInverseCurrentVpRte(
-        temporalReprojectionSupported,
-        us?.inverseProjection,
-        us?.inverseView,
-      ) &&
-      ensureCloudAttachmentResources(
-        device,
-        cache,
-        cache.halfWidth,
-        cache.halfHeight,
-        cache.halfView,
-        lease,
-      );
-    reuseEmitDepth = targetsReady && cloudReconstructionVariantReady(cache);
-  }
-  const reuseRequested =
-    primaryReuseRequested && (!cache.reconstructionEnabled || reuseEmitDepth);
-  return { reuseRequested, reuseEmitDepth };
-}
-
-export function finalizeCloudPrimaryReuse(
-  context: CesiumGraphicsContext,
-  device: GPUDevice,
-  cache: CloudCache,
-  halfResActive: boolean,
-  reuseRequested: boolean,
-  reuseEmitDepth: boolean,
-  reuseMarchPipeline: GPURenderPipeline | null,
-  outputFormat?: GPUTextureFormat,
-): PrimaryCloudReuseRuntime {
-  const reuseOwner =
-    reuseRequested && !halfResActive
-      ? (cache.primaryReuse ??= new CloudPrimaryReuseResources(device))
-      : null;
-  const reuseCompositePipeline =
-    reuseOwner?.getPipeline(
-      context,
-      outputFormat ?? (context._canvasFormat || "bgra8unorm"),
-    ) ?? null;
-  const reuseReady =
-    !!reuseMarchPipeline && (halfResActive || !!reuseCompositePipeline);
-  return {
-    reuseEmitDepth,
-    reuseMarchPipeline,
-    reuseOwner,
-    reuseCompositePipeline,
-    reuseReady,
-    reusedPrimary: false,
-    reusedPrimaryDepth: false,
-    primaryColorView: null,
-  };
 }
 
 export function runCloudLateCompositeAndShadow(
@@ -805,6 +763,7 @@ export function runCloudLateCompositeAndShadow(
   marchPipeline?: GPURenderPipeline,
   attemptView?: object | null,
   planIdentity?: object,
+  fog?: CloudFogCapture,
 ): boolean {
   const stages = cache.cpuStages;
   const bindGroup =
@@ -834,19 +793,21 @@ export function runCloudLateCompositeAndShadow(
         frameState.afterRender,
       ),
     );
-  encodeCloudShadowPasses(
-    context,
-    device,
-    encoder,
-    frameState,
-    cache,
-    config,
-    lease,
-    packed.weatherView,
-    noise,
-    materialFlowBuffer,
-    nonColorBindings,
-  );
+  if (!lease.shadowPrepared) {
+    encodeCloudShadowPasses(
+      context,
+      device,
+      encoder,
+      frameState,
+      cache,
+      config,
+      lease,
+      packed.weatherView,
+      noise,
+      materialFlowBuffer,
+      nonColorBindings,
+    );
+  }
   let compositeStageOpen = false;
   try {
     stages.beginStage(CloudCpuStage.COMPOSITE);
@@ -881,6 +842,7 @@ export function runCloudLateCompositeAndShadow(
       marchPipeline,
       attemptView,
       packed,
+      fog,
     });
     stages.endStage(CloudCpuStage.COMPOSITE);
     compositeStageOpen = false;

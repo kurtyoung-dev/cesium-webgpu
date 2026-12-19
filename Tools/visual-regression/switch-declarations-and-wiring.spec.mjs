@@ -949,3 +949,49 @@ test("the WebGL sky applies rayleighDepolarization only with lutExtendedScatteri
   sky.lutExtendedScattering = true;
   assert.equal(webglSkyOptIn2For(sky).z, 0.2);
 });
+
+test("pre-tonemap AerialPerspective reads linearSampler/_sampler instead of nonexistent _linearSampler", () => {
+  const postChainSrc = fs.readFileSync(
+    resolve(
+      engineSource,
+      "Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts",
+    ),
+    "utf8",
+  );
+  const ppSrc = fs.readFileSync(
+    resolve(engineSource, "Renderer/WebGPU/WebGPUPostProcessPipeline.ts"),
+    "utf8",
+  );
+  // The chain reads the pipeline's sampler through `linearSampler` or the
+  // `_sampler` field that getter returns; both are the same object.
+  const checkChain = (text) => {
+    assert.equal(
+      text.includes("?._linearSampler"),
+      false,
+      "WebGPUSceneRendererPostFrustumChain must not read nonexistent _linearSampler",
+    );
+    assert.match(
+      text,
+      /const ppSampler = host\._postProcess\?\.(?:linearSampler|_sampler);/,
+      "pre-tonemap AerialPerspective must resolve linearSampler from WebGPUPostProcessPipeline",
+    );
+  };
+  checkChain(postChainSrc);
+  assert.match(
+    ppSrc.replace(/\r\n/g, "\n"),
+    /get linearSampler\(\): GPUSampler \| null \{\n\s*return this\._sampler;/,
+    "WebGPUPostProcessPipeline must expose linearSampler returning _sampler",
+  );
+  // The defect this pins: reading a field the pipeline does not have.
+  const anchor = postChainSrc.includes("host._postProcess?.linearSampler;")
+    ? "host._postProcess?.linearSampler;"
+    : "host._postProcess?._sampler;";
+  assert.equal(postChainSrc.split(anchor).length - 1, 1);
+  assert.throws(
+    () =>
+      checkChain(
+        postChainSrc.replace(anchor, "host._postProcess?._linearSampler;"),
+      ),
+    assert.AssertionError,
+  );
+});

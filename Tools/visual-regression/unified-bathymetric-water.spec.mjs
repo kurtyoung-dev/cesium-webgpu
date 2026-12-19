@@ -210,8 +210,9 @@ describe("Track C: Unified Global Bathymetric Water & SSR G-Buffer (Waves C1-C3)
     const lifecycleSrc = readSrc("Renderer/WebGPU/WebGPUOceanLifecycle.ts");
     assert.match(
       lifecycleSrc,
-      /depthStencil:\s*\{\s*\.\.\.baseDepthStencil,\s*depthWriteEnabled:\s*false,?\s*\}/,
+      /depthStencil:\s*\{\s*\.\.\.baseDepthStencil,\s*depthWriteEnabled:\s*true,?\s*\}/,
     );
+    assert.match(lifecycleSrc, /frontFace:\s*"cw",\s*cullMode:\s*"front"/);
   });
 
   it("C2: Bathymetric shoaling obeys dry-land zero-wave clamp, McCowan H<=0.78 d decay, open-ocean parity, and Naga v27 validation (<950 L)", () => {
@@ -236,7 +237,10 @@ describe("Track C: Unified Global Bathymetric Water & SSR G-Buffer (Waves C1-C3)
     // Deep open ocean (hydro.r = 1.0, d = 85 m) -> exact 1.0 open-ocean parity!
     assert.equal(jsBasinFetchScale(1.0, 85.0, ring0TexelRad, true), 1.0);
 
-    const chunksSrc = readSrc("Renderer/WebGPU/WebGPUWgslIncludeChunks.ts");
+    const chunksSrc =
+      readSrc("Renderer/WebGPU/WebGPUWgslIncludeChunks.ts") +
+      "\n" +
+      readSrc("Renderer/WebGPU/WebGPUWgslBeachSurfChunks.ts");
     assert.match(chunksSrc, /fn evaluateOceanCoastalDepthMeters\(/);
     assert.match(chunksSrc, /0\.78 \* d/);
     assert.match(chunksSrc, /smoothstep\(0\.46,\s*0\.58,\s*clip\.hydro\.r\)/);

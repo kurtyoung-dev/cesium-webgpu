@@ -14,7 +14,7 @@ import {
   shouldRebuildForDevice,
 } from "./WebGPUDeviceInvalidationBus.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
-import { isHeavyCloudComputeFrame } from "./WebGPUFastClockBudget.js";
+import type { CloudFogLayer } from "./WebGPUCloudCacheTypes.js";
 import {
   GROUND_FOG_BAND_HEIGHT,
   GROUND_FOG_PEAK_EXTINCTION,
@@ -320,6 +320,8 @@ class WebGPUVolumetricFogRenderer {
     const fogMasterOn = vf?.enabled === true;
     if (!fogMasterOn && !groundFogActive) {
       this._lastEnabled = false;
+      this._updateState.historyVP = undefined;
+      this._updateState.temporalResolvedThisFrame = false;
       this._updateState.sleeping = false;
       return;
     }
@@ -368,30 +370,7 @@ class WebGPUVolumetricFogRenderer {
       return;
     }
 
-    // Fast-clock stampede guard: when a heavy cloud shadow/weather compute pass
-    // already ran on this frame and we have a converged temporal froxel volume
-    // without a large camera jump, reuse the temporal history for 1 frame.
-    const camNow = frameState.camera?.positionWC;
-    const prevCam = this._updateState.prevCameraWC;
-    const camJumpM =
-      camNow && prevCam
-        ? Math.hypot(
-            camNow.x - prevCam.x,
-            camNow.y - prevCam.y,
-            camNow.z - prevCam.z,
-          )
-        : Number.POSITIVE_INFINITY;
-    if (
-      vf?.temporal === true &&
-      r.temporalHistoryAllocated &&
-      !r.temporalFirstFrame &&
-      camJumpM < 120.0 &&
-      isHeavyCloudComputeFrame(context, frameState.frameNumber)
-    ) {
-      this._updateState.temporalResolvedThisFrame = true;
-      return;
-    }
-    this._updatesDispatched++;
+    const previousDispatch = this._updateState.temporalFrameIndex;
 
     packAndDispatchVolumetricFogUpdate(
       context,
@@ -401,6 +380,9 @@ class WebGPUVolumetricFogRenderer {
       (res) => this._ensureTemporalHistory(res),
       this._updateState,
     );
+    if (this._updateState.temporalFrameIndex !== previousDispatch) {
+      this._updatesDispatched++;
+    }
   }
 
   composite(
@@ -411,6 +393,7 @@ class WebGPUVolumetricFogRenderer {
     outputView: GPUTextureView,
     outputFormat: GPUTextureFormat,
     usingCanonicalLogDepth = false,
+    clouds?: CloudFogLayer,
   ): boolean {
     if (this._isDestroyed || !this._resources || this._updateState.sleeping) {
       return false;
@@ -507,10 +490,17 @@ class WebGPUVolumetricFogRenderer {
     }
 
     const camera = frameState.camera;
-    const inverseViewProjection = camera?.inverseViewProjection;
-    if (inverseViewProjection) {
+    const mainEncoder = (
+      context as unknown as { _currentCommandEncoder?: GPUCommandEncoder }
+    )._currentCommandEncoder;
+    const inverseProjection = context.uniformState?.inverseProjection;
+    const layer =
+      mainEncoder && clouds?.encoder === mainEncoder && inverseProjection
+        ? clouds
+        : undefined;
+    if (inverseProjection) {
       for (let i = 0; i < 16; i++) {
-        r.compositeUniformData[i] = inverseViewProjection[i];
+        r.compositeUniformData[i] = inverseProjection[i];
       }
     } else {
       for (let i = 0; i < 16; i++) {
@@ -529,16 +519,29 @@ class WebGPUVolumetricFogRenderer {
       context as unknown as Parameters<typeof isWebGPULogDepthActive>[0],
       frameState as unknown as Parameters<typeof isWebGPULogDepthActive>[1],
     );
+    const directReverseZ =
+      compositeReverseZ &&
+      (depthView as GPUTextureView & { __isDirectReverseZCloudDepth?: boolean })
+        .__isDirectReverseZCloudDepth === true;
     r.compositeUniformData[19] =
-      usingCanonicalLogDepth || compositeLogDepth
+      usingCanonicalLogDepth || (compositeLogDepth && !directReverseZ)
         ? 0
         : compositeReverseZ
           ? 1
           : 2;
     r.compositeUniformData[20] = context.drawingBufferWidth ?? 1;
     r.compositeUniformData[21] = context.drawingBufferHeight ?? 1;
-    r.compositeUniformData[22] = 0;
-    r.compositeUniformData[23] = 0;
+    r.compositeUniformData[22] = layer ? layer.bayerSlot + 1 : 0;
+    // Limit highlights only on the display path using the resolved Sun.
+    r.compositeUniformData[23] =
+      r.paramsData[91] === 1 && r.paramsData[123] >= 0 ? 1 : 0;
+    // Synchronized froxelNear for fogCoordinate (leaving depthParams.x as camera near
+    // so sceneDepth decoding remains exact under log, Reverse-Z, and Forward-Z).
+    r.compositeUniformData[24] =
+      r.paramsData[4] > 0 ? r.paramsData[4] : (camera?.frustum?.near ?? 1.0);
+    r.compositeUniformData[25] = 0;
+    r.compositeUniformData[26] = 0;
+    r.compositeUniformData[27] = 0;
 
     device.queue.writeBuffer(
       r.compositeUniformBuffer,
@@ -564,11 +567,10 @@ class WebGPUVolumetricFogRenderer {
       depthView,
       outputFormat,
       fogSourceView,
+      layer?.color,
+      layer?.range,
     );
 
-    const mainEncoder = (
-      context as unknown as { _currentCommandEncoder?: GPUCommandEncoder }
-    )._currentCommandEncoder;
     const useMain = !!mainEncoder;
     const encoder =
       mainEncoder ??
@@ -655,6 +657,8 @@ export function compositeWebGPUVolumetricFog(
   depthView: GPUTextureView,
   outputView: GPUTextureView,
   outputFormat: GPUTextureFormat,
+  usingCanonicalLogDepth = false,
+  clouds?: CloudFogLayer,
 ): boolean {
   if (!context || !context.device) return false;
   const inst = _instances.get(context);
@@ -666,6 +670,8 @@ export function compositeWebGPUVolumetricFog(
     depthView,
     outputView,
     outputFormat,
+    usingCanonicalLogDepth,
+    clouds,
   );
 }
 

@@ -33,9 +33,15 @@ import type { WebGPURenderFrameConfig } from "./WebGPUSceneRenderer.js";
 import { ensurePostProcessSnapshotTexture } from "./WebGPUSceneRendererEnsureResources.js";
 import {
   invalidateCloudFrameMask,
+  releaseCloudRegionalCoverage,
   reportCloudLifecycleError,
 } from "./WebGPUProceduralCloudRenderer.js";
+import {
+  cloudHdrEligible,
+  globeCloudFrame,
+} from "./WebGPUSceneRendererGlobePreparation.js";
 import { hasCanonicalDepthDemand } from "./WebGPUSceneRendererEnvironmentDemand.js";
+import { isSceneCameraSubmerged } from "./WebGPUSceneRendererFrustumDepthHelpers.js";
 import {
   beginResolvedCloudFrameAttempt,
   executeEnvironmentalEffects,
@@ -53,6 +59,8 @@ import {
   type ProceduralCloudFrameRenderer,
   type ResolvedCloudFramePlan,
 } from "./WebGPUSceneRendererEnvironmentalEffects.js";
+
+export { prepareGlobeClouds } from "./WebGPUSceneRendererPrepareGlobeClouds.js";
 
 /** SceneRenderer surface the post-frustum chain reaches back to. */
 export interface PostFrustumChainHost {
@@ -113,7 +121,8 @@ function asCloudFramePreparationOutcome(
   return outcome as CloudFramePreparationOutcome;
 }
 
-function finishCloudFrameAttempt(
+/** Ends a cloud frame attempt with a negative reason and returns its outcome. @private */
+export function finishCloudFrameAttempt(
   attempt: unknown,
   reason: CloudFrameNegativeReason,
 ): CloudFramePreparationOutcome | null {
@@ -380,13 +389,19 @@ export function executePostFrustumChain(
   const godRayEffect = host._postProcess?.godRayEffect;
   const cloudAwareRequested =
     godRayEffect?.enabled === true && config.scene.godRayCloudAware === true;
+  const traversal = globeCloudFrame(config.scene, context, true);
   // Resolving the cloud plan consumes the frame's cloud request. With
-  // `pruneWork` it is resolved here, so the depth resolve can be skipped when
-  // neither clouds nor any other stage reads depth; otherwise it is resolved
-  // after the cloud mask publication is cleared, further down.
-  const earlyCloudPlan = pruneWork
-    ? resolveCloudFramePlan(config, cloudAwareRequested)
-    : null;
+  // `pruneWork` (or when traversal prepared a globe cloud frame) it is resolved
+  // here, so the depth resolve can be skipped when no stage reads depth.
+  const earlyCloudPlan =
+    traversal?.plan ??
+    (pruneWork ? resolveCloudFramePlan(config, cloudAwareRequested) : null);
+  if (earlyCloudPlan && !earlyCloudPlan.active) {
+    releaseCloudRegionalCoverage(
+      context,
+      earlyCloudPlan.view ?? config.scene._frameState.camera ?? context,
+    );
+  }
 
   // Single-sample depth is already sampleable, so its resolve is a no-op.
   // Multisampled depth is copied from sample zero by a fullscreen pass into a
@@ -472,35 +487,23 @@ export function executePostFrustumChain(
   godRayEffect?.setCloudTransmittanceView(null);
   invalidateCloudFrameMask(context);
 
-  const frameStateHdrCheck = config.scene._frameState as {
-    debugShowDepthAsColor?: boolean;
-    debugShowGBufferNormals?: boolean;
-    debugShowFrustums?: boolean;
-    debugShowCommands?: boolean;
-  };
-  // The pre-tonemap path is opt-in: without `scene.unifiedLinearHdr` the
-  // clouds march to the canvas format and the environmental effects composite
-  // after the tone map.
-  const hdrScene = config.scene as {
-    highDynamicRange?: boolean;
-    unifiedLinearHdr?: boolean;
-  };
-  const preTonemapHdrEligible =
-    hdrScene.unifiedLinearHdr === true &&
-    hdrScene.highDynamicRange === true &&
-    config.usePostProcess === true &&
-    !!host._postProcess &&
-    !frameStateHdrCheck?.debugShowDepthAsColor &&
-    !frameStateHdrCheck?.debugShowGBufferNormals &&
-    !frameStateHdrCheck?.debugShowFrustums &&
-    !frameStateHdrCheck?.debugShowCommands;
-
+  const preTonemapHdrEligible = cloudHdrEligible(host, config);
   const cloudPlan =
     earlyCloudPlan ?? resolveCloudFramePlan(config, cloudAwareRequested);
-  beginCloudPreviewFrame(context, cloudPlan);
-  let cloudAttempt: unknown = null;
+  if (!earlyCloudPlan && !cloudPlan.active) {
+    releaseCloudRegionalCoverage(
+      context,
+      cloudPlan.view ?? config.scene._frameState.camera ?? context,
+    );
+  }
+
+  const early = traversal?.attempt ? traversal : undefined;
+  if (!early) {
+    beginCloudPreviewFrame(context, cloudPlan);
+  }
+  let cloudAttempt: unknown = early?.attempt ?? null;
   let cloudAttemptFailed = false;
-  if (cloudPlan.active) {
+  if (cloudPlan.active && !early) {
     try {
       cloudAttempt = beginResolvedCloudFrameAttempt(config, cloudPlan);
     } catch (error: unknown) {
@@ -512,7 +515,9 @@ export function executePostFrustumChain(
       );
     }
   }
-  publishResolvedCloudFrameIbl(config, cloudPlan);
+  if (!early) {
+    publishResolvedCloudFrameIbl(config, cloudPlan);
+  }
 
   let cloudRenderer: ProceduralCloudFrameRenderer | null = null;
   let cloudPreparation: CloudFramePreparationOutcome | null = null;
@@ -577,9 +582,11 @@ export function executePostFrustumChain(
       cloudNegativeReason,
     );
   } else if (cloudPlan.active) {
-    const readiness = context.getFeatureRendererReadiness(
-      FeatureRendererKey.PROCEDURAL_CLOUDS,
-    );
+    const readiness = early
+      ? { kind: "ready" as const, renderer: early.renderer }
+      : context.getFeatureRendererReadiness(
+          FeatureRendererKey.PROCEDURAL_CLOUDS,
+        );
     if (readiness.kind === "ready") {
       const renderer = readiness.renderer as ProceduralCloudFrameRenderer;
       if (renderer.prepareCloudFrameAndEncodeMask) {
@@ -599,20 +606,24 @@ export function executePostFrustumChain(
               camFrustum?.near,
               camFrustum?.far,
               isOrthoFrustum,
-              true,
+              !early,
             ) ?? context._depthStencilView;
           canonicalDepthResolved = cloudDepthView !== context._depthStencilView;
           cloudPreparation = asCloudFramePreparationOutcome(
-            renderer.prepareCloudFrameAndEncodeMask(
-              context,
-              config.scene._frameState,
-              cloudAttempt,
-              context._sceneColorView,
-              cloudDepthView,
-              cloudPlan.config!,
-              cloudPlan.captureRequested,
-              preTonemapHdrEligible ? "rgba16float" : undefined,
-            ),
+            early
+              ? typeof early.result === "function"
+                ? early.result(context._sceneColorView, cloudDepthView)
+                : early.result
+              : renderer.prepareCloudFrameAndEncodeMask(
+                  context,
+                  config.scene._frameState,
+                  cloudAttempt,
+                  context._sceneColorView,
+                  cloudDepthView,
+                  cloudPlan.config!,
+                  cloudPlan.captureRequested,
+                  preTonemapHdrEligible ? "rgba16float" : undefined,
+                ),
           );
           if (cloudPreparation?.kind === "negative") {
             cloudNegativeReason =
@@ -663,6 +674,7 @@ export function executePostFrustumChain(
   }
 
   const apEffect = host._postProcess?._aerialPerspectiveEffect ?? null;
+  const cameraSubmerged = isSceneCameraSubmerged(config.scene) === true;
   if (apEffect) {
     const isReverseZProj =
       (context as unknown as { _reverseZ?: boolean })._reverseZ === true;
@@ -670,7 +682,7 @@ export function executePostFrustumChain(
       canonicalDepthResolved ? (cloudDepthView ?? null) : null,
       isReverseZProj,
     );
-    apEffect.setSkipPostProcessOnce(false);
+    apEffect.setSkipPostProcessOnce(cameraSubmerged);
   }
 
   let cloudFrame = createCloudFrameOutcome(
@@ -711,11 +723,16 @@ export function executePostFrustumChain(
           // and before the clouds, fog and other stages in the air or on the
           // screen, so `_runPostProcessing` does not haze them a second time.
           // Post-processing skips its own pass only when this one recorded.
+          // A submerged camera looks through water, not air: no aerial
+          // perspective is applied here or in post-processing.
           const ppSampler = host._postProcess?._sampler;
           const apEncoder = context._currentCommandEncoder;
           const apDepthView = cloudDepthView ?? null;
           const applyAerialPerspective =
-            apEffect?.enabled === true && apEncoder && ppSampler
+            !cameraSubmerged &&
+            apEffect?.enabled === true &&
+            apEncoder &&
+            ppSampler
               ? (
                   sourceView: GPUTextureView,
                   targetView: GPUTextureView,

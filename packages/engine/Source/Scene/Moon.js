@@ -545,6 +545,10 @@ class Moon {
       moonDirWC,
       frameState.moonDirectionWC,
     );
+    frameState.moonPositionWC = Cartesian3.clone(
+      translation,
+      frameState.moonPositionWC,
+    );
     frameState.moonPhaseFraction = phaseFraction;
 
     // Attenuate and redden the moon by the atmospheric optical path along the

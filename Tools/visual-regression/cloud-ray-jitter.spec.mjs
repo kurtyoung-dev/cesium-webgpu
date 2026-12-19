@@ -112,18 +112,24 @@ function assertBayerLowFourBits(source) {
   return name;
 }
 
-// The coarse backtrack steps back one coarse span (four intervals) on the
-// interval lattice, never below the furthest interval already examined at
-// fine resolution, and the distance it lands on is clamped to tProcessed.
-// `tProcessed` advances only where `processedInterval` does. That the lattice
-// boundary is monotonic in the interval (so the clamp is the floor it claims)
-// is executed out of the shader by cloud-density-domain.spec.mjs ("cloud march
-// boundaries remain finite, monotonic and complete").
+// Both families save the actual coarse interval and restart at the far bank.
+// Neither may retreat past the last fine interval or its processed distance.
 function assertCoarseBacktrackClamped(march) {
   assert.match(
     march,
-    /interval\s*=\s*max\(interval\s*-\s*4\.0,\s*processedInterval\);\s*t\s*=\s*max\(tStart\s*\+\s*cloudMarchIntervalBoundary\(\s*interval,[^;]*\),\s*tProcessed\);/,
-    "the coarse backtrack steps back on the interval lattice, never below tProcessed",
+    /previousCoarseInterval = interval;\s*interval = min\(interval \+ coarseSpan, f32\(effectiveSteps\)\);/,
+  );
+  assert.match(
+    march,
+    /interval = max\(previousCoarseInterval, processedInterval\);/,
+  );
+  const restart =
+    /tStart = tInner\.y;[^{}]*?processedInterval = 0\.0;\s*previousCoarseInterval = 0\.0;[^{}]*?t = tStart;\s*tProcessed = t;/;
+  assert.match(march, restart);
+  march = march.replace(restart, "");
+  assert.match(
+    march,
+    /processedInterval\);\s*t\s*=\s*max\(tStart\s*\+\s*cloudMarchIntervalBoundary\(\s*interval,[^;]*\),\s*tProcessed\);/,
   );
   const processed = march.match(/processedInterval\s*=\s*interval;/g) ?? [];
   const advanced = march.match(/tProcessed\s*=\s*t;/g) ?? [];
@@ -382,7 +388,7 @@ test("jitter changes only the sample phase, preserving adaptive control interval
     shaderDefines.ShaderDefineExt.CLOUD_REALIZED_PREVIEW;
   for (const [name, definesHi, definesExt, owner] of [
     ["generic", 0, 0, "ProceduralCloudsWGSL"],
-    ["realized preview", previewHi, previewExt, "CloudRealizedPreviewViewWGSL"],
+    ["realized preview", previewHi, previewExt, "ProceduralCloudsWGSL"],
   ]) {
     const selected = preprocess(shader, 0, definesHi, definesExt);
     assert.equal(
@@ -407,8 +413,14 @@ test("jitter changes only the sample phase, preserving adaptive control interval
       name + " selects its actual authored function",
     );
     if (definesExt !== 0) {
+      assert.doesNotMatch(march, /legacyCloud(?:Base)?Density\(/);
       const inert = sourceSection(
-        defaultVariant(shader),
+        preprocess(
+          shader,
+          0,
+          previewHi,
+          shaderDefines.ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW,
+        ),
         "fn marchDeck(",
         "\n}",
       );
@@ -428,8 +440,9 @@ test("jitter changes only the sample phase, preserving adaptive control interval
     assert.match(march, /var tProcessed:\s*f32\s*=\s*tStart;/);
     assert.match(
       march,
-      /let sampleDistance\s*=\s*t\s*\+\s*marchSamplePhase\s*\*\s*curStep;[\s\S]*let sampleOffset\s*=\s*rayDir\s*\*\s*sampleDistance;/,
+      /var samplePhase = marchSamplePhase;\s*let sampleDistance = t \+ samplePhase \* curStep;/,
     );
+    assert.match(march, /let sampleOffset = rayDir \* sampleDistance;/);
     assert.match(march, /macroSample\s*=\s*cloudMacroSampleAt\(/);
     assert.match(march, /base\s*=\s*cloudBaseFromMacro\(macroSample\);/);
     assert.match(
@@ -446,8 +459,13 @@ test("jitter changes only the sample phase, preserving adaptive control interval
     for (const [label, from, to] of [
       [
         "interval clamp removed",
-        "interval = max(interval - 4.0, processedInterval);",
-        "interval = interval - 4.0;",
+        "interval = max(previousCoarseInterval, processedInterval);",
+        "interval = previousCoarseInterval;",
+      ],
+      [
+        "saved interval lost",
+        "previousCoarseInterval = interval;",
+        "previousCoarseInterval = 0.0;",
       ],
       [
         "distance clamp removed",

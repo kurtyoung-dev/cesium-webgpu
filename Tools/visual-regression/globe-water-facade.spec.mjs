@@ -97,6 +97,12 @@ const STUBS = {
     export const evaluateKelvinWakeAndBuoyancyQuery = () => ([]);
     export const evaluateCase2BioOpticalIOP = () => ({});
     export const evaluateFetchLimitedWaveSpectrum = () => ({});`,
+  // The ocean basin tensor Globe#globalWaterMask fetches after the coastline,
+  // beside the bathymetry tensor (Globe.js `_loadOceanBasinTensor`).
+  "./OceanBasinTensorMap.js": `
+    const hooks = () => globalThis.${HOOKS};
+    export function parseBundledOceanBasinTensor(buffer) { hooks().basinParsed.push(buffer); return { basinFrom: buffer }; }
+    export function setGlobalBundledOceanBasinTensor(t) { hooks().basinRegistered.push(t); }`,
   // Globe.js takes the water-mirror reset from the tile provider module (water
   // round 7, B1). The default export is the same Proxy every other stub is; the
   // reset records its argument (DP-1). EM-06 runs the real reset through the
@@ -136,6 +142,8 @@ function resetHooks(fetchImpl) {
     fetched: [],
     parsed: [],
     registered: [],
+    basinParsed: [],
+    basinRegistered: [],
     composites: [],
     mirrorResets: [],
   };
@@ -851,10 +859,17 @@ function checkDefaultPresetIsNeutral(ns) {
 
 const COAST = /ne50mCoastlines/;
 const TENSOR = /globalBathymetryTensor/;
+const BASIN = /globalOceanBasinTensor/;
 
-async function runGlobalMask(ns, { coastOk, tensorOk }) {
+async function runGlobalMask(ns, { coastOk, tensorOk, basinOk = true }) {
   const hooks = resetHooks((url) => {
-    const ok = COAST.test(url) ? coastOk : TENSOR.test(url) ? tensorOk : false;
+    const ok = COAST.test(url)
+      ? coastOk
+      : TENSOR.test(url)
+        ? tensorOk
+        : BASIN.test(url)
+          ? basinOk
+          : false;
     return ok
       ? Promise.resolve(new ArrayBuffer(8))
       : Promise.reject(new Error(`404 ${url}`));
@@ -900,6 +915,23 @@ async function checkBathymetryLoad(ns) {
     "the tensor loads even when the coastline fails",
   );
 
+  // The ocean basin tensor is a third asset with its own fetch: its failure
+  // is one line of its own and leaves the coastline and bathymetry loaded.
+  const basin404 = await runGlobalMask(ns, {
+    coastOk: true,
+    tensorOk: true,
+    basinOk: false,
+  });
+  assert.equal(
+    basin404.errors.length,
+    1,
+    `exactly one error: ${basin404.errors.join(" | ")}`,
+  );
+  assert.match(basin404.errors[0], /globalOceanBasinTensor\.bin/);
+  assert.ok(basin404.globe._globalWaterClassificationProvider);
+  assert.ok(basin404.globe._globalBathymetryTensor);
+  assert.equal(basin404.hooks.fetched.filter((u) => BASIN.test(u)).length, 1);
+
   const fine = await runGlobalMask(ns, { coastOk: true, tensorOk: true });
   assert.equal(fine.errors.length, 0);
   assert.equal(
@@ -909,6 +941,13 @@ async function checkBathymetryLoad(ns) {
   );
   assert.equal(fine.hooks.parsed.length, 1);
   assert.equal(fine.hooks.registered.length, 1);
+  assert.equal(
+    fine.hooks.fetched.filter((u) => BASIN.test(u)).length,
+    1,
+    "basin fetched once",
+  );
+  assert.equal(fine.hooks.basinParsed.length, 1);
+  assert.equal(fine.hooks.basinRegistered.length, 1);
 }
 
 // EM-06 -------------------------------------------------------------------
@@ -1609,6 +1648,18 @@ test("mutant EM-05b: a tensor failure is swallowed again", async () => {
       s.replace(
         "        console.error(\n          `[CesiumJS] Globe.globalWaterMask: failed to load the bundled bathymetry tensor",
         "        Math.max(\n          `[CesiumJS] Globe.globalWaterMask: failed to load the bundled bathymetry tensor",
+      ),
+  });
+  await mustTurnRed(checkBathymetryLoad, ns);
+});
+
+test("mutant EM-05c: an ocean basin tensor failure is swallowed", async () => {
+  const ns = await loadGlobe({
+    label: "EM-05c",
+    mutate: (s) =>
+      s.replace(
+        "        console.error(\n          `[CesiumJS] Globe: failed to load the bundled ocean basin tensor",
+        "        Math.max(\n          `[CesiumJS] Globe: failed to load the bundled ocean basin tensor",
       ),
   });
   await mustTurnRed(checkBathymetryLoad, ns);

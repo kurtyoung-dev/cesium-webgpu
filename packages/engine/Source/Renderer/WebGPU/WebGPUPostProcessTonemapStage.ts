@@ -140,6 +140,9 @@ export function addTonemappingStage(
 /**
  * Set the tonemapping operator mode at runtime.
  */
+const scratchTonemapF1 = new Float32Array(1);
+const scratchTonemapF2 = new Float32Array(2);
+
 export function setTonemappingModeUniform(
   host: TonemapStageHost,
   mode: number,
@@ -147,10 +150,11 @@ export function setTonemappingModeUniform(
   if (!host._tonemapStage?.uniformBuffer || !host._device) return;
   const normalizedMode = normalizeTonemapMode(mode);
   if (host._tonemapUniformMode === normalizedMode) return;
+  scratchTonemapF1[0] = normalizedMode;
   host._device.queue.writeBuffer(
     host._tonemapStage.uniformBuffer,
     8,
-    new Float32Array([normalizedMode]) as Float32Array<ArrayBuffer>,
+    scratchTonemapF1 as Float32Array<ArrayBuffer>,
   );
   host._tonemapUniformMode = normalizedMode;
 }
@@ -178,10 +182,11 @@ export function writeTonemappingExposure(
 ): void {
   if (!host._tonemapStage?.uniformBuffer || !host._device) return;
   const normalizedExposure = normalizeTonemapExposure(exposure);
+  scratchTonemapF1[0] = normalizedExposure;
   host._device.queue.writeBuffer(
     host._tonemapStage.uniformBuffer,
     0,
-    new Float32Array([normalizedExposure]) as Float32Array<ArrayBuffer>,
+    scratchTonemapF1 as Float32Array<ArrayBuffer>,
   );
   host._tonemapUploadedExposure = normalizedExposure;
 }
@@ -202,10 +207,11 @@ export function setTonemapDitherUniform(
   if (!host._tonemapStage?.uniformBuffer || !host._device) return;
   const normalizedStrength = normalizeTonemapDitherStrength(strength);
   if (host._tonemapDitherStrength === normalizedStrength) return;
+  scratchTonemapF1[0] = normalizedStrength;
   host._device.queue.writeBuffer(
     host._tonemapStage.uniformBuffer,
     16,
-    new Float32Array([normalizedStrength]) as Float32Array<ArrayBuffer>,
+    scratchTonemapF1 as Float32Array<ArrayBuffer>,
   );
   host._tonemapDitherStrength = normalizedStrength;
 }
@@ -239,10 +245,12 @@ export function setTonemapPurkinjeUniform(
   ) {
     return;
   }
+  scratchTonemapF2[0] = normStrength;
+  scratchTonemapF2[1] = normTint;
   host._device.queue.writeBuffer(
     host._tonemapStage.uniformBuffer,
     20,
-    new Float32Array([normStrength, normTint]) as Float32Array<ArrayBuffer>,
+    scratchTonemapF2 as Float32Array<ArrayBuffer>,
   );
   host._tonemapPurkinjeStrength = normStrength;
   host._tonemapScotopicTintStrength = normTint;
@@ -266,10 +274,11 @@ export function setTonemapPreExposureInvScaleUniform(
   if ((host._tonemapPreExposureInvScale ?? 0.0) === normInv) {
     return;
   }
+  scratchTonemapF1[0] = normInv;
   host._device.queue.writeBuffer(
     host._tonemapStage.uniformBuffer,
     28,
-    new Float32Array([normInv]) as Float32Array<ArrayBuffer>,
+    scratchTonemapF1 as Float32Array<ArrayBuffer>,
   );
   host._tonemapPreExposureInvScale = normInv;
 }

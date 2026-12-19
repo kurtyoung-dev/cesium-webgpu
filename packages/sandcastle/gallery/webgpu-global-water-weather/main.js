@@ -31,6 +31,9 @@ if (scene.skyAtmosphere) {
   scene.skyAtmosphere.useScatteringLut = true;
   scene.skyAtmosphere.multipleScattering = true;
   scene.skyAtmosphere.hillaireLut = true;
+  scene.skyAtmosphere.lutFollowsAtmosphereCoefficients = true;
+  scene.skyAtmosphere.lutExtendedScattering = true;
+  scene.skyAtmosphere.lutRebakePacing = true;
   scene.skyAtmosphere.ozone = true;
   scene.skyAtmosphere.improvedMiePhase = true;
   scene.skyAtmosphere.altitudeAwareSkyView = true;
@@ -1407,6 +1410,7 @@ function applySettingsToEngine() {
       ocean.autoWholeEarthCdlod = Boolean(state.wholeEarthCdlod);
       ocean.multiRateCascades = Boolean(state.multiRateCascades ?? true);
       ocean.celestialReflection = Boolean(state.celestialGlint);
+      ocean.skyCloudReflectionProbe = true;
       ocean.enabled = Boolean(state.oceanEnabled && state.fftOceanEnabled);
       ocean.deepColor = { red: 0.014, green: 0.092, blue: 0.195, alpha: 1.0 };
       ocean.tideEnabled = Boolean(
@@ -1453,6 +1457,7 @@ function applySettingsToEngine() {
   globe.riverWaterMask = state.riverMaskEnabled ?? true;
   globe.showWaterEffect = state.oceanEnabled;
   globe.enableEnhancedOcean = state.enhancedOcean;
+  globe.enableOceanShoreDetail = state.enhancedOcean;
   globe.oceanCelestialReflection = state.celestialGlint;
   globe.dynamicAtmosphereLighting = true;
   globe.dynamicAtmosphereLightingFromSun = true;

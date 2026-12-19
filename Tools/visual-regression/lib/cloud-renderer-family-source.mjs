@@ -26,6 +26,7 @@ export const CLOUD_RENDERER_FAMILY_FILENAMES = Object.freeze([
   "WebGPUCloudBindGroupFactory.ts",
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudRegionalResources.ts",
+  "WebGPUCloudTemporalResources.ts",
   "WebGPUCloudTemporalAndAttachments.ts",
   "WebGPUProceduralCloudRenderer.ts",
   "WebGPUCloudFrameUniformPacker.ts",

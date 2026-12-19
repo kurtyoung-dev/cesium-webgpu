@@ -610,8 +610,10 @@ class CloudVolumetrics {
     // LOD dials that bound the march cost from orbit.
 
     /**
-     * Growth of the view-ray march step from near to far. At <code>1.0</code>
-     * (default/undefined) the march samples a near-weighted quadratic comb: the
+     * Growth of the view-ray march step from near to far. Extended cloud fronts
+     * keep a fixed sampling range and increase exponential spacing continuously
+     * from their near-weighted default. Other decks at <code>1.0</code>
+     * (default/undefined) use a near-weighted quadratic comb. The
      * interval widths grow linearly along the ray, and the comb is uniform only
      * when the ray's cloud chord is no longer than the larger of its entry
      * distance and the deck thickness. Values in <code>(1.0, 1.1]</code> switch the
@@ -1038,6 +1040,10 @@ class CloudVolumetrics {
       options.experimental?.cloudSynopticEvolution ?? false;
     experimental.cloudSynopticTimeScale =
       options.experimental?.cloudSynopticTimeScale ?? 1.0;
+    // Live GPU orbital wind-tensor debug overlay mode (0=Off, 1=Composite+Clouds,
+    // 2=850hPa Spiral Wind, 3=Updraft/Downdraft w, 4=250hPa Jet & Shear). Defaults to 0.
+    experimental.cloudDebugWindTensor =
+      options.experimental?.cloudDebugWindTensor ?? 0;
     // When true, the WebGPU march reads a camera-centred toroidal clipmap of
     // cloud density (with storm stamps, cirrus and orographic lift) and
     // compiles with CLOUD_TOROIDAL_CLIPMAP; its textures exist only while set.

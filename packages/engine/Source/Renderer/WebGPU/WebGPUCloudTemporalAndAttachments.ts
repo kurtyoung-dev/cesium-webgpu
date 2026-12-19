@@ -6,8 +6,8 @@ import {
 import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import CloudReconstructionAttachmentsWGSL from "../../Shaders/WebGPU/Environment/CloudReconstructionAttachments.js";
-import CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";
-import CloudUpscaleWGSL from "../../Shaders/WebGPU/Environment/CloudUpscale.js";
+import { getCloudTemporalModuleCache } from "./WebGPUCloudTemporalResources.js";
+export { ensureTemporalResources } from "./WebGPUCloudTemporalResources.js";
 import {
   makeBindGroupLayout,
   sampler,
@@ -15,13 +15,13 @@ import {
   texture,
   uniformBuffer,
 } from "./WebGPUBindGroupLayoutHelpers.js";
-import { ensureCloudCache } from "./WebGPUCloudBindGroupFactory.js";
+import {
+  cloudUpscalePipelineDescriptor,
+  ensureCloudCache,
+} from "./WebGPUCloudBindGroupFactory.js";
 import {
   CLOUD_HALF_FORMAT,
   CLOUD_MARCH_EMIT_DEFINES_HI,
-  CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,
-  CLOUD_TEMPORAL_FORMAT,
-  TEMPORAL_UNIFORM_BYTES,
   UPSCALE_UNIFORM_BYTES,
   cloudCameraPairIsFinite,
   cloudMaskReceiptBrand,
@@ -56,13 +56,14 @@ import {
   packCloudAttachmentUniforms,
 } from "./WebGPUCloudReconstructionAttachments.js";
 import {
-  CLOUD_TEMPORAL_RESET_RESOURCE,
   classifyCloudTemporalHistoryReset,
   cloudTemporalResetStartsGeneration,
   commitCloudTemporalHistoryState,
+  setCloudTemporalDeckBounds,
 } from "./WebGPUCloudTemporalHistory.js";
+import { cloudClipmapUsesOrbitalShortcut } from "./WebGPUCloudMarchRecipe.js";
 import type { CloudTierPreset } from "./WebGPUCloudTierPresets.js";
-import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import { ShaderDefineExt2, ShaderSourceId } from "./WebGPUShaderDefines.js";
 
 export function setCloudTransmittanceCapture(
   context: CesiumGraphicsContext,
@@ -176,166 +177,6 @@ export function markCloudTemporalInactive(cache: CloudCache): void {
   cache.temporalHistoryLatchedResetReasons = 0;
 }
 
-export function ensureTemporalResources(
-  device: GPUDevice,
-  cache: CloudCache,
-  halfW: number,
-  halfH: number,
-  lease: CloudPreparationLease,
-): boolean {
-  verifyCloudMutationLease(cache, lease);
-  if (
-    !cache.temporalHistory[0] ||
-    !cache.temporalHistory[1] ||
-    cache.temporalWidth !== halfW ||
-    cache.temporalHeight !== halfH
-  ) {
-    cache.temporalHistory[0]?.destroy();
-    cache.temporalHistory[1]?.destroy();
-    for (let i = 0; i < 2; i++) {
-      const tex = device.createTexture({
-        label: `ProceduralClouds Temporal History ${i}`,
-        size: { width: halfW, height: halfH, depthOrArrayLayers: 1 },
-        format: CLOUD_TEMPORAL_FORMAT,
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      });
-      cache.temporalHistory[i] = tex;
-      cache.temporalHistoryView[i] = tex.createView();
-    }
-    cache.temporalWidth = halfW;
-    cache.temporalHeight = halfH;
-    cache.temporalRead = 0;
-    cache.temporalBindGroups = [null, null];
-    cache.temporalBindGroupSourceView = null;
-    cache.temporalConsumeBindGroups = [null, null];
-    cache.temporalConsumeBindGroupSourceView = null;
-    cache.temporalConsumeAttachmentGeneration = 0;
-    cache.temporalFirstFrame = true;
-    cache.temporalHistoryPendingResetReasons |= CLOUD_TEMPORAL_RESET_RESOURCE;
-  }
-
-  if (!cache.temporalPipeline) {
-    cache.temporalBindGroupLayout = makeBindGroupLayout(
-      device,
-      "CloudTemporalResolve BGL",
-      [
-        texture(0, Stage.FRAGMENT),
-        texture(1, Stage.FRAGMENT),
-        sampler(2, Stage.FRAGMENT),
-        uniformBuffer(3, Stage.FRAGMENT),
-      ],
-    );
-    const resolveModule = device.createShaderModule({
-      label: "CloudTemporalResolve shader",
-      code: preprocess(CloudTemporalResolveWGSL, 0, 0),
-    });
-    cache.temporalPipeline = device.createRenderPipeline({
-      label: "CloudTemporalResolve pipeline",
-      layout: device.createPipelineLayout({
-        label: "CloudTemporalResolve pipeline layout",
-        bindGroupLayouts: [cache.temporalBindGroupLayout],
-      }),
-      vertex: { module: resolveModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: resolveModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format: CLOUD_TEMPORAL_FORMAT }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
-    cache.temporalUniformBuffer = device.createBuffer({
-      label: "CloudTemporalResolve UB",
-      size: Math.max(TEMPORAL_UNIFORM_BYTES, 256),
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    cache.temporalSampler = device.createSampler({
-      label: "CloudTemporalResolve Sampler",
-      magFilter: "linear",
-      minFilter: "linear",
-      addressModeU: "clamp-to-edge",
-      addressModeV: "clamp-to-edge",
-    });
-  }
-
-  if (
-    cache.halfView &&
-    cache.temporalBindGroupLayout &&
-    cache.temporalUniformBuffer &&
-    cache.temporalSampler &&
-    cache.temporalHistoryView[0] &&
-    cache.temporalHistoryView[1] &&
-    cloudBindGroupsNeedRebuild(
-      cache.temporalBindGroups,
-      cache.temporalBindGroupSourceView,
-      cache.halfView,
-    )
-  ) {
-    for (let readIndex = 0; readIndex < 2; readIndex++) {
-      cache.temporalBindGroups[readIndex] = device.createBindGroup({
-        label: `CloudTemporalResolve bind group (read ${readIndex})`,
-        layout: cache.temporalBindGroupLayout,
-        entries: [
-          { binding: 0, resource: cache.halfView },
-          {
-            binding: 1,
-            resource: cache.temporalHistoryView[readIndex]!,
-          },
-          { binding: 2, resource: cache.temporalSampler },
-          { binding: 3, resource: { buffer: cache.temporalUniformBuffer } },
-        ],
-      });
-    }
-    cache.temporalBindGroupSourceView = cache.halfView;
-  }
-
-  if (cache.reconstructionEnabled && !cache.temporalConsumePipeline) {
-    cache.temporalConsumeBindGroupLayout = makeBindGroupLayout(
-      device,
-      "CloudTemporalResolve consume BGL",
-      [
-        texture(0, Stage.FRAGMENT),
-        texture(1, Stage.FRAGMENT),
-        sampler(2, Stage.FRAGMENT),
-        uniformBuffer(3, Stage.FRAGMENT),
-        texture(4, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
-        texture(5, Stage.FRAGMENT),
-        texture(6, Stage.FRAGMENT),
-      ],
-    );
-    const consumeModule = device.createShaderModule({
-      label: `CloudTemporalResolve shader (consume, definesHi=0x${CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI.toString(16)})`,
-      code: preprocess(
-        CloudTemporalResolveWGSL,
-        0,
-        CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,
-      ),
-    });
-    cache.temporalConsumePipeline = device.createRenderPipeline({
-      label: "CloudTemporalResolve pipeline (consume)",
-      layout: device.createPipelineLayout({
-        label: "CloudTemporalResolve consume pipeline layout",
-        bindGroupLayouts: [cache.temporalConsumeBindGroupLayout],
-      }),
-      vertex: { module: consumeModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: consumeModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format: CLOUD_TEMPORAL_FORMAT }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
-  }
-
-  return (
-    !!cache.temporalHistoryView[0] &&
-    !!cache.temporalHistoryView[1] &&
-    !!cache.temporalPipeline &&
-    !!cache.temporalBindGroups[0] &&
-    !!cache.temporalBindGroups[1]
-  );
-}
-
 export function ensureCloudTemporalConsumeBindGroups(
   device: GPUDevice,
   cache: CloudCache,
@@ -428,10 +269,13 @@ export function ensureCloudAttachmentResources(
       "CloudReconstructionAttachments BGL",
       [texture(0, Stage.FRAGMENT), uniformBuffer(1, Stage.FRAGMENT)],
     );
-    const attachmentModule = device.createShaderModule({
-      label: "CloudReconstructionAttachments shader",
-      code: preprocess(CloudReconstructionAttachmentsWGSL, 0, 0),
-    });
+    const attachmentModule = getCloudTemporalModuleCache(device).getOrCreate(
+      ShaderSourceId.PROCEDURAL_CLOUDS,
+      CloudReconstructionAttachmentsWGSL,
+      0,
+      "CloudReconstructionAttachments shader",
+      0x43524131,
+    );
     cache.attachmentPipeline = device.createRenderPipeline({
       label: "CloudReconstructionAttachments pipeline",
       layout: device.createPipelineLayout({
@@ -482,14 +326,14 @@ export function ensureCloudAttachmentResources(
         texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       ],
     );
-    const emitModule = device.createShaderModule({
-      label: `CloudReconstructionAttachments shader (emit, definesHi=0x${CLOUD_MARCH_EMIT_DEFINES_HI.toString(16)})`,
-      code: preprocess(
-        CloudReconstructionAttachmentsWGSL,
-        0,
-        CLOUD_MARCH_EMIT_DEFINES_HI,
-      ),
-    });
+    const emitModule = getCloudTemporalModuleCache(device).getOrCreate(
+      ShaderSourceId.PROCEDURAL_CLOUDS,
+      CloudReconstructionAttachmentsWGSL,
+      0,
+      `CloudReconstructionAttachments shader (emit, definesHi=0x${CLOUD_MARCH_EMIT_DEFINES_HI.toString(16)})`,
+      0x43524131,
+      CLOUD_MARCH_EMIT_DEFINES_HI,
+    );
     cache.attachmentEmitPipeline = device.createRenderPipeline({
       label: "CloudReconstructionAttachments pipeline (emit)",
       layout: device.createPipelineLayout({
@@ -613,24 +457,12 @@ export function ensureHalfResResources(
     (!cache.upscalePipeline || cache.upscalePipelineFormat !== canvasFormat) &&
     cache.upscaleBindGroupLayout
   ) {
-    const upscaleModule = device.createShaderModule({
-      label: "CloudUpscale shader",
-      code: CloudUpscaleWGSL,
-    });
-    cache.upscalePipeline = device.createRenderPipeline({
-      label: "CloudUpscale pipeline",
-      layout: device.createPipelineLayout({
-        label: "CloudUpscale pipeline layout",
-        bindGroupLayouts: [cache.upscaleBindGroupLayout],
-      }),
-      vertex: { module: upscaleModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: upscaleModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format: canvasFormat }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
+    const descriptor = cloudUpscalePipelineDescriptor(
+      device,
+      cache.upscaleBindGroupLayout,
+      canvasFormat,
+    );
+    cache.upscalePipeline = device.createRenderPipeline(descriptor);
     cache.upscalePipelineFormat = canvasFormat;
   }
 
@@ -667,14 +499,31 @@ export function encodeCloudAttachmentsAndTemporalResolve(
     temporalFrustum instanceof OrthographicFrustum ||
     temporalFrustum instanceof OrthographicOffCenterFrustum;
 
+  // A camera at the crown can still be inside the live convective shell.
+  // Use its live bounds for attachments and reprojection throughout the zoom.
+  const clipmap =
+    !multiDeckOn &&
+    (cache.selectedMarchDefinesExt2 ?? 0) &
+      ShaderDefineExt2.CLOUD_TOROIDAL_CLIPMAP
+      ? (cache.toroidalClipmap ?? undefined)
+      : undefined;
+  const authoredBottom = config.cloudLayerBottom ?? 1500.0;
+  const authoredTop = config.cloudLayerTop ?? 4000.0;
+  const layerBottom = Math.min(
+    authoredBottom,
+    clipmap?.expandedBaseMeters ?? Infinity,
+  );
+  const layerTop = Math.max(
+    authoredTop,
+    clipmap?.expandedTopMeters ?? -Infinity,
+  );
   const curCameraPos = us?.cameraPosition ?? camPos;
   const windAdv = computeCloudWindAdvectionDelta(
     cache,
-    config,
     cloudPreset,
-    curCameraPos,
     temporalActive || attachmentStageActive,
-    data[35],
+    curCameraPos,
+    frameState.frameNumber,
   );
 
   if (attachmentStageActive) {
@@ -718,8 +567,8 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       inputs.width = cache.halfWidth;
       inputs.height = cache.halfHeight;
       inputs.reprojectionValid = attachmentReprojectionValid;
-      inputs.deckBottom = config.cloudLayerBottom ?? 1500.0;
-      inputs.deckTop = config.cloudLayerTop ?? 4000.0;
+      inputs.deckBottom = layerBottom;
+      inputs.deckTop = layerTop;
       inputs.deckLowBottom = deckBounds[0][0];
       inputs.deckLowTop = deckBounds[0][1];
       inputs.deckMidBottom = deckBounds[1][0];
@@ -828,8 +677,6 @@ export function encodeCloudAttachmentsAndTemporalResolve(
         ? currentCamera.z - previousCamera.z - windAdv.wdz
         : 0.0;
       const adaptiveBlend = windAdv.adaptiveBlend;
-      const layerBottom = config.cloudLayerBottom ?? 1500.0;
-      const layerTop = config.cloudLayerTop ?? 4000.0;
       const historySample = cache.temporalHistorySample;
       historySample.frameNumber = frameState.frameNumber;
       historySample.temporalActive = true;
@@ -840,8 +687,15 @@ export function encodeCloudAttachmentsAndTemporalResolve(
       historySample.sceneMode = frameState.mode;
       historySample.morphing = frameState.mode === SceneMode.MORPHING;
       historySample.projectionType = temporalProjectionOrthographic ? 1 : 0;
-      historySample.deckBottom = layerBottom;
-      historySample.deckTop = layerTop;
+      setCloudTemporalDeckBounds(
+        historySample,
+        authoredBottom,
+        authoredTop,
+        clipmap,
+      );
+      historySample.orbitalShortcut =
+        clipmap !== undefined &&
+        cloudClipmapUsesOrbitalShortcut(cache, clipmap.uniformData);
       historySample.multiDeck = multiDeckOn;
 
       const temporalResetReasons =

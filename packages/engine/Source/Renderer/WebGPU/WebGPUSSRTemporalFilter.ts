@@ -8,6 +8,21 @@
  */
 
 import SSRTemporalFilterWGSL from "../../Shaders/WebGPU/PostProcess/SSRTemporalFilter.js";
+import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+
+const ssrTemporalModuleCaches = new WeakMap<
+  GPUDevice,
+  WebGPUShaderModuleCache
+>();
+function getSsrTemporalModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+  let c = ssrTemporalModuleCaches.get(device);
+  if (!c) {
+    c = new WebGPUShaderModuleCache(device);
+    ssrTemporalModuleCaches.set(device, c);
+  }
+  return c;
+}
 import {
   makeBindGroupLayout,
   sampler,
@@ -15,6 +30,7 @@ import {
   uniformBuffer,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
 export interface SSRTemporalFilterState {
   shaderModule: GPUShaderModule | null;
@@ -192,10 +208,13 @@ function ensureTemporalTargets(
     });
   }
   if (!state.pipeline || !state.pipelineMrt || state.format !== format) {
-    const mod = device.createShaderModule({
-      label: "SSR Temporal Shader",
-      code: SSRTemporalFilterWGSL,
-    });
+    const mod = getSsrTemporalModuleCache(device).getOrCreate(
+      ShaderSourceId.VOLUMETRIC_FOG_COMPOSITE,
+      SSRTemporalFilterWGSL,
+      0,
+      "SSR Temporal Shader",
+      0x53535254,
+    );
     state.shaderModule = mod;
     state.pipelineCompositeMrt = null;
     state.pipeline = device.createRenderPipeline({
@@ -292,10 +311,15 @@ export function executeSSRTemporalResolve(
   logFar: number,
   colorView?: GPUTextureView | null,
   resetHistory: boolean = false,
+  timestampProvider?: Partial<
+    Pick<WebGPUPassTimestampProvider, "withRenderPassTimestamps">
+  > | null,
 ): boolean {
   if (!state.pipeline || !state.rawView || !state.ubo) {
     return false;
   }
+  const wrapPass = (desc: GPURenderPassDescriptor): GPURenderPassDescriptor =>
+    timestampProvider?.withRenderPassTimestamps?.(desc) ?? desc;
   const useComposite = Boolean(colorView) && state.rawWidth < state.width;
   const u = state.uniformData;
   if (previousViewProjection && inverseView) {
@@ -361,23 +385,25 @@ export function executeSSRTemporalResolve(
         state.cachedCompositeDepthViews[prevIdx] = depthView;
         state.cachedCompositeColorViews[prevIdx] = colorView;
       }
-      const pass = encoder.beginRenderPass({
-        label: "SSR Half-Res Bilateral Composite MRT",
-        colorAttachments: [
-          {
-            view: outputView,
-            loadOp: "clear",
-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
-            storeOp: "store",
-          },
-          {
-            view: nextHistory,
-            loadOp: "clear",
-            clearValue: { r: 0, g: 0, b: 0, a: 0 },
-            storeOp: "store",
-          },
-        ],
-      });
+      const pass = encoder.beginRenderPass(
+        wrapPass({
+          label: "SSR Half-Res Bilateral Composite MRT",
+          colorAttachments: [
+            {
+              view: outputView,
+              loadOp: "clear",
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              storeOp: "store",
+            },
+            {
+              view: nextHistory,
+              loadOp: "clear",
+              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+              storeOp: "store",
+            },
+          ],
+        }),
+      );
       pass.setPipeline(state.pipelineCompositeMrt);
       pass.setBindGroup(0, cbg);
       pass.draw(3);
@@ -404,23 +430,25 @@ export function executeSSRTemporalResolve(
   }
 
   if (nextHistory && state.pipelineMrt) {
-    const pass = encoder.beginRenderPass({
-      label: "SSR Temporal Resolve MRT",
-      colorAttachments: [
-        {
-          view: outputView,
-          loadOp: "clear",
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-          storeOp: "store",
-        },
-        {
-          view: nextHistory,
-          loadOp: "clear",
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-          storeOp: "store",
-        },
-      ],
-    });
+    const pass = encoder.beginRenderPass(
+      wrapPass({
+        label: "SSR Temporal Resolve MRT",
+        colorAttachments: [
+          {
+            view: outputView,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+          {
+            view: nextHistory,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+        ],
+      }),
+    );
     pass.setPipeline(state.pipelineMrt);
     pass.setBindGroup(0, bg);
     pass.draw(3);
@@ -430,33 +458,37 @@ export function executeSSRTemporalResolve(
     return true;
   }
 
-  const pass = encoder.beginRenderPass({
-    label: "SSR Temporal Resolve",
-    colorAttachments: [
-      {
-        view: outputView,
-        loadOp: "clear",
-        clearValue: { r: 0, g: 0, b: 0, a: 1 },
-        storeOp: "store",
-      },
-    ],
-  });
-  pass.setPipeline(state.pipeline);
-  pass.setBindGroup(0, bg);
-  pass.draw(3);
-  pass.end();
-  if (nextHistory) {
-    const histPass = encoder.beginRenderPass({
-      label: "SSR Temporal History Write",
+  const pass = encoder.beginRenderPass(
+    wrapPass({
+      label: "SSR Temporal Resolve",
       colorAttachments: [
         {
-          view: nextHistory,
+          view: outputView,
           loadOp: "clear",
           clearValue: { r: 0, g: 0, b: 0, a: 1 },
           storeOp: "store",
         },
       ],
-    });
+    }),
+  );
+  pass.setPipeline(state.pipeline);
+  pass.setBindGroup(0, bg);
+  pass.draw(3);
+  pass.end();
+  if (nextHistory) {
+    const histPass = encoder.beginRenderPass(
+      wrapPass({
+        label: "SSR Temporal History Write",
+        colorAttachments: [
+          {
+            view: nextHistory,
+            loadOp: "clear",
+            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            storeOp: "store",
+          },
+        ],
+      }),
+    );
     histPass.setPipeline(state.pipeline);
     histPass.setBindGroup(0, bg);
     histPass.draw(3);

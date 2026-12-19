@@ -27,6 +27,9 @@ fn cloudDistantDensityAt(
     coverage = clamp(sample.r * cloud.weatherStrength, 0.0, 1.0);
     weather = decodeWeatherChannels(sample.gba, deckTop - deckBottom);
   }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  coverage = cloudRegionalCoverageOverride(worldPos, coverage);
+//>>endif
   let height = clamp(
     (heightFraction - weather.baseShiftFrac) / max(1.0 - weather.baseShiftFrac, 1e-3),
     0.0, 1.0

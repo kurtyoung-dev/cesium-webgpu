@@ -127,18 +127,26 @@ export async function composed({ base = false } = {}) {
   );
 }
 export function caller(engine, { mutate = (s) => s } = {}) {
-  const source = mutate(read(gpu + "WebGPUProceduralCloudRenderer.ts"));
-  const code = ts.transpileModule(
-    ["requestCloudMarchPipeline", "selectCloudMarchPipeline"]
-      .map((n) => functionSource(source, n))
-      .join("\n"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.None,
-      },
+  const renderer = read(gpu + "WebGPUProceduralCloudRenderer.ts");
+  const binding = renderer.match(
+    /const requestCloudMarchPipeline = requestCloudMarchVariant\.bind\([\s\S]*?\);/,
+  );
+  if (!binding) throw Error("missing renderer march binding");
+  const request = functionSource(
+    read(gpu + "WebGPUCloudMarchPipelines.ts"),
+    "requestCloudMarchVariant",
+  );
+  const program = [
+    request,
+    binding[0],
+    functionSource(renderer, "selectCloudMarchPipeline"),
+  ].join("\n");
+  const code = ts.transpileModule(mutate(program), {
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.None,
     },
-  ).outputText;
+  }).outputText;
   const vars = {
     ...engine.recipe,
     ...engine.features,

@@ -4107,9 +4107,20 @@ test("F1 the probe reads the committed bucket from BOTH managers' own seam", () 
   // The shadow strength the lane-B gate reads comes from the ONE published
   // seam, not a consumer's copy.
   assert.match(probe, /_cloudCache\?\.shadowStrength/);
+  // The renderer publishes it while packing, through the column update, which
+  // is a statement of its own (no guard in front of it).
   assert.match(
     readEngine("Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"),
-    /cache\.shadowStrength = eclipseCloudDirectionalFraction\(frameState\);/,
+    /[;}]\s*updateCloudColumns\(\s*context,\s*encoder,\s*frameState,[\s\S]*?\);\s*stages\.endStage\(CloudCpuStage\.PACK\);/,
+  );
+  const columns = readEngine("Renderer/WebGPU/WebGPUCloudGlobeFrame.ts");
+  const columnsBody = columns.slice(
+    columns.indexOf("export function updateCloudColumns("),
+  );
+  assert.match(
+    columnsBody,
+    /^\s*cache\.shadowStrength = eclipseCloudDirectionalFraction\(frameState\);\s*if \(/m,
+    "the column update publishes the strength before its clipmap branch",
   );
 });
 

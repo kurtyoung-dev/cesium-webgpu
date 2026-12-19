@@ -20,15 +20,55 @@ const STORM_LENTICULAR: f32 = 4.0;
 const STORM_PYROCUMULUS: f32 = 5.0;
 const STORM_CONTRAIL: f32 = 6.0;
 
-fn stormBillowNoise(pMeters: vec3<f32>, freq: f32) -> f32 {
-  let s = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, pMeters * freq, 0.0);
+fn stormBillowNoiseLod(pMeters: vec3<f32>, freq: f32, lod: f32) -> f32 {
+  let s = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, pMeters * freq, lod);
   return clamp(s.r * 0.64 + (1.0 - s.g) * 0.36, 0.0, 1.0);
 }
 
-fn evaluateSupercellCbStamp(
-  enu: vec3<f32>,
-  stamp: CloudStormStamp,
-) -> vec4<f32> {
+fn stormBillowNoise(pMeters: vec3<f32>, freq: f32) -> f32 {
+  return stormBillowNoiseLod(pMeters, freq, 0.0);
+}
+
+fn cloudStormNoiseLod(camDistM: f32, freq: f32, texDim: f32) -> f32 {
+  let pxM = max(camDistM - 6000.0, 0.0) * 0.0046;
+  let texM = 1.0 / max(freq * texDim, 1.0e-5);
+  return clamp(log2(max(pxM / texM, 1.0)), 0.0, 2.8);
+}
+
+fn evaluateSupercellVirga(enu: vec3<f32>, stamp: CloudStormStamp, lodShape: f32, lodDetail: f32) -> f32 {
+  let rainStr = stamp.lightningAndFeatures.w;
+  let baseAlt = stamp.altitudes.x;
+  let alt = enu.z;
+  if (rainStr <= 0.001 || alt >= baseAlt + 520.0 || alt < -80.0) { return 0.0; }
+  let coreR = max(stamp.altitudes.w, 2000.0);
+  let shear = stamp.shearAndWind.xy;
+  let fallFrac = clamp((baseAlt - alt) / max(baseAlt, 400.0), 0.0, 1.0);
+  let curveDrift = shear * (0.08 + 0.14 * fallFrac + 0.22 * fallFrac * fallFrac);
+  let shaftOffset = enu.xy - curveDrift;
+  let shearLenRaw = length(shear);
+  let sDir = select(vec2<f32>(1.0, 0.0), shear / max(shearLenRaw, 1.0e-4), shearLenRaw > 1.0);
+  let sPerp = vec2<f32>(-sDir.y, sDir.x);
+  let alongS = dot(shaftOffset, sDir);
+  let acrossS = dot(shaftOffset, sPerp);
+  let alongScale = coreR * (0.86 + 0.36 * fallFrac);
+  let acrossScale = coreR * (0.74 - 0.10 * fallFrac);
+  let rEllip = length(vec2<f32>(alongS / alongScale, acrossS / acrossScale));
+  if (rEllip >= 1.68) { return 0.0; }
+  let streakA = textureSampleLevel(cloudShapeTex, cloudNoiseSampler, vec3<f32>(alongS * 1.6e-4, acrossS * 3.1e-4, alt * 4.5e-5), lodShape);
+  let streakB = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, vec3<f32>(alongS * 3.2e-4, acrossS * 6.4e-4, alt * 6.5e-5), min(lodDetail, 1.0));
+  let rWarped = rEllip - (streakA.r - 0.43) * 0.78 - (streakA.g - 0.50) * 0.38;
+  let radialEnv = 1.0 - smoothstep(0.16, 1.02, rWarped);
+  let macroCurtain = smoothstep(0.39, 0.64, streakA.r * 0.70 + (1.0 - streakA.g) * 0.30);
+  let fineFilaments = smoothstep(0.36, 0.78, (1.0 - streakB.r) * 0.62 + streakB.g * 0.38);
+  let filaments = macroCurtain * (0.24 + 0.76 * fineFilaments);
+  let coreReach = 1.0 - smoothstep(0.15, 0.75, rWarped);
+  let evapFloor = mix(baseAlt * 0.44, 50.0, clamp(coreReach * macroCurtain, 0.0, 1.0));
+  let groundTaper = smoothstep(evapFloor - 240.0, evapFloor + 460.0, alt) * smoothstep(-40.0, 220.0, alt);
+  let baseTaper = 1.0 - smoothstep(baseAlt - 260.0, baseAlt + 520.0, alt);
+  return rainStr * radialEnv * filaments * groundTaper * baseTaper * 0.72;
+}
+
+fn evaluateSupercellCbStamp(enu: vec3<f32>, stamp: CloudStormStamp, camDistM: f32) -> vec4<f32> {
   // Returns vec4(density, overrideWeight, lightningGlow, rainShaftDarken)
   let baseAlt = stamp.altitudes.x;
   let topAlt = stamp.altitudes.y;
@@ -43,9 +83,42 @@ fn evaluateSupercellCbStamp(
   if (alt < -200.0 || alt > topAlt + 1200.0) {
     return vec4<f32>(0.0);
   }
+  // 3-band sheared pre-cull: run Band-1 sub-base virga fast path FIRST (zero-fetch
+  // rotated-ellipse rEllip>=1.68 prevents clipping downwind virga), then intersect
+  // sheared column/shelf rejection with downwind-safe anvil rejection in Band 3.
+  let anvilMinAlt = anvilAlt - 1270.0 - max(stamp.extra.z, 0.0) * 1350.0;
+  let flash = stamp.lightningAndFeatures.x;
+  let shapeDim = f32(max(textureDimensions(cloudShapeTex, 0).x, 1u));
+  let detailDim = f32(max(textureDimensions(cloudDetailTex, 0).x, 1u));
+  let distPref = smoothstep(20000.0, 50000.0, camDistM);
+  let lodMacro = cloudStormNoiseLod(camDistM, 3.4e-5, shapeDim);
+  let lodDetail = cloudStormNoiseLod(camDistM, 6.5e-5, detailDim) + 0.35 * distPref;
+  if (alt <= baseAlt - 300.0 && alt <= anvilMinAlt) {
+    let shaftMask = evaluateSupercellVirga(enu, stamp, lodMacro, lodDetail);
+    let totalDensity = clamp(shaftMask * stamp.northAndIntensity.w * stamp.extra.w, 0.0, 1.0);
+    var glowSub = 0.0;
+    if (flash > 0.01 && totalDensity > 0.015) {
+      let boltCenter = vec3<f32>(stamp.lightningAndFeatures.y, stamp.lightningAndFeatures.z, mix(baseAlt + 1800.0, anvilAlt, 0.55));
+      glowSub = flash * exp(-length(enu - boltCenter) / max(coreR * 1.05, 3200.0)) * 4.5 * stamp.northAndIntensity.w;
+    }
+    return vec4<f32>(totalDensity * 0.145, clamp(totalDensity * 1.25, 0.0, 1.0), glowSub, shaftMask);
+  }
+  let shearLenPre = length(shear);
+  let colHPre = clamp((alt - baseAlt) / max(anvilAlt - baseAlt, 1000.0), 0.0, 1.0);
+  let leanCenterPre = shear * (colHPre * colHPre * 0.42);
+  let dColPre = enu.xy - leanCenterPre;
+  let lowPadPre = select(0.0, max(length(leanCenterPre), select(0.0, shearLenPre * 0.32, alt < baseAlt + 520.0)), alt < baseAlt + 1700.0);
+  let colMaxPre = coreR * 2.15 + lowPadPre;
+  let outCol = dot(dColPre, dColPre) > colMaxPre * colMaxPre;
+  let inAnvilBand = alt > anvilMinAlt;
+  let dAnvilPre = enu.xy - shear * 0.85;
+  let anvMaxPre = anvilR * 1.41;
+  let outAnvil = dot(dAnvilPre, dAnvilPre) > anvMaxPre * anvMaxPre;
+  if (select(outCol, outCol && outAnvil, inAnvilBand)) {
+    return vec4<f32>(0.0);
+  }
+  let lodFine = cloudStormNoiseLod(camDistM, 7.8e-5, shapeDim) + 0.35 * distPref;
 
-  // Slight mesocyclone rotation in the updraft core + seed-rotated 3D NVDF
-  // convective-turbulence / Kelvin-Helmholtz anvil sculpting.
   let cs = cos(spin);
   let sn = sin(spin);
   let rotXY = vec2<f32>(enu.x * cs - enu.y * sn, enu.x * sn + enu.y * cs);
@@ -54,22 +127,9 @@ fn evaluateSupercellCbStamp(
   let ss = sin(seedAng);
   let nvdfXY = vec2<f32>(rotXY.x * sc - rotXY.y * ss, rotXY.x * ss + rotXY.y * sc);
   let nvdf = sampleCloudStormNvdf(vec3<f32>(nvdfXY.x * 3.8e-5, alt * 7.2e-5, nvdfXY.y * 3.8e-5));
-  let noiseMacro = mix(
-    stormBillowNoise(vec3<f32>(rotXY.x, rotXY.y, alt * 0.72), 3.4e-5),
-    nvdf.r * 0.65 + nvdf.g * 0.35,
-    0.58,
-  );
-  let noiseFine = mix(
-    stormBillowNoise(vec3<f32>(enu.x + 1700.0, enu.y - 900.0, alt * 1.05), 7.8e-5),
-    nvdf.g * 0.6 + nvdf.b * 0.4,
-    0.52,
-  );
-  let detailSample = textureSampleLevel(
-    cloudDetailTex,
-    cloudNoiseSampler,
-    vec3<f32>(rotXY.x, rotXY.y, alt * 0.95) * 6.5e-5,
-    0.0,
-  );
+  let noiseMacro = mix(stormBillowNoiseLod(vec3<f32>(rotXY.x, rotXY.y, alt * 0.72), 3.4e-5, lodMacro), nvdf.r * 0.65 + nvdf.g * 0.35, 0.58);
+  let noiseFine = mix(stormBillowNoiseLod(vec3<f32>(enu.x + 1700.0, enu.y - 900.0, alt * 1.05), 7.8e-5, lodFine), nvdf.g * 0.6 + nvdf.b * 0.4, 0.52);
+  let detailSample = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, vec3<f32>(rotXY.x, rotXY.y, alt * 0.95) * 6.5e-5, lodDetail);
   let worleyBillow = mix(1.0 - detailSample.r, nvdf.g, 0.45);
 
   // 1. Towering Cumulonimbus Updraft Column (baseAlt -> anvilAlt) sculpted with
@@ -97,22 +157,33 @@ fn evaluateSupercellCbStamp(
   // 2. Sheared Incus Anvil Canopy (anvilAlt -> topAlt - 800m) stretching downwind.
   let anvilCenter = shear * 0.85;
   let dAnvil = enu.xy - anvilCenter;
-  let shearLen = max(length(shear), 1.0);
-  let sDir = shear / shearLen;
+  let sDir = select(vec2<f32>(1.0, 0.0), shear / max(shearLenPre, 1.0e-4), shearLenPre > 1.0);
   let sPerp = vec2<f32>(-sDir.y, sDir.x);
   let alongA = dot(dAnvil, sDir);
   let acrossA = dot(dAnvil, sPerp);
   let ellipR = length(vec2<f32>(alongA / max(anvilR, 1.0), acrossA / max(anvilR * 0.68, 1.0)));
-  let anvilBottom = anvilAlt - 900.0 + smoothstep(0.32, 1.0, ellipR) * 1450.0;
-  let anvilTop = topAlt - 850.0 - smoothstep(0.42, 1.0, ellipR) * 1150.0;
-  // Mammatus pouches + Kelvin-Helmholtz billows on the downwind anvil overhang.
+  let downWindW = smoothstep(-0.15, 0.55, alongA / max(anvilR, 1.0));
+  var fibratusR = 0.5;
+  if (alt > anvilMinAlt && downWindW > 0.001 && ellipR < 1.48) {
+    let lodFib = cloudStormNoiseLod(camDistM, 2.75e-4, detailDim) + 0.30 * distPref;
+    fibratusR = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, vec3<f32>(alongA * 1.1e-4, acrossA * 2.75e-4, alt * 1.8e-4), lodFib).r;
+  }
+  let anvilEdgeWarp = mix((noiseMacro - 0.5) * 0.30 + (worleyBillow - 0.5) * 0.24, (fibratusR - 0.5) * 0.44 + (noiseMacro - 0.5) * 0.28, downWindW);
+  let ellipWarped = ellipR - anvilEdgeWarp;
+  let anvilBottom = anvilAlt - 950.0 + smoothstep(0.32, 1.0, ellipR) * 1400.0;
+  let anvilTop = topAlt - 1650.0 + (noiseMacro - 0.5) * 1400.0 + (noiseFine - 0.5) * 620.0 - smoothstep(0.38, 1.0, ellipR) * 1100.0;
   let mammatusStr = stamp.extra.z;
-  let mamPouch = smoothstep(0.26, 0.80, mix(worleyBillow, nvdf.b, 0.42)) * mammatusStr * 980.0
-    * smoothstep(0.20, 0.62, ellipR) * (1.0 - smoothstep(0.80, 1.05, ellipR));
-  let anvilVert = smoothstep(anvilBottom - mamPouch, anvilBottom + 850.0, alt)
-    * (1.0 - smoothstep(anvilTop - 750.0, anvilTop + 650.0, alt));
-  let anvilEdge = 1.0 - smoothstep(0.48, 1.06, ellipR - (noiseMacro - 0.5) * 0.44 - (worleyBillow - 0.5) * 0.22);
-  let anvilMask = anvilVert * anvilEdge * (0.60 + 0.48 * noiseMacro);
+  var mamPouch = 0.0;
+  if (mammatusStr > 0.001 && alt > anvilMinAlt && alt < anvilBottom + 600.0 && ellipR > 0.20 && ellipR < 1.04) {
+    let lodMam = cloudStormNoiseLod(camDistM, 2.6e-4, detailDim) + 0.30 * distPref;
+    let mamCell = textureSampleLevel(cloudDetailTex, cloudNoiseSampler, vec3<f32>(enu.x, enu.y, alt * 0.45) * 2.6e-4, lodMam);
+    let mamLobe = smoothstep(0.24, 0.80, (1.0 - mamCell.r) * 0.58 + nvdf.b * 0.42);
+    mamPouch = mamLobe * mammatusStr * 1350.0 * smoothstep(0.20, 0.58, ellipR) * (1.0 - smoothstep(0.76, 1.04, ellipR));
+  }
+  let anvilVert = smoothstep(anvilBottom - mamPouch - 320.0, anvilBottom - mamPouch + 520.0, alt)
+    * (1.0 - smoothstep(anvilTop - 950.0, min(anvilTop + 450.0, topAlt - 190.0), alt));
+  let anvilEdge = 1.0 - smoothstep(0.36, 1.04, ellipWarped);
+  let anvilMask = anvilVert * anvilEdge * (0.54 + 0.50 * noiseMacro);
 
   // 3. Overshooting Top Dome punching through tropopause above the core.
   let dOver = length(enu.xy - shear * 0.42 + billowWarp * 0.65);
@@ -121,37 +192,27 @@ fn evaluateSupercellCbStamp(
     * smoothstep(anvilAlt + 200.0, anvilAlt + 1500.0, alt)
     * (1.0 - smoothstep(topAlt - 600.0, topAlt + 500.0, alt));
 
-  // 4. Arcus Shelf Collar & Rotating Wall Cloud at storm base.
-  let shelfR = length(enu.xy + sDir * (coreR * 0.35) + billowWarp * 0.45);
-  let shelfMask = (1.0 - smoothstep(coreR * 0.55, coreR * 1.55, shelfR))
-    * smoothstep(baseAlt - 550.0, baseAlt + 50.0, alt)
-    * (1.0 - smoothstep(baseAlt + 650.0, baseAlt + 1650.0, alt))
-    * (0.58 + 0.42 * noiseFine);
+  // 4. Ragged turbulent wall-cloud inflow collar (avoids smooth geometric disc).
+  let shelfWarp = vec2<f32>(noiseFine - 0.5, worleyBillow - 0.5) * (coreR * 0.65);
+  let shelfR = length(enu.xy + sDir * (coreR * 0.22) + billowWarp * 0.72 + shelfWarp);
+  let shelfMask = (1.0 - smoothstep(coreR * 0.32, coreR * 1.08, shelfR))
+    * smoothstep(baseAlt - 220.0, baseAlt + 420.0, alt)
+    * (1.0 - smoothstep(baseAlt + 680.0, baseAlt + 1700.0, alt))
+    * clamp(0.32 + 0.85 * worleyBillow * noiseFine, 0.0, 1.0);
 
-  // 5. Dark Rain / Hail Shaft descending from base to ground.
-  let rainStr = stamp.lightningAndFeatures.w;
-  let rShaft = length(enu.xy - shear * 0.12);
-  let shaftMask = rainStr
-    * (1.0 - smoothstep(coreR * 0.18, coreR * 0.85, rShaft))
-    * (1.0 - smoothstep(baseAlt - 250.0, baseAlt + 550.0, alt))
-    * (0.35 + 0.45 * noiseFine) * 0.24;
-
-  let bodyRaw = max(max(colMask * 1.08, anvilMask * 0.92), max(overMask * 1.15, shelfMask * 0.80));
-  let erodeAmt = (1.0 - worleyBillow * 0.55 - noiseFine * 0.45) * mix(0.24, 0.14, smoothstep(anvilAlt - 800.0, anvilAlt + 1200.0, alt));
-  let eroded = clamp((bodyRaw - erodeAmt) * 1.28, 0.0, 1.0);
+  let shaftMask = evaluateSupercellVirga(enu, stamp, lodMacro, lodDetail);
+  let bodyRaw = max(max(colMask * 1.12, anvilMask * 0.94), max(overMask * 1.16, shelfMask * 0.72));
+  let anvilRimW = smoothstep(anvilAlt - 900.0, anvilAlt + 1200.0, alt);
+  let distAnvilSoft = smoothstep(22000.0, 52000.0, camDistM) * anvilRimW;
+  let rimErode = mix(0.22, mix(0.46, 0.34, distAnvilSoft), smoothstep(0.42, 0.96, ellipR));
+  let erodeAmt = (1.0 - worleyBillow * 0.62 - noiseFine * 0.38) * mix(0.38, rimErode, anvilRimW);
+  let eroded = clamp((bodyRaw - erodeAmt) * mix(1.38, 1.18, distAnvilSoft), 0.0, 1.0);
   let totalDensity = clamp(max(eroded, shaftMask) * stamp.northAndIntensity.w * stamp.extra.w, 0.0, 1.0);
 
-  // 6. Internal Volumetric Lightning Glow inside core/anvil.
   var glow = 0.0;
-  let flash = stamp.lightningAndFeatures.x;
   if (flash > 0.01 && totalDensity > 0.015) {
-    let boltCenter = vec3<f32>(
-      stamp.lightningAndFeatures.y,
-      stamp.lightningAndFeatures.z,
-      mix(baseAlt + 1800.0, anvilAlt, 0.55),
-    );
-    let boltDist = length(enu - boltCenter);
-    glow = flash * exp(-boltDist / max(coreR * 1.05, 3200.0)) * 4.5 * stamp.northAndIntensity.w;
+    let boltCenter = vec3<f32>(stamp.lightningAndFeatures.y, stamp.lightningAndFeatures.z, mix(baseAlt + 1800.0, anvilAlt, 0.55));
+    glow = flash * exp(-length(enu - boltCenter) / max(coreR * 1.05, 3200.0)) * 4.5 * stamp.northAndIntensity.w;
   }
 
   // Calibrated optical density (0.14 max) eliminates step-slicing across 15 km shells.
@@ -314,13 +375,15 @@ fn evaluateAllCloudStormStamps(
 ) -> CloudStormStampSample {
   let count = min(cloudStormStamps.header.x, 32u);
   if (count == 0u) {
-    return CloudStormStampSample(0.0, 0.0, 0.0, 0.0);
+    return CloudStormStampSample(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
   }
   let camRel = worldPos - cloud.cameraPosition;
   var dAdd = 0.0;
   var dOver = 0.0;
   var overW = 0.0;
   var glow = 0.0;
+  var rainShaft = 0.0;
+  var supercellBaseDarken = 0.0;
 
   for (var i: u32 = 0u; i < count; i = i + 1u) {
     let st = cloudStormStamps.stamps[i];
@@ -340,7 +403,9 @@ fn evaluateAllCloudStormStamps(
     );
     var res = vec4<f32>(0.0);
     if (stype < STORM_HURRICANE - 0.5) {
-      res = evaluateSupercellCbStamp(enu, st);
+      res = evaluateSupercellCbStamp(enu, st, length(camRel));
+      let underAltW = 1.0 - smoothstep(st.altitudes.x + 1200.0, st.altitudes.z + 600.0, enu.z);
+      supercellBaseDarken = max(supercellBaseDarken, res.y * underAltW);
     } else if (stype < STORM_TORNADO - 0.5) {
       res = evaluateHurricaneStamp(enu, st);
     } else {
@@ -352,8 +417,9 @@ fn evaluateAllCloudStormStamps(
       dOver = res.x;
     }
     glow = max(glow, res.z);
+    rainShaft = max(rainShaft, res.w);
   }
-  return CloudStormStampSample(dAdd, dOver, overW, glow);
+  return CloudStormStampSample(dAdd, dOver, overW, glow, rainShaft, supercellBaseDarken);
 }
 
 // -----------------------------------------------------------------------------

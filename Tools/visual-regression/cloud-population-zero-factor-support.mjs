@@ -151,8 +151,11 @@ export function densityRuntime(text, typed, { curl = 0 } = {}) {
       genusErosionHeightWeight: () => 0.7,
     },
   };
+  // The orbital erosion fade reads the satellite weight, compiled from the
+  // same source (off the clipmap: smoothstep of the camera height).
   const f = runtime(variant(densitySource, typed), g, [
     "cloudDensityFromMacro",
+    "cloudSatelliteWeight",
   ]);
   const dfm = f.cloudDensityFromMacro;
   f.cloudDensityFromMacro = (...args) => {

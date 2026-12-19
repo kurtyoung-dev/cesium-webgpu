@@ -1698,8 +1698,8 @@ export const ShaderDefineExt = Object.freeze({
   CLOUD_SINGLE_DECK_PREVIEW: extDefineBit(19),
   /**
    * Selects the proven baked planet-domain RTE startup preview with no requested
-   * weather source. CloudRealizedPreviewDensity/View/Shadow.wgsl retain its
-   * view, mask and cast-shadow equations; other recipes remain ordinary.
+   * weather source. CloudRealizedPreviewDensity/View/Shadow.wgsl specialize
+   * density, orbital relief and shadows around the shared march.
    */
   CLOUD_REALIZED_PREVIEW: extDefineBit(20),
   /** Selects the baked planet-domain, single-deck RTE march with straight light sampling in ProceduralClouds.wgsl. */
@@ -1768,8 +1768,8 @@ export const ShaderDefineExt = Object.freeze({
    */
   SHADER_F16: extDefineBit(30),
   /**
-   * Direct non-MSAA Reverse-Z depth linearization in `ProceduralClouds.wgsl`,
-   * `CloudRealizedPreviewView.wgsl`, and `CloudPopulationMarch.wgsl`
+   * Direct non-MSAA Reverse-Z depth linearization in `ProceduralClouds.wgsl`
+   * and `CloudPopulationMarch.wgsl`
    * (`WebGPUCloudMarchRecipe.ts`), sampling `_depthSampleableView` directly
    * without allocating `_cloudDepthTexture` or running a pre-pass.
    */
@@ -1905,6 +1905,13 @@ export const ShaderDefineExt2 = Object.freeze({
    * resolve on interactive temporal cloud tiers (4x fewer primary rays/frame).
    */
   CLOUD_CHECKERBOARD_MARCH: ext2DefineBit(12),
+  /**
+   * Folds planet density, high precision and one deck for matching baked
+   * checkerboard frames. Lighting, weather and morphology stay independent.
+   */
+  CLOUD_SINGLE_PLANET: ext2DefineBit(13),
+  /** Single-planet view with full column lighting and no local storm stamps. */
+  CLOUD_RESOLVED_COLUMN: ext2DefineBit(14),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt2)) {

@@ -24,10 +24,6 @@ const CELESTIAL_FLAG_CLASSIFICATION = Object.freeze({
     scope: "audit-gate",
     gate: "enableSunLight",
   },
-  "lighting.enableMoonLight": {
-    scope: "audit-gate",
-    gate: "enableMoonLight",
-  },
   "lighting.enableMoonPhase": {
     scope: "audit-gate",
     gate: "enableMoonPhase",
@@ -155,17 +151,93 @@ const AUDIT_GATES = Object.freeze([
   },
   {
     flag: "enableMoonLight",
-    discoveryKey: "lighting.enableMoonLight",
-    kind: "UNWIRED",
-    noConsumerCensus: true,
+    // lunarLightStrength returns 0 unless the flag is true, so a missing switch
+    // is off. Its consumers (clouds, the scattering-table sky, the ocean
+    // reflection probe) are WebGPU-only; volumetric fog's moon term does not
+    // read it. The flag ships OFF, so the literal census does not discover it
+    // and the implication's antecedent is false; a page that sets it (the
+    // eclipse explorer does) gets moonlight on WebGPU only.
+    kind: "WEBGPU-ONLY-MOONLIGHT",
+    shippedDefault: {
+      on: false,
+      description: "OFF: lighting.enableMoonLight defaults false",
+      evidence: [evidence(ATMOSPHERIC_CONDITIONS, "enableMoonLight: false,")],
+    },
     evidence: [
-      evidence(ATMOSPHERIC_CONDITIONS, "enableMoonLight: true,"),
       evidence(
         "packages/sandcastle/gallery/eclipse-explorer/main.js",
         "enableMoonLight: true,",
       ),
     ],
-    chains: [],
+    chains: [
+      {
+        name: "incident moonlight on the volumetric cloud deck",
+        resolvedQuantity:
+          "lunarLightStrength (0 unless lighting.enableMoonLight === true) -> CloudUniforms.moonStrength (slot 95)",
+        chain:
+          "AtmosphericConditions.lighting -> WebGPULunarLighting.lunarLightStrength -> WebGPUCloudFrameUniformPacker -> CloudLightingAndTransport.wgsl",
+        contribution: "additive",
+        plumbing: [
+          evidence(
+            "packages/engine/Source/Renderer/WebGPU/WebGPULunarLighting.ts",
+            "lighting?.enableMoonLight !== true ||",
+          ),
+          evidence(
+            "packages/engine/Source/Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
+            "const moonStrength = lunarLightStrength(frameState);",
+            "data[offset++] = moonStrength; // 95 incident lunar light",
+          ),
+        ],
+        wgslConsumers: [
+          evidence(
+            "packages/engine/Source/Shaders/WebGPU/Environment/CloudLightingAndTransport.wgsl",
+            "let scale = cloud.moonStrength * visible * night * (1.0 - orbit) *",
+          ),
+        ],
+        glslConsumers: [],
+      },
+      {
+        name: "moonlight added to the solar sky-view lookup",
+        resolvedQuantity:
+          "solarSkyView && lunarSkyEnabled ? lunarLightStrength : 0 -> SkyAtmosphere moonControl.z (slot 114)",
+        chain:
+          "AtmosphericConditions.lighting -> WebGPULunarLighting.packSkyMoonlight -> WebGPUSkyAtmosphereRenderer -> SkyAtmosphere.wgsl skyViewMoonlight",
+        contribution: "additive",
+        plumbing: [
+          evidence(
+            "packages/engine/Source/Renderer/WebGPU/WebGPULunarLighting.ts",
+            "solarSkyView && lunarSkyEnabled(frame) ? lunarLightStrength(frame) : 0;",
+          ),
+          evidence(
+            "packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js",
+            "useSkyViewLut && dynamicLighting === 2,",
+          ),
+        ],
+        wgslConsumers: [
+          evidence(
+            "packages/engine/Source/Shaders/WebGPU/Environment/SkyAtmosphere.wgsl",
+            "return u.moonControl.z * night * smoothstep(-0.00465, 0.05, elevation);",
+          ),
+        ],
+        glslConsumers: [],
+      },
+      {
+        name: "incident moonlight packed for the ocean sky probe",
+        resolvedQuantity:
+          "lunarLightStrength -> the probe's lunar availability (WGSL consumers not traced in this table)",
+        chain:
+          "AtmosphericConditions.lighting -> WebGPULunarLighting.lunarLightStrength -> WebGPUOceanReflectionProbe",
+        plumbing: [],
+        cpuConsumers: [
+          evidence(
+            "packages/engine/Source/Renderer/WebGPU/WebGPUOceanReflectionProbe.ts",
+            "const strength = Math.min(1, lunarLightStrength(frameState) / 0.05);",
+          ),
+        ],
+        wgslConsumers: [],
+        glslConsumers: [],
+      },
+    ],
   },
   {
     flag: "enableMoonPhase",
@@ -561,7 +633,7 @@ const AUDIT_GATES = Object.freeze([
         wgslConsumers: [
           evidence(
             "packages/engine/Source/Shaders/WebGPU/Environment/Moon.wgsl",
-            "out.color = vec4<f32>(hitColor.rgb * u.extinction + u.inscatter, 1.0);",
+            "let baseOut = hitColor.rgb * u.extinction + u.inscatter;",
           ),
         ],
         glslConsumers: [
@@ -1402,6 +1474,16 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
     gate: "enableDualLightAtmosphere",
   },
   {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPULunarLighting.ts",
+    identifier: "enableDualLightAtmosphere",
+    count: 1,
+    scope: "audit-gate",
+    gate: "enableDualLightAtmosphere",
+    reason:
+      "lunarSkyEnabled(): a live read that gates the Moon sky-view bake (moonSkyViewCosine), the sky's packed moonlight strength (packSkyMoonlight slot 114) and the ocean sky probe's lunar lane (u[33]); the gate row above still describes only the dormant LUT and inline branches",
+  },
+  {
     relativePath: "packages/engine/Source/Scene/EclipseGlobeShadow.js",
     identifier: "enableEclipse",
     count: 1,
@@ -1965,7 +2047,7 @@ function printAuditReport(state) {
 
 test("discovery classifies every default-true celestial flag in both leaves", () => {
   const state = buildAuditState();
-  assert.equal(state.discovered.length, 22, "the literal census must stay 22");
+  assert.equal(state.discovered.length, 21, "the literal census must stay 21");
   assert.ok(
     state.discovered.some((entry) => entry.leaf === "lighting"),
     "buildLighting discovery must not be empty",
@@ -1989,7 +2071,7 @@ test("discovery classifies every default-true celestial flag in both leaves", ()
   const discoveredGates = AUDIT_GATES.filter(
     (gate) => gate.discoveryKey !== undefined,
   );
-  assert.equal(discoveredGates.length, 22, "all 22 flags need gate rows");
+  assert.equal(discoveredGates.length, 21, "all 21 flags need gate rows");
   assert.deepEqual(
     [...auditedClassifications].sort(),
     discoveredGates.map((gate) => gate.flag).sort(),
