@@ -1771,7 +1771,7 @@ The seat's reading (not the maintainer's words):
    do. Batch 1752 applies it once a frame, where the strength is uploaded; the test for each cloud sample is a row of
    its own, because it changes cloud shader text.
 
-## Maintainer rulings of 2026-12-19 (R-2026-12-19-M1, -M2)
+## Maintainer rulings of 2026-12-19 (R-2026-12-19-M1 to -M5)
 
 Typed by the maintainer in the seat session on Saturday 2026-12-19, under the same conventions as the section above.
 
@@ -1800,3 +1800,45 @@ The seat's reading (not the maintainer's words):
 2. The result is a ranked list of candidates in the seat's record and in the post-landing plan. A candidate becomes
    a tracker row when its own lines in our tree have been re-read at the tip, and a lane when it is scheduled.
 3. Codex makes its own comparison; the two lists are merged when both exist.
+
+### R-2026-12-19-M3 (maintainer, 2026-12-19 07:01 EST, quoted): cloud shaders may be reordered where the benefit is proven
+
+The seat had reported that Batch 1751 made the cloud pass about 62 % dearer on the quiet machine, and that the text
+of a cloud shader may not change without the maintainer's word (R-2026-12-18-M6 was for Batch 1751 only). The
+maintainer, verbatim: "You can reorder cloud shaders if you can prove why it would be a benefit"
+
+The seat's reading (not the maintainer's words):
+
+1. Cloud WGSL may be restructured (a computation hoisted, a branch put back, a block moved) when the benefit is
+   measured: the pass's GPU time before and after on the cells the change touches, and the pictures shown unchanged
+   or the difference stated.
+2. A landing that carries such a reorder records the cloud shader hash fixtures it moves again and says so in its
+   report. This item is the seat's inference; the maintainer has not said it.
+3. A change to what the clouds compute is not a reorder. It goes to the maintainer with its measured difference.
+4. Not used yet. The measurements of 2026-12-19 (`NEW-CLOUD-WIND-OFFSET-PER-SAMPLE-COST` in `DEFERRED_WORK.md`)
+   found no exact reorder that recovers the cost; the form that would recover it moves sample coordinates at second
+   order, so it waits for the maintainer.
+
+### R-2026-12-19-M4 (maintainer, 2026-12-19 07:02 EST, quoted): the temp folder is to be clean
+
+"Temp folders clean, for this is there anything still useful in the temp folder?"
+
+The seat's reading (not the maintainer's words):
+
+1. The seat listed what the temp root held and found nothing of use in it: nine scratch folders of one spec
+   (9.73 GB in 458 files, the newest of 2026-12-18 02:32) and thirteen empty folders of another.
+2. Those 22 folders were removed by a positive list at 07:06:53 EST, none refused. Folders of other programs, of this
+   session and of the lane temp root were left where they were.
+3. The word covers that removal and the seat's ordinary sweep after a push; it is not a standing licence to delete.
+
+### R-2026-12-19-M5 (maintainer, 2026-12-19 07:56 EST, quoted): pause after Batch 1753 lands, for a restart
+
+"Okay lets plan to pause after this batch lands. We will stop for a restart"
+
+The seat's reading (not the maintainer's words):
+
+1. Batch 1753 lands, and then the seat stops: nothing running, the machine slot free, the landing clone and the seat
+   worktree clean on main and pushed, the sweep after the push run, and the seat's record saying where to resume.
+2. The agents of the session cannot be continued after a restart; what they found is in their reports on disk.
+3. Nothing new is started before the restart. The cloud cost of M3 is put to the maintainer as a decision and is
+   taken up after it.
