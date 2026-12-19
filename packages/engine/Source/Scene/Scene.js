@@ -1532,7 +1532,13 @@ class Scene {
      * than 25 m, or when the sun direction or vertical exaggeration changes;
      * the saving comes mostly while the camera is still. What remains while
      * the option is on: a shadow caster that moves inside the far cascades
-     * updates its shadow up to three frames late. The two near cascades are
+     * updates its shadow up to three frames late. With
+     * {@link Scene#requestRenderMode} on, the scene renders up to six more
+     * frames after a requested one so the far cascades catch up, then comes
+     * to rest; a far shadow can then still be behind until the next render,
+     * by up to three frames' motion of a caster that moved on each of those
+     * frames, or by a change made while they ran that leaves the caster's
+     * bounding sphere where it was. The two near cascades are
      * redrawn every frame. Takes effect only while
      * {@link Scene#useCascadedShadowMaps} is true. WebGL ignores this option.
      *

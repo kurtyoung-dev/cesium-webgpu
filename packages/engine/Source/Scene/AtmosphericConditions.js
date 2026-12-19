@@ -105,10 +105,14 @@ class AtmosphericConditions {
    *
    * `enableSunLight`, `enableMoonLight`, `enableMoonPhase` and
    * `enableEarthshine` gate the basic light contributions. `enableMoonLight`
-   * defaults off: it gates incident moonlight on volumetric clouds, on the
+   * defaults on: it gates incident moonlight on volumetric clouds, on the
    * scattering-table sky and in the ocean reflection probe, all of them WebGPU
    * consumers with no WebGL counterpart; volumetric fog's moon term does not
-   * read it. The moon-appearance
+   * read it. The strength of that moonlight is `moonIntensity` at full Moon
+   * and follows the Moon's brightness with phase
+   * (`Scene/MoonPhaseBrightness.ts`): about a tenth of full at half-lit, none
+   * at new Moon, and the full value at every phase while `enableMoonPhase` is
+   * off. The moon-appearance
    * toggles `enableLunarBRDF`, `enableOppositionSurge`, `enableMoonSkyWash` and
    * `enableLunarNormalMap` all default on and are implemented on both backends.
    * `enableEclipse` (default on, both backends) gates whether consumers apply
@@ -489,7 +493,7 @@ function buildLighting(globe) {
   // 90 deg the multiplier is exactly 1.0.
   const leaf = {
     enableSunLight: true,
-    enableMoonLight: false,
+    enableMoonLight: true,
     enableMoonPhase: true,
     enableEarthshine: true,
     enableEarthshinePhase: true,

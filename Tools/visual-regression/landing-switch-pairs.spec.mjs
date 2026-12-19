@@ -1,5 +1,5 @@
 // landing-switch-pairs.spec.mjs - the switch-pair cells E-SW-<group>, their switch dials read back from the engine, the instrument verdict and the OFF-beside-ON pair manifest.
-// @purpose Node spec for lib/landing-switch-dials.mjs, lib/landing-switch-cells.mjs and lib/landing-switch-pairs.mjs as the real probe runs them on the fake browser: one table of cases (every switch cell on a tree with the switch, without it, with a switch that does not take the value, and with an engine that does not start at the default; a pair of pages naming one capture file; two switch cells in one run; a run with no switch cell) and one loop; each switch dial's row carries the value the engine holds, a tree without the switch reads present false and the page is NOT RUN, a dial that reads back the default after being set and an off page that does not read the default FAIL the instrument verdict, the pair manifest pairs each cell's off page with its own on page per renderer, and a run without a switch cell writes no pair manifest; plus the negative controls: every cell that existed before is unchanged (pinned fingerprint of its entry, pages, plan and replay keys), each off page stages its rig alone (same replay key), and the ordinary manifest builder writes the bytes it wrote before (pinned digest).
+// @purpose Node spec for lib/landing-switch-dials.mjs, lib/landing-switch-cells.mjs and lib/landing-switch-pairs.mjs as the real probe runs them on the fake browser: one table of cases (every switch cell on a tree with the switch, without it, with a switch that does not take the value, and with an engine that does not start at the default; a pair of pages naming one capture file; two switch cells in one run; a run with no switch cell) and one loop; each switch dial's row carries the value the engine holds, a tree without the switch reads present false and the page is NOT RUN, a dial that reads back the default after being set and an off page that does not read the default FAIL the instrument verdict, a cell whose off page sets the off value itself passes on an engine that starts at the ON value and fails on one that holds it, a numbered switch's cell reads back the mode it asked for, the pair manifest pairs each cell's off page with its own on page per renderer, and a run without a switch cell writes no pair manifest; the dial table's own rules (a numbered dial takes its listed values alone, a group's cells are named after it and draw distinct pairs); the cells that set both pages and the one that declares `expect: "within-band"`, each by name; the within-band verdict on real PNGs through the variant-control metric (FAIL when the on page differs from the off page by more pixels than the off page differs from itself between runs, PASS inside that band or at 0, NOT RUN on one run with differing pages and on a page that was not run, no verdict for a cell without the field), with an inertness mutant of the band comparison; plus the negative controls: every cell that existed before is unchanged (pinned fingerprint of its entry, pages, plan and replay keys), each off page stages its rig alone (same replay key), and the ordinary manifest builder writes the bytes it wrote before (pinned digest).
 // @status ACTIVE
 //
 // The fake page holds engine objects only: the switch dials' init script and
@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test, { after, before } from "node:test";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
@@ -27,21 +28,30 @@ import {
   planLandingCells,
   rigForPage,
 } from "./lib/landing-cell-table.mjs";
+import { importMutated } from "./lib/import-mutated.mjs";
 import {
   SWITCH_CELLS,
   SWITCH_CELL_NAMES,
+  SWITCH_EXPECT,
   SWITCH_GROUPS_WITHOUT_CELL,
+  switchCellSetsOff,
+  switchDialOfCell,
+  switchExpectationVerdicts,
 } from "./lib/landing-switch-cells.mjs";
 import {
   SWITCH_DIALS,
   SWITCH_DIAL_PHASES,
   switchDialPayload,
+  switchDialViolations,
+  switchDialsOfRig,
 } from "./lib/landing-switch-dials.mjs";
 import {
   SWITCH_PAIR_IMAGE_DIR,
   SWITCH_PAIR_MANIFEST_FILE,
   switchInstrumentVerdicts,
 } from "./lib/landing-switch-pairs.mjs";
+import { variantControlComparisons } from "./lib/metrics/landing-variant-control.mjs";
+import { PROBE_EXIT_CODES, exitCodeForOutcome } from "./lib/probe-refusal.mjs";
 import { loadRigs, replayKeyFor } from "./lib/rig-registry.mjs";
 
 let tempRoot;
@@ -64,10 +74,12 @@ const rigsById = new Map(rigs.map((rig) => [rig.id, rig]));
  * The engine objects a page holds for `dials` (name -> tree): `with` holds
  * the switch at its default and takes what is set; `without` lacks the
  * property; `stuck` holds the default and ignores what is set; `not-default`
- * starts at the ON value. An options-bag switch on `with` holds its witness
- * and no key; on `without` it lacks the witness.
+ * starts at the ON value; `stuck-on` holds the ON value and ignores what is
+ * set. An options-bag switch on `with` holds its witness and no key; on
+ * `without` it lacks the witness. `onValues` names the ON value of a dial
+ * whose cell sets another than the dial row's own.
  */
-function engineWorld(dials) {
+function engineWorld(dials, onValues = {}) {
   const scene = { frameState: { frameNumber: 0 } };
   const namespace = {};
   for (const [name, tree] of Object.entries(dials)) {
@@ -93,9 +105,10 @@ function engineWorld(dials) {
         continue;
       }
     }
-    let value = tree === "not-default" ? spec.on : spec.off;
+    const on = Object.hasOwn(onValues, name) ? onValues[name] : spec.on;
+    let value = tree === "not-default" || tree === "stuck-on" ? on : spec.off;
     const take = (next) => {
-      if (tree !== "stuck") {
+      if (tree !== "stuck" && tree !== "stuck-on") {
         value = next;
       }
     };
@@ -121,9 +134,9 @@ const greyPng = (value) =>
   Buffer.from(encodeRgbaPng(new Uint8Array(64).fill(value % 256), 4, 4));
 
 /** Run the probe on `cells` with an engine of `dials` per page. */
-function runCells(name, cells, dials, extra = []) {
+function runCells(name, cells, dials, extra = [], onValues = {}) {
   return p14Run(name, ["--cells", cells.join(","), ...extra], {
-    readerWorld: () => engineWorld(dials),
+    readerWorld: () => engineWorld(dials, onValues),
     onPageLoad: assignViewer,
     screenshotFor: ({ pageIndex }) => greyPng(40 + pageIndex * 7),
   });
@@ -152,6 +165,7 @@ function observeCell(run, cell, outDir) {
     const on = ofCell.find((p) => p.renderer === renderer && p.page === "on");
     const off = ofCell.find((p) => p.renderer === renderer && p.page === "off");
     const row = on.stage?.dials?.[dial];
+    const offRow = off.stage?.dials?.[dial];
     const read = off.switchRead?.[dial];
     const rig = manifest?.rigs.find((entry) => entry.id === `${cell}:on`);
     const slots = rig?.cells?.[renderer];
@@ -163,6 +177,11 @@ function observeCell(run, cell, outDir) {
       setAt: row?.setAt ?? null,
       offPresent: read?.present,
       offObserved: read?.observed ?? "absent",
+      // What the off page's own dial did, for a cell that sets both pages.
+      offSet: offRow
+        ? { applied: offRow.applied, observed: offRow.observed ?? "absent" }
+        : "no dial",
+      offNotRun: off.notRun !== null,
       instrument: instrumentOf(
         run.verdicts.find(
           (v) => v.id === `${cell}:${renderer}:run0:switch-instrument`,
@@ -171,7 +190,11 @@ function observeCell(run, cell, outDir) {
       pair: slots
         ? {
             before:
-              slots.BEFORE.sha256 === off.capture?.sha256 ? "own off" : "other",
+              slots.BEFORE.state !== CELL_STATES.MEASURED
+                ? slots.BEFORE.state
+                : slots.BEFORE.sha256 === off.capture?.sha256
+                  ? "own off"
+                  : "other",
             after: slots.AFTER.state,
             afterIsOn:
               slots.AFTER.state === CELL_STATES.MEASURED
@@ -193,6 +216,10 @@ function expectFor(cell, tree) {
     return { missingDial: dial };
   }
   const spec = SWITCH_DIALS[dial];
+  // The value this cell's on page sets (a numbered switch's mode), and whether
+  // its off page sets the off value itself.
+  const { on: onValue } = switchDialOfCell(SWITCH_CELLS[cell]);
+  const setsOff = switchCellSetsOff(SWITCH_CELLS[cell]);
   const set =
     spec.phase === SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME
       ? "viewer-assigned"
@@ -207,15 +234,20 @@ function expectFor(cell, tree) {
     after: CELL_STATES.UNMEASURED,
     afterIsOn: null,
   };
+  // An off page that sets the off value reads it back as applied wherever the
+  // engine takes it or already holds it.
+  const offTaken = setsOff ? { applied: true, observed: spec.off } : "no dial";
   const one = {
     with: {
       onPresent: true,
       onApplied: true,
-      onObserved: spec.on,
+      onObserved: onValue,
       onNotRun: false,
       setAt: set,
       offPresent: true,
       offObserved: spec.off,
+      offSet: offTaken,
+      offNotRun: false,
       instrument: "PASS",
       pair: measured,
     },
@@ -227,8 +259,11 @@ function expectFor(cell, tree) {
       setAt: null,
       offPresent: false,
       offObserved: "absent",
+      // An off page that sets the switch is NOT RUN on a tree without it too.
+      offSet: setsOff ? { applied: false, observed: "absent" } : "no dial",
+      offNotRun: setsOff,
       instrument: "NOT RUN",
-      pair: notRun,
+      pair: setsOff ? { ...notRun, before: CELL_STATES.UNMEASURED } : notRun,
     },
     stuck: {
       onPresent: true,
@@ -238,19 +273,41 @@ function expectFor(cell, tree) {
       setAt: set,
       offPresent: true,
       offObserved: spec.off,
+      offSet: offTaken,
+      offNotRun: false,
       instrument: "FAIL",
       pair: notRun,
     },
+    // An engine that starts at the ON value: an off page that sets nothing
+    // holds it (the instrument fails); an off page that sets the off value
+    // does not depend on where the engine starts.
     "not-default": {
       onPresent: true,
       onApplied: true,
-      onObserved: spec.on,
+      onObserved: onValue,
       onNotRun: false,
       setAt: set,
       offPresent: true,
-      offObserved: spec.on,
-      instrument: "FAIL",
+      offObserved: setsOff ? spec.off : onValue,
+      offSet: offTaken,
+      offNotRun: false,
+      instrument: setsOff ? "PASS" : "FAIL",
       pair: measured,
+    },
+    // An engine that holds the ON value whatever is set (only a cell whose
+    // off page sets the switch can tell it from `not-default`).
+    "stuck-on": {
+      onPresent: true,
+      onApplied: true,
+      onObserved: onValue,
+      onNotRun: false,
+      setAt: set,
+      offPresent: true,
+      offObserved: onValue,
+      offSet: { applied: false, observed: onValue },
+      offNotRun: true,
+      instrument: "FAIL",
+      pair: { ...measured, before: CELL_STATES.UNMEASURED },
     },
   }[tree];
   const renderers = planLandingCells({ cells: cell }, rigsById)
@@ -291,19 +348,49 @@ function pagePair({ onPath, offPath }) {
 
 const TREES = ["with", "without", "stuck", "not-default"];
 
+/** The trees a cell is run on: `stuck-on` only where the off page sets. */
+const treesOf = (cell) => [
+  ...TREES,
+  ...(switchCellSetsOff(SWITCH_CELLS[cell]) ? ["stuck-on"] : []),
+];
+
+/**
+ * The engine a cell's pages hold on a tree: the cell's own switch as the tree
+ * has it, and every switch dial the cell's rig itself carries (the scene the
+ * pair is drawn in) on a tree with it.
+ */
+function worldOfCell(cell, tree) {
+  const entry = SWITCH_CELLS[cell];
+  const rigDials = switchDialsOfRig(rigsById.get(entry.rig));
+  return {
+    dials: {
+      ...Object.fromEntries(
+        Object.keys(rigDials).map((name) => [name, "with"]),
+      ),
+      [entry.switchDial]: tree,
+    },
+    onValues: { [entry.switchDial]: switchDialOfCell(entry)?.on },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The class: a switch pair's dial, read-back, instrument verdict and pairing
 // ---------------------------------------------------------------------------
 
 const CASES = [
   ...SWITCH_CELL_NAMES.flatMap((cell) =>
-    TREES.map((tree) => ({
+    treesOf(cell).map((tree) => ({
       name: `${cell} on a tree ${tree} the switch`,
       observe: async () => {
         const name = `${cell}-${tree}`;
-        const run = await runCells(name, [cell], {
-          [SWITCH_CELLS[cell].switchDial]: tree,
-        });
+        const world = worldOfCell(cell, tree);
+        const run = await runCells(
+          name,
+          [cell],
+          world.dials,
+          [],
+          world.onValues,
+        );
         return observeCell(run, cell, path.join(tempRoot, name, "out"));
       },
       expect: expectFor(cell, tree),
@@ -476,7 +563,7 @@ test("every cell that existed before is unchanged: entry, pages, plan and replay
   assert.equal(digest, EXISTING_CELLS_FINGERPRINT);
 });
 
-test("each switch cell: off stages its rig alone, on differs by its dial alone, on the dial's renderers, off by default", () => {
+test("each switch cell: off stages its rig alone or with the dial at its off value, on differs by its dial alone, on the dial's renderers, off by default", () => {
   for (const cell of SWITCH_CELL_NAMES) {
     const entry = LANDING_CELLS[cell];
     const spec = SWITCH_DIALS[entry.switchDial];
@@ -485,16 +572,41 @@ test("each switch cell: off stages its rig alone, on differs by its dial alone, 
     assert.ok(!DEFAULT_CELLS.includes(cell), `${cell} is not a default cell`);
     assert.equal(entry.controlPage, "off");
     assert.deepEqual(pagesOfCell(entry), ["off", "on"]);
+    const { dials: rigDials, ...rigRest } = rig;
+    assert.ok(
+      !Object.hasOwn(rigDials ?? {}, entry.switchDial),
+      `${cell}: the rig does not carry the cell's own dial`,
+    );
     const off = rigForPage(rig, { cell, page: "off" });
-    assert.equal(replayKeyFor(off), replayKeyFor(rig), `${cell}: off key`);
+    if (switchCellSetsOff(entry)) {
+      // A cell that sets both pages: off is the rig with the dial at its off
+      // value and nothing else.
+      const { dials: offDials, ...offRest } = off;
+      assert.deepEqual(offRest, rigRest, `${cell}: off keeps the rig`);
+      assert.deepEqual(offDials, {
+        ...(rigDials ?? {}),
+        [entry.switchDial]: spec.off,
+      });
+    } else {
+      assert.equal(replayKeyFor(off), replayKeyFor(rig), `${cell}: off key`);
+    }
     const on = rigForPage(rig, { cell, page: "on" });
     const { dials: onDials, ...onRest } = on;
-    const { dials: rigDials, ...rigRest } = rig;
+    const onValue = switchDialOfCell(entry).on;
     assert.deepEqual(onRest, rigRest, `${cell}: on keeps the rig`);
     assert.deepEqual(onDials, {
       ...(rigDials ?? {}),
-      [entry.switchDial]: spec.on,
+      [entry.switchDial]: onValue,
     });
+    assert.ok(
+      !Object.is(onValue, spec.off),
+      `${cell}: on is not the off value`,
+    );
+    assert.deepEqual(
+      switchDialViolations({ [entry.switchDial]: onValue }),
+      [],
+      `${cell}: the dial takes the on value`,
+    );
     const renderers = [
       ...new Set(
         planLandingCells({ cells: cell }, rigsById).map((e) => e.renderer),
@@ -572,14 +684,99 @@ test("every switch group of the two tables has a cell or a stated reason, never 
     // The shadow map and the cascaded shadow maps.
     "shadow-map",
     "csm",
+    // The moonlight, the shorebreak ribbons, the river flow raster, the cloud
+    // wind-tensor overlay and the aurora.
+    "moonlight",
+    "shorebreak-ribbons",
+    "river-flow-raster",
+    "cloud-debug-wind-tensor",
+    "aurora",
   ];
-  const withCell = SWITCH_CELL_NAMES.map(
-    (cell) => SWITCH_CELLS[cell].switchGroup,
-  );
+  const withCell = [
+    ...new Set(SWITCH_CELL_NAMES.map((cell) => SWITCH_CELLS[cell].switchGroup)),
+  ];
   const without = Object.keys(SWITCH_GROUPS_WITHOUT_CELL);
   assert.deepEqual([...withCell, ...without].sort(), [...groups].sort());
+  // A group's first cell is E-SW-<group>; a further cell of the group is
+  // E-SW-<group>-<what differs>, and no two cells of a group draw one pair.
+  for (const group of withCell) {
+    const cells = SWITCH_CELL_NAMES.filter(
+      (cell) => SWITCH_CELLS[cell].switchGroup === group,
+    );
+    assert.equal(cells[0], `E-SW-${group}`, `${group}: its first cell`);
+    for (const cell of cells.slice(1)) {
+      assert.ok(
+        cell.startsWith(`E-SW-${group}-`),
+        `${cell}: named after its group ${group}`,
+      );
+    }
+    const pairs = cells.map((cell) =>
+      stableStringify({
+        rig: SWITCH_CELLS[cell].rig,
+        variants: SWITCH_CELLS[cell].variants,
+      }),
+    );
+    assert.equal(new Set(pairs).size, cells.length, `${group}: distinct pairs`);
+  }
+  // No cell's name can be read as another group's.
   for (const cell of SWITCH_CELL_NAMES) {
-    assert.equal(cell, `E-SW-${SWITCH_CELLS[cell].switchGroup}`);
+    const readAs = groups.filter(
+      (group) => cell === `E-SW-${group}` || cell.startsWith(`E-SW-${group}-`),
+    );
+    assert.deepEqual(readAs, [SWITCH_CELLS[cell].switchGroup], cell);
+  }
+});
+
+test("a numbered switch dial takes its listed values and nothing else, a boolean dial booleans alone", () => {
+  const numbered = Object.entries(SWITCH_DIALS).filter(
+    ([, spec]) => spec.values !== undefined,
+  );
+  assert.ok(numbered.length > 0, "the table has a numbered dial");
+  for (const [name, spec] of numbered) {
+    assert.ok(spec.values.includes(spec.on), `${name}: on is a value`);
+    assert.ok(spec.values.includes(spec.off), `${name}: off is a value`);
+    assert.ok(!Object.is(spec.on, spec.off), `${name}: on is not off`);
+    for (const value of spec.values) {
+      assert.deepEqual(switchDialViolations({ [name]: value }), []);
+    }
+    for (const bad of [true, false, -1, 1.5, 99, "1", null]) {
+      if (!spec.values.includes(bad)) {
+        assert.equal(
+          switchDialViolations({ [name]: bad }).length,
+          1,
+          `${name} refuses ${JSON.stringify(bad)}`,
+        );
+      }
+    }
+  }
+  for (const [name, spec] of Object.entries(SWITCH_DIALS)) {
+    if (spec.values === undefined) {
+      assert.deepEqual(switchDialViolations({ [name]: true }), []);
+      assert.deepEqual(switchDialViolations({ [name]: false }), []);
+      assert.equal(switchDialViolations({ [name]: 1 }).length, 1, name);
+    }
+  }
+});
+
+test("a cell that sets both pages asks each page for a value its dial takes, and its off page for the off value", () => {
+  const both = SWITCH_CELL_NAMES.filter((cell) =>
+    switchCellSetsOff(SWITCH_CELLS[cell]),
+  );
+  assert.ok(both.length > 0, "the table has a cell that sets both pages");
+  for (const cell of both) {
+    const entry = SWITCH_CELLS[cell];
+    const spec = SWITCH_DIALS[entry.switchDial];
+    assert.deepEqual(entry.variants.off, { [entry.switchDial]: spec.off });
+    assert.deepEqual(
+      switchDialPayload(entry.variants.off).map((d) => [d.name, d.value]),
+      [[entry.switchDial, spec.off]],
+      `${cell}: the off page's payload sets the off value`,
+    );
+    assert.deepEqual(
+      switchDialPayload(entry.variants.on).map((d) => [d.name, d.value]),
+      [[entry.switchDial, switchDialOfCell(entry).on]],
+      `${cell}: the on page's payload sets the on value`,
+    );
   }
 });
 
@@ -721,4 +918,248 @@ test("the ordinary manifest builder writes the bytes it wrote before", () => {
     hash.update(file.bytes);
   }
   assert.equal(hash.digest("hex"), ORDINARY_MANIFEST_DIGEST);
+});
+
+// ---------------------------------------------------------------------------
+// The cells named one by one: both pages set, and the pair that must not move
+// ---------------------------------------------------------------------------
+
+const BOTH_PAGES_CELLS = [
+  "E-SW-moonlight",
+  "E-SW-moonlight-half",
+  "E-SW-moonlight-crescent",
+  "E-SW-moonlight-moonless",
+];
+const MOONLESS = "E-SW-moonlight-moonless";
+
+test("the four moonlight cells, by name, set the switch on both pages (off false, on true), and no other cell sets its off page", () => {
+  for (const cell of BOTH_PAGES_CELLS) {
+    const { off, on } = SWITCH_CELLS[cell].variants;
+    assert.deepEqual(off, { switchMoonlight: false }, cell);
+    assert.deepEqual(on, { switchMoonlight: true }, cell);
+  }
+  assert.deepEqual(
+    SWITCH_CELL_NAMES.filter((cell) => switchCellSetsOff(SWITCH_CELLS[cell])),
+    BOTH_PAGES_CELLS,
+  );
+});
+
+test("E-SW-moonlight-moonless, and no other cell, declares that its pair stays within the off page's band", () => {
+  assert.deepEqual(
+    SWITCH_CELL_NAMES.filter(
+      (cell) => SWITCH_CELLS[cell].expect !== undefined,
+    ).map((cell) => [cell, SWITCH_CELLS[cell].expect]),
+    [[MOONLESS, SWITCH_EXPECT.WITHIN_BAND]],
+  );
+  assert.equal(SWITCH_CELLS[MOONLESS].controlPage, "off");
+});
+
+/** A 4x4 frame, clear but for its first `lit` pixels: two differ by |a - b|. */
+const framePng = (lit) => {
+  const pixels = new Uint8Array(64);
+  pixels.fill(255, 0, lit * 4);
+  return Buffer.from(encodeRgbaPng(pixels, 4, 4));
+};
+
+/**
+ * The WebGPU page records of one switch cell as a run keeps them: per run an
+ * `off` and an `on` page, each frame a real PNG with that many lit pixels. An
+ * `on` of null is a page that was not run.
+ */
+function pairPages(name, cell, runs) {
+  const dir = path.join(tempRoot, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const record = (run, page, lit) => {
+    const base = { cell, renderer: "webgpu", run, page };
+    if (lit === null) {
+      return { ...base, notRun: "the tree has no switchMoonlight" };
+    }
+    const file = path.join(dir, `${cell}-${page}-run${run}.png`);
+    fs.writeFileSync(file, framePng(lit));
+    return { ...base, notRun: null, capture: { path: file } };
+  };
+  return runs.flatMap(({ off, on }, run) => [
+    record(run, "off", off),
+    record(run, "on", on),
+  ]);
+}
+
+/** Each within-band verdict of the pages: run, result, changed px, band px. */
+const withinBand = (pages, judge = switchExpectationVerdicts) =>
+  judge(variantControlComparisons(pages)).map((verdict) => [
+    verdict.id,
+    instrumentOf(verdict),
+    verdict.changedPx ?? null,
+    verdict.bandPx ?? null,
+  ]);
+
+const bandId = (run) => `${MOONLESS}:webgpu:run${run}:switch-within-band`;
+
+// The off page differs from itself by 2 px between the runs (0 and 2 lit
+// pixels), so the band is 2 px.
+const BEYOND_BAND = [
+  { off: 0, on: 5 },
+  { off: 2, on: 7 },
+];
+
+const WITHIN_BAND_CASES = [
+  {
+    name: "an on page 5 px from its off page, against a 2 px band, FAILS on both runs",
+    runs: BEYOND_BAND,
+    expect: [
+      [bandId(0), "FAIL", 5, 2],
+      [bandId(1), "FAIL", 5, 2],
+    ],
+    exit: PROBE_EXIT_CODES.FAILURE,
+  },
+  {
+    name: "an on page 1 px and 2 px from its off page, against a 2 px band, PASSES",
+    runs: [
+      { off: 0, on: 1 },
+      { off: 2, on: 4 },
+    ],
+    expect: [
+      [bandId(0), "PASS", 1, 2],
+      [bandId(1), "PASS", 2, 2],
+    ],
+    exit: PROBE_EXIT_CODES.OK,
+  },
+  {
+    name: "one pixel over the band FAILS that run and no other",
+    runs: [
+      { off: 0, on: 3 },
+      { off: 2, on: 2 },
+    ],
+    expect: [
+      [bandId(0), "FAIL", 3, 2],
+      [bandId(1), "PASS", 0, 2],
+    ],
+    exit: PROBE_EXIT_CODES.FAILURE,
+  },
+  {
+    name: "an off page that repeats exactly makes any difference a FAIL",
+    runs: [
+      { off: 4, on: 5 },
+      { off: 4, on: 4 },
+    ],
+    expect: [
+      [bandId(0), "FAIL", 1, 0],
+      [bandId(1), "PASS", 0, 0],
+    ],
+    exit: PROBE_EXIT_CODES.FAILURE,
+  },
+  {
+    name: "one run and equal pages PASS without a band",
+    runs: [{ off: 3, on: 3 }],
+    expect: [[bandId(0), "PASS", 0, null]],
+    exit: PROBE_EXIT_CODES.OK,
+  },
+  {
+    name: "one run and differing pages are NOT RUN, never a PASS",
+    runs: [{ off: 0, on: 1 }],
+    expect: [[bandId(0), "NOT RUN", 1, null]],
+    exit: PROBE_EXIT_CODES.FAILURE,
+  },
+  {
+    name: "an on page that was not run is NOT RUN",
+    runs: [
+      { off: 0, on: null },
+      { off: 2, on: 2 },
+    ],
+    expect: [
+      [bandId(0), "NOT RUN", null, null],
+      [bandId(1), "PASS", 0, 2],
+    ],
+    exit: PROBE_EXIT_CODES.FAILURE,
+  },
+];
+
+for (const [index, entry] of WITHIN_BAND_CASES.entries()) {
+  test(`within-band on E-SW-moonlight-moonless: ${entry.name}`, () => {
+    const pages = pairPages(`within-band-${index}`, MOONLESS, entry.runs);
+    assert.deepEqual(withinBand(pages), entry.expect);
+    assert.equal(
+      exitCodeForOutcome({
+        verdicts: switchExpectationVerdicts(variantControlComparisons(pages)),
+      }),
+      entry.exit,
+    );
+  });
+}
+
+test("a switch cell that declares no expectation has no within-band verdict, however far its pair moves", () => {
+  for (const cell of ["E-SW-moonlight", "E-SW-globe-bundles"]) {
+    const pages = pairPages(`no-expect-${cell}`, cell, BEYOND_BAND);
+    assert.equal(variantControlComparisons(pages).length, 2, cell);
+    assert.deepEqual(withinBand(pages), [], cell);
+  }
+});
+
+test("inertness: with the band comparison unreachable, the pair 5 px beyond a 2 px band reads PASS (the defect the verdict closes)", async () => {
+  const mutated = await importMutated(
+    fileURLToPath(new URL("./lib/landing-switch-cells.mjs", import.meta.url)),
+    [
+      [
+        "if (entry.changedPx > band) {",
+        "if (false && entry.changedPx > band) {",
+      ],
+    ],
+  );
+  const pages = pairPages("within-band-inert", MOONLESS, BEYOND_BAND);
+  assert.deepEqual(withinBand(pages, mutated.switchExpectationVerdicts), [
+    [bandId(0), "PASS", 5, 2],
+    [bandId(1), "PASS", 5, 2],
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// The probe's own verdict list: the within-band verdict reaches the run
+// ---------------------------------------------------------------------------
+
+/**
+ * The probe's run of E-SW-moonlight-moonless on two runs. `lit` is each
+ * frame's lit pixels in the order the pages are captured: the off and the on
+ * page of run 0, then of run 1.
+ */
+async function moonlessRun(name, lit) {
+  let shot = 0;
+  const world = worldOfCell(MOONLESS, "with");
+  const run = await p14Run(name, ["--cells", MOONLESS, "--runs", "2"], {
+    readerWorld: () => engineWorld(world.dials, world.onValues),
+    onPageLoad: assignViewer,
+    screenshotFor: () => framePng(lit[shot++]),
+  });
+  return {
+    code: run.code,
+    notPassing: run.verdicts
+      .filter((verdict) => verdict.pass !== true)
+      .map((verdict) => verdict.id),
+    band: run.verdicts
+      .filter((verdict) => verdict.id.endsWith(":switch-within-band"))
+      .map((verdict) => [
+        verdict.id,
+        instrumentOf(verdict),
+        verdict.changedPx ?? null,
+        verdict.bandPx ?? null,
+      ]),
+  };
+}
+
+test("the probe's run of E-SW-moonlight-moonless ends red when the on page differs from the off page beyond the off page's band, and green inside it", async () => {
+  assert.deepEqual(await moonlessRun("moonless-beyond", [0, 5, 2, 7]), {
+    code: PROBE_EXIT_CODES.FAILURE,
+    notPassing: [bandId(0), bandId(1)],
+    band: [
+      [bandId(0), "FAIL", 5, 2],
+      [bandId(1), "FAIL", 5, 2],
+    ],
+  });
+  assert.deepEqual(await moonlessRun("moonless-inside", [0, 1, 2, 4]), {
+    code: PROBE_EXIT_CODES.OK,
+    notPassing: [],
+    band: [
+      [bandId(0), "PASS", 1, 2],
+      [bandId(1), "PASS", 2, 2],
+    ],
+  });
 });

@@ -216,7 +216,17 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // The model light-colour cell E-MODEL-light-color
   // (lib/landing-model-light-cells.mjs) adds three variant pages per renderer
   // (control, lit and no-model): six.
-  assert.equal(plan.length, 509);
+  // The eleven switch cells of the moonlight, the shorebreak ribbons, the
+  // river flow raster and the cloud wind-tensor overlay add an off and an on
+  // page each, on WebGPU alone: twenty-two.
+  // The switch cells' own pages are counted beside the total, so a total that
+  // moves says whether a switch cell moved it: 35 cells, 80 pages (16, 36 and
+  // 6 above, and these 22).
+  assert.equal(
+    plan.filter((entry) => entry.cell.startsWith("E-SW-")).length,
+    80,
+  );
+  assert.equal(plan.length, 531);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

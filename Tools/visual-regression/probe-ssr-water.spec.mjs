@@ -1,5 +1,5 @@
 // probe-ssr-water.spec.mjs - the SSR water probe on the shared runtime, in Node.
-// @purpose Pins probe-ssr-water.mjs without a browser: its four colour cells stage registered rigs that differ only in enableSSR and deferredLighting and its overlay cell is the SSR-on cell plus the G-buffer normal overlay, all with a valid lake + wall polygon list, the diffs and verdicts pass an engaged reflection and fail a missing one or a deferred-lighting divergence, the lake-gbuffer-normal verdict fails a lake that wears the ground's normal and passes one that writes its own (NOT RUN when the overlay is not shown), both bands no Edge capture has registered are marked provisional, an unbuilt scene, a page that ran on WebGL, a missing capture and an unarmed error gate refuse, and a failed served-build preflight refuses before any launch; the HDR cell set (--cells hdr) stages cells F-H alone (cell C plus highDynamicRange, unifiedLinearHdr, aerialPerspective and cloudsEnabled false, G with SSR off, H with aerial perspective off) and the default run cells A-E as before, every HDR page carries the render-loop hold and every cloud-pinning cell's page the cloud probe harness (cells A-E the error gate alone), an HDR stage at a frame number other than 0 refuses frame-not-pinned, F-against-G and F-against-H liveness under main's channel-sum rule FAIL and keep identity against a base run NOT RUN, identity is read only on matching frame numbers, and a base report that is not another run's HDR receipt refuses; with inertness mutants of the engagement floor and the unbuilt-scene refusal.
+// @purpose Pins probe-ssr-water.mjs without a browser: its four colour cells stage registered rigs that differ only in enableSSR and deferredLighting and its overlay cell is the SSR-on cell plus the G-buffer normal overlay, all with a valid lake + wall polygon list, the diffs and verdicts pass an engaged reflection and fail a missing one or a deferred-lighting divergence, the lake-gbuffer-normal verdict fails a lake that wears the ground's normal and passes one that writes its own (NOT RUN when the overlay is not shown), both bands no Edge capture has registered are marked provisional, an unbuilt scene, a page that ran on WebGL, a missing capture and an unarmed error gate refuse, and a failed served-build preflight refuses before any launch; the HDR cell set (--cells hdr) stages cells F-H alone (cell C plus highDynamicRange, unifiedLinearHdr, aerialPerspective and cloudsEnabled false, G with SSR off, H with aerial perspective off) and the default run cells A-E as before, every HDR page carries the render-loop hold and every cloud-pinning cell's page the cloud probe harness (cells A-E the error gate alone), an HDR stage at a frame number other than 0 refuses frame-not-pinned, F-against-G and F-against-H liveness under main's channel-sum rule FAIL and keep identity against a base run NOT RUN, identity is read only on matching frame numbers, a base report that is not another run's HDR receipt refuses, and, on real files in lane temp, a base frame is compared only when shown to be the base run's (a banked report naming frames in the folder this run writes, a frame rewritten after its report, one gone and a record without a sha256 keep identity NOT RUN; a report banked with its frames beside it, and a base run in its own folder, read as before); with inertness mutants of the engagement floor, the unbuilt-scene refusal and the base frame reader.
 // @status ACTIVE
 //
 // Lane A salvage (Andustar) of the water-w5 rework: the w5 spec's descriptor,
@@ -8,11 +8,15 @@
 // (Coldfells); the overlay metric's own cases are in ssr-gbuffer-overlay.spec.mjs.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withLaneTmp } from "../lib/lane-tmp.mjs";
+import { readPng } from "../lib/png-decode.mjs";
+import { encodeRgbaPng } from "../lib/png-rgba.mjs";
 import { errorGateInit } from "../lib/webgpu-error-gate.mjs";
 import {
   FAKE_CESIUM_URL,
@@ -29,6 +33,7 @@ import { polygonScenePayload } from "./lib/polygon-primitive-scene.mjs";
 import {
   PROBE_EXIT_CODES,
   ProbeRefusal,
+  buildMarkdownSummary,
   exitCodeForOutcome,
   parseProbeArgs,
   runProbe,
@@ -43,6 +48,7 @@ import {
   refuseUnpinnedFrame,
   summarizeSsrHdrCells,
 } from "./lib/ssr-water-hdr-cells.mjs";
+import { S5_STATUS_EXIT_CODES } from "./lib/verdict-exit-gate.mjs";
 import {
   SSR_WATER_BANDS,
   SSR_WATER_CELLS,
@@ -55,6 +61,7 @@ import {
   refuseUnbuiltScene,
   runSsrWaterCell,
   ssrWaterCellSet,
+  ssrWaterSummary,
   ssrWaterVerdicts,
   stageSsrWaterCell,
   summarizeSsrWaterCells,
@@ -62,6 +69,9 @@ import {
 
 const PROBE_FILE = fileURLToPath(
   new URL("./probe-ssr-water.mjs", import.meta.url),
+);
+const HDR_CELLS_FILE = fileURLToPath(
+  new URL("./lib/ssr-water-hdr-cells.mjs", import.meta.url),
 );
 
 function makeImage(width, height, paint) {
@@ -1201,8 +1211,11 @@ function hdrVerdicts(images, { frames, base = null } = {}) {
       verdicts: base.verdicts ?? LIVE_VERDICTS,
     };
   }
+  // The base frames come from the same in-memory disk as this run's; the
+  // frame reader's own checks are pinned on real files below.
   const summary = summarizeSsrHdrCells(cells, (file) => byPath.get(file), {
     base: baseRun,
+    loadBaseFrame: (capture) => ({ image: byPath.get(capture.path) }),
   });
   return ssrWaterVerdicts(cells, summary);
 }
@@ -1413,4 +1426,361 @@ test("a base report is read before any page: one in this run's output directory,
       refusal("base-report-invalid"),
     );
   }
+});
+
+// Runs on real files in lane temp. A run writes its three HDR frames into an
+// output folder under the probe's names and records each capture as
+// captureElement does (the absolute path and the sha256 of the PNG bytes);
+// its receipt holds those records.
+function writeHdrRun(directory, images) {
+  fs.mkdirSync(directory, { recursive: true });
+  return makeHdrCells(images).map((cell) => {
+    const image = images[cell.label];
+    const bytes = encodeRgbaPng(image.data, image.width, image.height);
+    const file = path.join(directory, `ssr-water-${cell.label}-run0.png`);
+    fs.writeFileSync(file, bytes);
+    return {
+      ...cell,
+      capture: {
+        name: `ssr-water-${cell.label}-run0`,
+        path: file,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        width: image.width,
+        height: image.height,
+      },
+    };
+  });
+}
+
+function writeHdrReceipt(file, cells) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      probe: "ssr-water",
+      cellSet: "hdr",
+      cells,
+      verdicts: LIVE_VERDICTS,
+    }),
+  );
+  return file;
+}
+
+// hdr-identity of this run against the receipt at `report`, read as the probe
+// reads it: the report before any page (with this run's output folder), then
+// the summary at the receipt, after this run wrote its frames. `early: false`
+// takes the read at the receipt alone (the early refusal is pinned below).
+function identityAgainst(
+  hdr,
+  report,
+  cells,
+  outputDirectory,
+  { early = true } = {},
+) {
+  if (early) {
+    hdr.readSsrHdrBase({ baseReport: report }, outputDirectory);
+  }
+  const summary = hdr.summarizeSsrHdrCells(cells, readPng, {
+    base: hdr.readSsrHdrBase({ baseReport: report }),
+  });
+  return {
+    identity: verdictById(ssrWaterVerdicts(cells, summary), "hdr-identity"),
+    summary,
+  };
+}
+
+const HDR_DRIFT = Object.freeze({
+  ...HDR_HEALTHY,
+  "f-ap-unified-hdr": hazedPlus(1),
+});
+
+// The stale bank: main's run writes into the default output folder and its
+// receipt is banked alone. `staleBankFolders` lays it out; `staleBank` then
+// lets the next run, on a build whose F differs by one level of one channel
+// of one pixel, write its frames into that folder, and reads the banked
+// receipt at the receipt alone.
+function staleBankFolders(tmp) {
+  const output = path.join(tmp, "Tools", "visual-regression", "output", "ssr");
+  const baseCells = writeHdrRun(output, HDR_HEALTHY);
+  const report = writeHdrReceipt(
+    path.join(output, "ssr-water-report.json"),
+    baseCells,
+  );
+  const bank = path.join(tmp, "bank", "ssr-water-main-report.json");
+  fs.mkdirSync(path.dirname(bank), { recursive: true });
+  fs.copyFileSync(report, bank);
+  return { output, bank, baseCells };
+}
+
+function staleBank(hdr, tmp) {
+  const { output, bank } = staleBankFolders(tmp);
+  return identityAgainst(hdr, bank, writeHdrRun(output, HDR_DRIFT), output, {
+    early: false,
+  });
+}
+
+const fileSha = (file) =>
+  createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+
+test("at the receipt, a banked base report whose frames this run overwrote is hdr-identity NOT RUN with the reason, never a PASS of each frame against itself", () =>
+  withLaneTmp("ssr-water-stale-bank-", (tmp) => {
+    const { identity, summary } = staleBank(
+      { readSsrHdrBase, summarizeSsrHdrCells },
+      tmp,
+    );
+    assert.equal(identity.pass, false);
+    assert.equal(identity.notRun, true);
+    for (const label of Object.keys(HDR_HEALTHY)) {
+      assert.equal(summary.base.identity[label].measured, false, label);
+      assert.match(
+        summary.base.identity[label].reason,
+        /no frame the base run wrote is on disk: .*bank.* is missing; .* lies in this run's output folder/,
+        label,
+      );
+    }
+    assert.equal(verdictResultLabel(identity), "NOT RUN");
+    assert.equal(
+      exitCodeForOutcome({ verdicts: [identity] }),
+      PROBE_EXIT_CODES.FAILURE,
+    );
+  }));
+
+test("inertness: with the base frame read from the recorded path, the stale bank reads hdr-identity PASS, every frame 0 px against itself (the defect the frame reader closes)", async () => {
+  const mutated = await importMutated(HDR_CELLS_FILE, [
+    [
+      "readSsrHdrBaseFrame(capture, { report: base.path, runDirectories })",
+      "({ image: loadImage(capture.path), file: capture.path })",
+    ],
+  ]);
+  withLaneTmp("ssr-water-stale-bank-", (tmp) => {
+    const { identity } = staleBank(mutated, tmp);
+    assert.equal(identity.pass, true);
+    assert.deepEqual(identity.measured, {
+      "f-ap-unified-hdr": 0,
+      "g-ap-unified-hdr-ssr-off": 0,
+      "h-ap-unified-hdr-ap-off": 0,
+    });
+  });
+});
+
+test("a report banked with its frames beside it is a base as it stands, and a base run in its own folder reads as before: equal frames PASS, one level of one pixel FAILS, measured", () =>
+  withLaneTmp("ssr-water-bank-", (tmp) => {
+    const output = path.join(tmp, "output", "ssr");
+    writeHdrReceipt(
+      path.join(output, "ssr-water-report.json"),
+      writeHdrRun(output, HDR_HEALTHY),
+    );
+    const bankFolder = path.join(tmp, "bank", "main");
+    fs.cpSync(output, bankFolder, { recursive: true });
+    const bank = path.join(bankFolder, "ssr-water-report.json");
+    const inPlace = path.join(tmp, "main", "ssr-water-report.json");
+    writeHdrReceipt(inPlace, writeHdrRun(path.dirname(inPlace), HDR_HEALTHY));
+    const tipFolder = path.join(tmp, "tip");
+    for (const [report, folder] of [
+      [bank, output],
+      [inPlace, tipFolder],
+    ]) {
+      for (const [images, differing] of [
+        [HDR_DRIFT, 1],
+        [HDR_HEALTHY, 0],
+      ]) {
+        const cells = writeHdrRun(folder, images);
+        const { identity, summary } = identityAgainst(
+          { readSsrHdrBase, summarizeSsrHdrCells },
+          report,
+          cells,
+          folder,
+        );
+        const why = `${path.basename(path.dirname(report))}, ${differing}`;
+        assert.equal(identity.notRun, undefined, why);
+        assert.equal(identity.pass, differing === 0, why);
+        assert.equal(identity.measured["f-ap-unified-hdr"], differing, why);
+        assert.equal(identity.measured["g-ap-unified-hdr-ssr-off"], 0, why);
+        assert.equal(
+          summary.base.identity["f-ap-unified-hdr"].baseFrame,
+          path.join(
+            path.dirname(report),
+            "ssr-water-f-ap-unified-hdr-run0.png",
+          ),
+          why,
+        );
+      }
+    }
+  }));
+
+test("a base frame rewritten after its report, one gone from disk, and a record without a sha256 refuse before any page (base-frames-unusable, exit 3) and are hdr-identity NOT RUN with the reason at the receipt", () =>
+  withLaneTmp("ssr-water-base-frame-", (tmp) => {
+    const report = path.join(tmp, "main", "ssr-water-report.json");
+    const baseCells = writeHdrRun(path.dirname(report), HDR_HEALTHY);
+    const tipFolder = path.join(tmp, "tip");
+    const read = () =>
+      identityAgainst(
+        { readSsrHdrBase, summarizeSsrHdrCells },
+        report,
+        writeHdrRun(tipFolder, HDR_HEALTHY),
+        tipFolder,
+        { early: false },
+      ).identity;
+    const unmeasured = (identity, pattern, why) => {
+      assert.throws(
+        () => readSsrHdrBase({ baseReport: report }, tipFolder),
+        (error) =>
+          error instanceof ProbeRefusal &&
+          error.reason === "base-frames-unusable" &&
+          error.exitCode === PROBE_EXIT_CODES.REFUSAL &&
+          pattern.test(error.message),
+        why,
+      );
+      assert.equal(identity.pass, false, why);
+      assert.equal(identity.notRun, true, why);
+      assert.match(identity.reason, pattern, why);
+    };
+    writeHdrReceipt(report, baseCells);
+    // A later run in main's folder rewrote F with other bytes.
+    writeHdrRun(path.dirname(report), HDR_DRIFT);
+    unmeasured(
+      read(),
+      /f-ap-unified-hdr: .* is not the frame the base run wrote \(sha256 [0-9a-f]{64}, recorded [0-9a-f]{64}\)/,
+      "rewritten",
+    );
+    fs.rmSync(baseCells[0].capture.path);
+    unmeasured(read(), /f-ap-unified-hdr: .* is missing/, "gone");
+    writeHdrRun(path.dirname(report), HDR_HEALTHY);
+    writeHdrReceipt(
+      report,
+      baseCells.map((cell) => ({
+        ...cell,
+        capture: { ...cell.capture, sha256: undefined },
+      })),
+    );
+    unmeasured(read(), /carries no sha256/, "no sha256");
+  }));
+
+// descriptor.cells on real files: the probe's own first step, then the stub
+// browser of the cell tests (each page stops at the polygon stage).
+async function cellsAgainst(probe, bank, outputDirectory) {
+  const browser = makeCellBrowser();
+  let error = null;
+  try {
+    await probe.descriptor.cells({
+      browser,
+      run: 0,
+      options: parseSsrArgs(["--cells", "hdr", "--base-report", bank]),
+      origin: "http://localhost:8094",
+      outputDirectory,
+      captures: [],
+    });
+  } catch (caught) {
+    error = caught;
+  }
+  return { error, pages: browser.contexts.length };
+}
+
+test("a base whose only frames lie where this run writes refuses before any page or frame (base-frames-unusable, exit 3 = STRUCTURAL), its frames untouched; a base banked with its frames, or in its own untouched folder, runs as before", async () => {
+  await withLaneTmp("ssr-water-early-", async (tmp) => {
+    const { output, bank, baseCells } = staleBankFolders(tmp);
+    const before = baseCells.map((cell) => fileSha(cell.capture.path));
+    const stale = await cellsAgainst({ descriptor }, bank, output);
+    assert.ok(stale.error instanceof ProbeRefusal, String(stale.error));
+    assert.equal(stale.error.reason, "base-frames-unusable");
+    assert.equal(stale.error.exitCode, PROBE_EXIT_CODES.REFUSAL);
+    assert.equal(stale.error.exitCode, S5_STATUS_EXIT_CODES.STRUCTURAL);
+    assert.match(stale.error.message, /lies in this run's output folder/);
+    assert.match(stale.error.message, /bank the report with its frames/);
+    assert.deepEqual(Object.keys(stale.error.details.frames).sort(), [
+      ...Object.keys(HDR_HEALTHY),
+    ]);
+    assert.equal(stale.pages, 0, "no page was opened");
+    assert.deepEqual(
+      baseCells.map((cell) => fileSha(cell.capture.path)),
+      before,
+      "the base frames are as the base run wrote them",
+    );
+    // The negative control: the same base banked with its frames beside it
+    // (the default folder as above), and a base in its own folder read in
+    // place by a run with another --output, both stage cell F as before.
+    const bankFolder = path.join(tmp, "bank", "main");
+    fs.cpSync(output, bankFolder, { recursive: true });
+    const inPlace = path.join(tmp, "main", "ssr-water-report.json");
+    writeHdrReceipt(inPlace, writeHdrRun(path.dirname(inPlace), HDR_HEALTHY));
+    for (const [report, folder] of [
+      [path.join(bankFolder, "ssr-water-report.json"), output],
+      [inPlace, path.join(tmp, "tip")],
+    ]) {
+      const sound = await cellsAgainst({ descriptor }, report, folder);
+      assert.equal(sound.error?.message, STUB_STOP, report);
+      assert.equal(sound.pages, 1, report);
+    }
+    // The same folder in another letter case is the same folder on Windows.
+    if (process.platform === "win32") {
+      assert.throws(
+        () =>
+          readSsrHdrBase(
+            { baseReport: path.join(output.toUpperCase(), "r.json") },
+            output,
+            () => "{}",
+          ),
+        (error) => error?.reason === "base-report-same-output",
+      );
+    }
+  });
+});
+
+test("inertness: with the frame refusal unreachable, or the probe's early read removed, the stale bank reaches a page", async () => {
+  const lib = await importMutated(HDR_CELLS_FILE, [
+    [
+      "refuseBaseThatCannotServe(file, report.cells, outputDirectory);",
+      "void 0;",
+    ],
+  ]);
+  const probe = await importMutated(PROBE_FILE, [
+    ["readSsrHdrBase(options, outputDirectory);", "void 0;"],
+  ]);
+  await withLaneTmp("ssr-water-early-", async (tmp) => {
+    const { output, bank } = staleBankFolders(tmp);
+    assert.doesNotThrow(() => lib.readSsrHdrBase({ baseReport: bank }, output));
+    const reached = await cellsAgainst(probe, bank, output);
+    assert.equal(reached.error?.message, STUB_STOP);
+    assert.equal(reached.pages, 1);
+  });
+});
+
+test("the summary names why each verdict that did not pass did not (a NOT RUN identity names the base frame), and a run whose verdicts all passed prints the default summary alone", async () => {
+  const runtimeReceipt = (verdicts) => ({
+    generatedAt: "2026-12-19T00:00:00.000Z",
+    origin: "http://localhost:8094",
+    servedBuildAssertion: "passed",
+    exitCode: exitCodeForOutcome({ verdicts }),
+    verdicts,
+  });
+  const receipt = { probe: "ssr-water" };
+  const passed = runtimeReceipt(hdrVerdicts(HDR_HEALTHY));
+  assert.equal(
+    descriptor.summary(receipt, passed),
+    buildMarkdownSummary(receipt, passed, descriptor.title),
+  );
+  await withLaneTmp("ssr-water-summary-", async (tmp) => {
+    const { identity } = staleBank(
+      { readSsrHdrBase, summarizeSsrHdrCells },
+      tmp,
+    );
+    const notRun = runtimeReceipt([identity]);
+    const text = descriptor.summary(receipt, notRun);
+    assert.ok(
+      text.startsWith(buildMarkdownSummary(receipt, notRun, descriptor.title)),
+    );
+    assert.match(text, /\| hdr-identity \| NOT RUN \|/);
+    assert.match(
+      text,
+      /- hdr-identity: NOT RUN: f-ap-unified-hdr: no frame the base run wrote is on disk: .* lies in this run's output folder/,
+    );
+    const mutated = await importMutated(PROBE_FILE, [
+      ["(verdict) => verdict?.pass !== true", "() => false"],
+    ]);
+    assert.doesNotMatch(
+      mutated.ssrWaterSummary(receipt, notRun),
+      /lies in this run's output folder/,
+    );
+    assert.equal(ssrWaterSummary(receipt, notRun), text);
+  });
 });

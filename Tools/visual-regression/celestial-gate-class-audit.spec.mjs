@@ -24,6 +24,10 @@ const CELESTIAL_FLAG_CLASSIFICATION = Object.freeze({
     scope: "audit-gate",
     gate: "enableSunLight",
   },
+  "lighting.enableMoonLight": {
+    scope: "audit-gate",
+    gate: "enableMoonLight",
+  },
   "lighting.enableMoonPhase": {
     scope: "audit-gate",
     gate: "enableMoonPhase",
@@ -151,19 +155,19 @@ const AUDIT_GATES = Object.freeze([
   },
   {
     flag: "enableMoonLight",
-    // lunarLightStrength returns 0 unless the flag is true, so a missing switch
-    // is off. Its consumers (clouds, the scattering-table sky, the ocean
-    // reflection probe) are WebGPU-only; volumetric fog's moon term does not
-    // read it. The flag ships OFF, so the literal census does not discover it
-    // and the implication's antecedent is false; a page that sets it (the
-    // eclipse explorer does) gets moonlight on WebGPU only.
+    discoveryKey: "lighting.enableMoonLight",
+    // lunarLightStrength returns 0 unless the flag is true, so a hand-built
+    // frame without the switch is off. Its consumers (clouds, the
+    // scattering-table sky, the ocean reflection probe) are WebGPU-only;
+    // volumetric fog's moon term does not read it. The flag ships ON by the
+    // maintainer's decision R-2026-12-18-M10 (moonlight on by default, its
+    // strength following the Moon's phase). None of the three consumers has a
+    // WebGL host, so the missing GLSL consumers are recorded under that
+    // decision instead of awaiting one.
     kind: "WEBGPU-ONLY-MOONLIGHT",
-    shippedDefault: {
-      on: false,
-      description: "OFF: lighting.enableMoonLight defaults false",
-      evidence: [evidence(ATMOSPHERIC_CONDITIONS, "enableMoonLight: false,")],
-    },
+    maintainerRoute: "R-2026-12-18-M10",
     evidence: [
+      evidence(ATMOSPHERIC_CONDITIONS, "enableMoonLight: true,"),
       evidence(
         "packages/sandcastle/gallery/eclipse-explorer/main.js",
         "enableMoonLight: true,",
@@ -173,7 +177,7 @@ const AUDIT_GATES = Object.freeze([
       {
         name: "incident moonlight on the volumetric cloud deck",
         resolvedQuantity:
-          "lunarLightStrength (0 unless lighting.enableMoonLight === true) -> CloudUniforms.moonStrength (slot 95)",
+          "lunarLightStrength (0 unless lighting.enableMoonLight === true) times moonHorizonVisibility (0 with the Moon below the camera's horizon) -> CloudUniforms.moonStrength (slot 95)",
         chain:
           "AtmosphericConditions.lighting -> WebGPULunarLighting.lunarLightStrength -> WebGPUCloudFrameUniformPacker -> CloudLightingAndTransport.wgsl",
         contribution: "additive",
@@ -184,7 +188,8 @@ const AUDIT_GATES = Object.freeze([
           ),
           evidence(
             "packages/engine/Source/Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
-            "const moonStrength = lunarLightStrength(frameState);",
+            "lunarLightStrength(frameState) *",
+            "moonHorizonVisibility(moon, camPos, cameraHeightM);",
             "data[offset++] = moonStrength; // 95 incident lunar light",
           ),
         ],
@@ -2001,7 +2006,7 @@ function printAuditReport(state) {
       `  ${use.relativePath}:${use.line} ${use.identifier} !== false`,
     );
   }
-  console.log("CELESTIAL 21-GATE TABLE");
+  console.log("CELESTIAL 22-GATE TABLE");
   for (const gate of AUDIT_GATES.filter(
     (candidate) => candidate.discoveryKey !== undefined,
   )) {
@@ -2047,7 +2052,7 @@ function printAuditReport(state) {
 
 test("discovery classifies every default-true celestial flag in both leaves", () => {
   const state = buildAuditState();
-  assert.equal(state.discovered.length, 21, "the literal census must stay 21");
+  assert.equal(state.discovered.length, 22, "the literal census must stay 22");
   assert.ok(
     state.discovered.some((entry) => entry.leaf === "lighting"),
     "buildLighting discovery must not be empty",
@@ -2071,7 +2076,7 @@ test("discovery classifies every default-true celestial flag in both leaves", ()
   const discoveredGates = AUDIT_GATES.filter(
     (gate) => gate.discoveryKey !== undefined,
   );
-  assert.equal(discoveredGates.length, 21, "all 21 flags need gate rows");
+  assert.equal(discoveredGates.length, 22, "all 22 flags need gate rows");
   assert.deepEqual(
     [...auditedClassifications].sort(),
     discoveredGates.map((gate) => gate.flag).sort(),
@@ -2252,6 +2257,21 @@ test("the implication distinguishes AWAITING-RULING from ROUTED", () => {
     routed.auditPass,
     true,
     "the cloud finding must not fail this audit",
+  );
+
+  // Moonlight ships on with WebGPU-only consumers: it passes only because its
+  // gate carries the maintainer's decision, and awaits a ruling without it.
+  const moonlight = AUDIT_GATES.find((gate) => gate.flag === "enableMoonLight");
+  const moonlightResult = evaluateGate(moonlight, state.discoveredByKey);
+  assert.equal(moonlightResult.defaultOn, true);
+  assert.equal(moonlightResult.verdict, "ROUTED");
+  assert.match(moonlightResult.reason, /R-2026-12-18-M10/);
+  assert.equal(
+    evaluateGate(
+      { ...moonlight, maintainerRoute: undefined },
+      state.discoveredByKey,
+    ).verdict,
+    "AWAITING-RULING",
   );
 });
 

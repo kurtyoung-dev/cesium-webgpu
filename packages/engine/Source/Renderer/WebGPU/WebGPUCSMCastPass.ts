@@ -132,6 +132,12 @@ interface CSMTerrainFrameState {
    * `Scene#cascadedShadowMapAmortizeFarCascades`.
    */
   amortizeFarShadowCascades?: boolean;
+  /**
+   * Callbacks the scene runs after the frame; one that returns true asks for
+   * another frame. A kept far layer uses it so a page that renders only on
+   * request still gets the redraws the amortized schedule owes.
+   */
+  afterRender?: Array<() => boolean>;
 }
 
 interface CommandSphereScratch {
@@ -272,6 +278,37 @@ function readCurrentCommandSphere(
   result.z = center.z;
   result.radius = radius;
   return true;
+}
+
+// Scratch for `castersBoundsSignature`: one sphere as four doubles, read back
+// as eight 32-bit words.
+const _signatureSphere: CommandSphereScratch = { x: 0, y: 0, z: 0, radius: 0 };
+const _signatureDoubles = new Float64Array(4);
+const _signatureWords = new Uint32Array(_signatureDoubles.buffer);
+
+/**
+ * A value that changes when a caster is added or removed or its bounds move:
+ * the number of cast commands plus, for each command with a readable sphere,
+ * a hash of the sphere's exact bits. The hashes are summed, so the order of
+ * the commands does not change the value.
+ */
+function castersBoundsSignature(castCommands: ReadonlyArray<unknown>): number {
+  let signature = castCommands.length >>> 0;
+  for (let i = 0; i < castCommands.length; i++) {
+    if (!readCurrentCommandSphere(castCommands[i], _signatureSphere)) {
+      continue;
+    }
+    _signatureDoubles[0] = _signatureSphere.x;
+    _signatureDoubles[1] = _signatureSphere.y;
+    _signatureDoubles[2] = _signatureSphere.z;
+    _signatureDoubles[3] = _signatureSphere.radius;
+    let hash = 0x811c9dc5;
+    for (let w = 0; w < 8; w++) {
+      hash = Math.imul(hash ^ (_signatureWords[w] ?? 0), 0x01000193);
+    }
+    signature = (signature + hash) >>> 0;
+  }
+  return signature;
 }
 
 /**
@@ -526,6 +563,12 @@ export function renderCSMCastPass(
   // outlive a frame with the switch off.
   if (!amortizeEnabled) {
     amortizer.invalidateAll();
+  } else {
+    amortizer.beginFrame(
+      frameState!.frameNumber!,
+      castCommands,
+      castersBoundsSignature,
+    );
   }
   const sunDirWC = (
     frameState as unknown as {
@@ -936,4 +979,17 @@ export function renderCSMCastPass(
   }
   host._shadowContentState = "casters";
   host._shadowContentFrame = frameState?.frameNumber;
+  // A page that renders only on request draws no frame after this one unless
+  // something asks for it, so a far layer kept here would show its old depth
+  // until the next request. Ask for a bounded number of frames so each far
+  // layer is redrawn since the last frame the amortizer did not ask for.
+  if (amortizeEnabled) {
+    amortizer.requestFramesUntilSettled(
+      frameState!.frameNumber!,
+      host._cascadeCount,
+      frameState!.afterRender,
+      castCommands,
+      castersBoundsSignature,
+    );
+  }
 }

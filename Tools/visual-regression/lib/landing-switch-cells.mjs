@@ -2,17 +2,27 @@
  * The switch-pair cells: one landing cell per engine switch group, an `off`
  * page and an `on` page of one rig that differ by that group's switch dial
  * alone, on the renderers the switch concerns.
- * @purpose Cell table piece for lib/landing-cell-table.mjs: `SWITCH_CELLS` (E-SW-<group>: the rig, the switch dial, the renderers from the dial's own row, the `off` page with no dial so it stages exactly what the rig stages, the `on` page with the dial at its ON value, `controlPage: "off"` so the probe diffs `on` against `off` against the `off` page's run-to-run band), `SWITCH_GROUPS_WITHOUT_CELL` (each switch group that has no cell and what a cell would need), and the lookups `isSwitchCell` and `switchDialOfCell`, all pure.
+ * @purpose Cell table piece for lib/landing-cell-table.mjs: `SWITCH_CELLS` (E-SW-<group>: the rig, the switch dial, the renderers from the dial's own row, the `off` page with no dial so it stages exactly what the rig stages, or with the dial at its OFF value for a cell that sets the switch on both pages, the `on` page with the dial at its ON value or at the mode the cell names, `controlPage: "off"` so the probe diffs `on` against `off` against the `off` page's run-to-run band), `SWITCH_GROUPS_WITHOUT_CELL` (each switch group that has no cell and what a cell would need), the lookups `isSwitchCell`, `switchDialOfCell` and `switchCellSetsOff`, and `switchExpectationVerdicts`, the verdict of a cell that declares `expect: "within-band"` (its `on` page may differ from its `off` page by no more than the `off` page's own run-to-run band: FAIL beyond it, NOT RUN when the pages differ and one run left no band), all pure.
  * @status ACTIVE
  *
  * THESE CELLS MEASURE. Whether ON changed the picture is the pixel difference
  * of `on` against `off` per renderer (`lib/metrics/landing-variant-control.mjs`,
- * receipt `variantControl`), with no pass or fail on its size; the only verdict
- * that can fail is the instrument's (`lib/landing-switch-pairs.mjs`). The repeat
- * floor is the `off` page's run 0 against its later runs, so a run of switch
- * cells is taken with `--runs 2` or more; with one run the band reads null and
- * the difference is still reported. (The `--runs` default stays the identity
- * cells' alone.)
+ * receipt `variantControl`), with no pass or fail on its size; the verdicts
+ * that can fail are the instrument's (`lib/landing-switch-pairs.mjs`) and, for
+ * a cell that declares what its pair must do, the expectation's below. The
+ * repeat floor is the `off` page's run 0 against its later runs, so a run of
+ * switch cells is taken with `--runs 2` or more; with one run the band reads
+ * null and the difference is still reported. (The `--runs` default stays the
+ * identity cells' alone.)
+ *
+ * A CELL THAT MUST NOT MOVE. A cell staged where its switch has nothing to
+ * act on declares `expect: "within-band"`: its `on` page must equal its `off`
+ * page, or differ from it by no more pixels than the `off` page differs from
+ * itself between runs. {@link switchExpectationVerdicts} reads that from the
+ * `variantControl` comparison: FAIL beyond the band, PASS inside it or at 0
+ * changed pixels, and NOT RUN, never PASS, when the pages differ and one run
+ * left no band to read them against. A cell without the field has no such
+ * verdict.
  *
  * THE SCENES. Each rig is one the kit already stages from repository data,
  * offline, chosen so the switch has something to act on: the default globe
@@ -52,10 +62,36 @@
  * cascades' pair runs on shadow-truck-cascade3-pinned, whose shadow map is
  * on, so its off page draws the single shadow map.
  *
+ * MORE THAN ONE CELL A GROUP. A group's first cell is `E-SW-<group>`; a
+ * further cell of the same switch is `E-SW-<group>-<what differs>`, on another
+ * rig or with another ON value.
+ *
+ * The moonlight: the night cloud underside at three clocks with the Sun
+ * 18 degrees or more below the horizon and the Moon 20 or more above it, lit
+ * 99.8 %, 52.6 % and 14.6 % (`E-SW-moonlight`, `-half`, `-crescent`), and the
+ * night rig itself, whose Moon is 5.9 degrees below the horizon, where on and
+ * off must draw the same (`-moonless`, the one cell with
+ * `expect: "within-band"`: a Moon below the local horizon lights no cloud, so
+ * a pair that moves there fails the run). Under the engine's phase law
+ * (`Scene/MoonPhaseBrightness.ts`) the half and crescent Moons give about
+ * 11 % and 1.3 % of the full cell's light, so those two cells are read
+ * against `E-SW-moonlight`, and a crescent pair near 0 changed pixels is the
+ * law, not a dead dial. These four set the switch on both
+ * pages (`explicitOff`), so the pair is the same whichever way the engine's
+ * default stands. The shorebreak ribbons: the FFT ocean off Kauai's north
+ * shore from 12 m and from 110 m, under the ribbons' 140 m ceiling. The river
+ * flow raster: the St. Lawrence from 1,500 m with the river mask and flow
+ * advection on in the rig. The cloud wind-tensor overlay: the weather-map deck
+ * from 2,600 km with one deck, a cell per mode 1 to 4, each against the same
+ * off page (mode 0).
+ *
  * @module Tools/visual-regression/lib/landing-switch-cells
  */
 
 import { SWITCH_DIALS } from "./landing-switch-dials.mjs";
+
+/** What a switch cell may say its pair must do. */
+export const SWITCH_EXPECT = Object.freeze({ WITHIN_BAND: "within-band" });
 
 /**
  * One switch cell: `off` carries no dial, `on` the dial at its ON value. A
@@ -63,23 +99,35 @@ import { SWITCH_DIALS } from "./landing-switch-dials.mjs";
  * renderers and an empty `on` page rather than failing the module's import,
  * so the pairs spec can name the cell whose dial is gone.
  *
+ * `explicitOff` makes the `off` page carry the dial at its `off` value, so
+ * both pages set the switch and read it back (a pair that holds whichever way
+ * the engine's default stands). `on` names the value the `on` page sets when
+ * it is not the dial row's own (a mode of a numbered switch). `expect` (a
+ * {@link SWITCH_EXPECT} value) is what the pair must do; a cell built without
+ * it has no such field.
+ *
  * @param {string} dial A {@link SWITCH_DIALS} name.
  * @param {string} rig The rig id.
+ * @param {{explicitOff?: boolean, on?: unknown, expect?: string}} [options]
  * @returns {Readonly<object>}
  */
-function switchCell(dial, rig) {
+function switchCell(dial, rig, options = {}) {
   const spec = Object.hasOwn(SWITCH_DIALS, dial) ? SWITCH_DIALS[dial] : null;
+  const on = spec && Object.hasOwn(options, "on") ? options.on : spec?.on;
   return Object.freeze({
     rig,
     kind: "capture",
     waitPipelines: true,
     controlPage: "off",
+    ...(options.expect === undefined ? {} : { expect: options.expect }),
     switchGroup: spec ? spec.group : null,
     switchDial: dial,
     renderers: spec ? spec.renderers : Object.freeze([]),
     variants: Object.freeze({
-      off: Object.freeze({}),
-      on: Object.freeze(spec ? { [dial]: spec.on } : {}),
+      off: Object.freeze(
+        spec && options.explicitOff === true ? { [dial]: spec.off } : {},
+      ),
+      on: Object.freeze(spec ? { [dial]: on } : {}),
     }),
   });
 }
@@ -173,6 +221,57 @@ export const SWITCH_CELLS = Object.freeze({
     "switchCascadedShadowMaps",
     "shadow-truck-cascade3-pinned",
   ),
+  "E-SW-moonlight": switchCell(
+    "switchMoonlight",
+    "cloud-underside-moonlit-full-cov055",
+    { explicitOff: true },
+  ),
+  "E-SW-moonlight-half": switchCell(
+    "switchMoonlight",
+    "cloud-underside-moonlit-half-cov055",
+    { explicitOff: true },
+  ),
+  "E-SW-moonlight-crescent": switchCell(
+    "switchMoonlight",
+    "cloud-underside-moonlit-crescent-cov055",
+    { explicitOff: true },
+  ),
+  "E-SW-moonlight-moonless": switchCell(
+    "switchMoonlight",
+    "cloud-underside-night-cov055",
+    { explicitOff: true, expect: SWITCH_EXPECT.WITHIN_BAND },
+  ),
+  "E-SW-shorebreak-ribbons": switchCell(
+    "switchShorebreakRibbons",
+    "shorebreak-kauai-beach-ground",
+  ),
+  "E-SW-shorebreak-ribbons-low-flight": switchCell(
+    "switchShorebreakRibbons",
+    "shorebreak-kauai-beach-low-flight",
+  ),
+  "E-SW-river-flow-raster": switchCell(
+    "switchRiverFlowRaster",
+    "river-flow-raster-st-lawrence",
+  ),
+  "E-SW-cloud-debug-wind-tensor": switchCell(
+    "switchCloudDebugWindTensor",
+    "cloud-wind-tensor-orbit-wx",
+  ),
+  "E-SW-cloud-debug-wind-tensor-mode2": switchCell(
+    "switchCloudDebugWindTensor",
+    "cloud-wind-tensor-orbit-wx",
+    { on: 2 },
+  ),
+  "E-SW-cloud-debug-wind-tensor-mode3": switchCell(
+    "switchCloudDebugWindTensor",
+    "cloud-wind-tensor-orbit-wx",
+    { on: 3 },
+  ),
+  "E-SW-cloud-debug-wind-tensor-mode4": switchCell(
+    "switchCloudDebugWindTensor",
+    "cloud-wind-tensor-orbit-wx",
+    { on: 4 },
+  ),
 });
 
 /** The switch cell names, in table order. */
@@ -242,6 +341,8 @@ export const SWITCH_GROUPS_WITHOUT_CELL = Object.freeze({
     "a VegetationScatterCollection: globalStreaming is a constructor option of a collection that no engine code and no rig constructs",
   "viirs-night-cities":
     "a scene-config dial: scene.nightCityLights is an object the page assigns (not declared on the scene), and a switch dial sets a declared property",
+  aurora:
+    "a scene-config dial and a witness: scene.aurora is an object the page assigns (not declared on the scene; WebGPUAuroraRenderer reads its enabled, activity and surfaceBounceScale keys each frame), so a read-back says only what the page's own object holds, on a tree with no aurora renderer or none that reads surfaceBounceScale as on one that does; and rigs with a page (the three aurora rigs have page null, which the landing stage does not stage)",
 });
 
 /**
@@ -268,10 +369,101 @@ export function switchDialOfCell(cell) {
     return null;
   }
   const spec = SWITCH_DIALS[cell.switchDial];
+  const onPage = cell.variants?.on ?? {};
   return {
     name: cell.switchDial,
-    on: spec.on,
+    // The value the cell's own `on` page sets (a numbered switch's mode).
+    on: Object.hasOwn(onPage, cell.switchDial)
+      ? onPage[cell.switchDial]
+      : spec.on,
     off: spec.off,
     group: spec.group,
   };
+}
+
+/**
+ * Whether a switch cell's `off` page sets the switch's `off` value itself
+ * rather than leaving the engine's default. Pure.
+ *
+ * @param {object|null|undefined} cell
+ * @returns {boolean}
+ */
+export function switchCellSetsOff(cell) {
+  return (
+    isSwitchCell(cell) &&
+    Object.hasOwn(cell.variants?.off ?? {}, cell.switchDial)
+  );
+}
+
+/**
+ * The verdicts of the switch cells that declare `expect: "within-band"`: one
+ * per comparison of such a cell's `on` page with its `off` page of the same
+ * renderer and run. PASS when the two captures are equal, or differ by no more
+ * pixels than the `off` page's run 0 differs from its later runs; FAIL when
+ * they differ by more; NOT RUN when the comparison was not made, and when the
+ * captures differ and the cell was taken with one run, so there is no band to
+ * read the difference against. Every other comparison is passed over. Pure.
+ *
+ * @param {object[]} entries The `variantControl` comparisons of a run
+ *   (`variantControlComparisons` of `lib/metrics/landing-variant-control.mjs`).
+ * @param {Readonly<object>} [cells] The cell table read; {@link SWITCH_CELLS}.
+ * @returns {Array<{id: string, pass: boolean, notRun?: boolean,
+ *   reason?: string, changedPx?: number, bandPx?: number|null}>}
+ */
+export function switchExpectationVerdicts(entries, cells = SWITCH_CELLS) {
+  const verdicts = [];
+  for (const entry of entries ?? []) {
+    const cell = Object.hasOwn(cells, entry?.cell) ? cells[entry.cell] : null;
+    if (
+      !isSwitchCell(cell) ||
+      cell.expect !== SWITCH_EXPECT.WITHIN_BAND ||
+      entry.page !== "on" ||
+      entry.control !== cell.controlPage
+    ) {
+      continue;
+    }
+    const id = `${entry.cell}:${entry.renderer}:run${entry.run}:switch-within-band`;
+    if (entry.measured !== true || !Number.isFinite(entry.changedPx)) {
+      verdicts.push({
+        id,
+        pass: false,
+        notRun: true,
+        reason: `NOT RUN: ${entry.reason ?? "the on page was not compared with the off page pixel by pixel"}`,
+      });
+      continue;
+    }
+    const band = Number.isFinite(entry.band?.changedPx)
+      ? entry.band.changedPx
+      : null;
+    const figures = {
+      changedPx: entry.changedPx,
+      bandPx: band,
+      bandRuns: entry.band?.runs ?? null,
+    };
+    if (entry.changedPx === 0) {
+      verdicts.push({ id, pass: true, ...figures });
+      continue;
+    }
+    if (band === null) {
+      verdicts.push({
+        id,
+        pass: false,
+        notRun: true,
+        reason: `NOT RUN: the on page differs from the off page by ${entry.changedPx} px and one run leaves no band to read that against; take the cell with --runs 2 or more`,
+        ...figures,
+      });
+      continue;
+    }
+    if (entry.changedPx > band) {
+      verdicts.push({
+        id,
+        pass: false,
+        reason: `the on page differs from the off page by ${entry.changedPx} px, more than the ${band} px the off page differs from itself between runs ${figures.bandRuns?.join(" and ") ?? "?"}: the switch drew where this cell says it has nothing to act on`,
+        ...figures,
+      });
+      continue;
+    }
+    verdicts.push({ id, pass: true, ...figures });
+  }
+  return verdicts;
 }

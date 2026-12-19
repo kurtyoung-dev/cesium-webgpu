@@ -886,8 +886,9 @@ struct VertexOutput {
   @location(8) v_outlineCoordinates: vec3<f32>,
   //>>endif
   // `@interpolate(flat)` so each fragment sees its provoking vertex's integer
-  // feature ID rather than an average across the triangle. The fragment shader
-  // converts back with `u32(featureId0)`.
+  // feature ID rather than an average across the triangle. The vertex stage
+  // rounds the attribute to that integer; the fragment shader converts it with
+  // `i32(featureId0)`.
   @location(10) @interpolate(flat) featureId0: f32,
   //>>ifdef LOG_DEPTH
   // Interpolated linear depthFromNearPlusOne; FS converts to frag_depth.
@@ -1141,13 +1142,30 @@ fn computeCurrentVertex(
   // fragment stage receives a zero default. The fragment shader reads
   // `featureId0` only when `FLAG_HAS_FEATURE_ID_ATTRIBUTE` is set in
   // `material.materialFlags`, so that default never reaches a lookup.
+  //
+  // The attribute is rounded to the nearest integer here, once, for every
+  // fragment-stage reader (batch colour and show, pick, property tables). A
+  // quantized feature ID (Draco, or a quantized accessor) decodes to within
+  // half a step of its integer on either side, and those readers truncate with
+  // `i32()`, so an ID decoded just below its integer would otherwise select the
+  // feature before it. WebGL rounds the same attribute with `czm_round`,
+  // `floor(x + 0.5)`. The two differ only at an exact half, which `round`
+  // breaks toward the even integer and `czm_round` breaks upward, so there
+  // the two renderers can select different features. A decode lands on an
+  // exact half only when 1 minus the quantization step is smaller than the
+  // float spacing at the decoded value, as for 16-bit Draco ranges from 65280.
+  // `round` returns every exact integer unchanged, where `floor(x + 0.5)`
+  // moves an odd one above 2^23 to the next integer.
   //>>ifdef MODEL_HAS_FEATURE_ID_0
-  output.featureId0 = input.featureId0;
+  output.featureId0 = round(input.featureId0);
   //>>else
   // PARITY-METADATA-TABLE-INSTANCE-SOURCE — with no per-vertex `_FEATURE_ID_0`
   // attribute, the feature ID for an instanced primitive comes from the
   // per-instance pad slot (0 otherwise → identical to the historical default).
-  output.featureId0 = instanceFeatureId0;
+  // A float instance accessor is copied into that slot as it is, so the value
+  // is rounded the same way; WebGL rounds the instance feature ID with
+  // `czm_round` too.
+  output.featureId0 = round(instanceFeatureId0);
   //>>endif
 
   // Forward the per-vertex metadata value to the fragment stage. With
@@ -3476,9 +3494,9 @@ fn evaluatePhotomeshAndNightLighting(
     currentFeatureId = f32(fidIntEarly);
   } else if (hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE)) {
     // Vertex-attribute path. b3dm tilesets encode batch IDs in the per-vertex
-    // `_BATCHID` accessor, which the loader renames `_FEATURE_ID_0`. It is
-    // flat-interpolated, so the value is exact across the triangle with no
-    // rounding.
+    // `_BATCHID` accessor, which the loader renames `_FEATURE_ID_0`. The vertex
+    // stage rounds it to the nearest integer and it is flat-interpolated, so
+    // the value is that integer across the whole triangle.
     currentFeatureId = input.featureId0;
   }
 

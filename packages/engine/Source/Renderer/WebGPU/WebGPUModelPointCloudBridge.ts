@@ -208,6 +208,38 @@ function estimateGeometricError(
 }
 
 /**
+ * Returns a feature ID attribute as the integers that select a feature. The
+ * point-cloud path indexes the batch table with each value as it is, and a
+ * quantized feature ID (Draco's, or a quantized accessor's) decodes to within
+ * half a step of its integer, on either side. So when any value is not an
+ * integer, every value is rounded to the nearest integer, half up, as WebGL's
+ * `czm_round` rounds the same attribute; the model shader's WGSL `round`
+ * breaks an exact half toward the even integer instead. An attribute that
+ * already holds integers is returned as it is.
+ *
+ * @param featureIds The primitive's `_FEATURE_ID_0` values, or nothing.
+ * @returns The integer feature IDs, or `undefined` when there are none.
+ * @private
+ */
+export function featureIdsToIndices(
+  featureIds: ArrayLike<number> | null | undefined,
+): ArrayLike<number> | undefined {
+  if (featureIds === null || featureIds === undefined) {
+    return undefined;
+  }
+  for (let i = 0; i < featureIds.length; i++) {
+    if (!Number.isInteger(featureIds[i])) {
+      const indices = new Float32Array(featureIds.length);
+      for (let j = 0; j < featureIds.length; j++) {
+        indices[j] = Math.round(featureIds[j]);
+      }
+      return indices;
+    }
+  }
+  return featureIds;
+}
+
+/**
  * Updates and submits a Model POINTS primitive through `WebGPUPointCloudRenderer`
  * so `pointCloudShading.attenuation` and `Cesium3DTileStyle` sizing match WebGL.
  */
@@ -297,7 +329,7 @@ export function updateWebGPUModelPointCloudPrimitive(
         ? { typedArray: geometry.normalData, octEncoded: false }
         : undefined;
     (adapter._parsedContent as Record<string, unknown>).batchIds =
-      geometry.featureId0Data ?? undefined;
+      featureIdsToIndices(geometry.featureId0Data);
 
     if (adapter._webgpuCache) {
       (adapter._webgpuCache as { lastRevision?: number }).lastRevision = -1;

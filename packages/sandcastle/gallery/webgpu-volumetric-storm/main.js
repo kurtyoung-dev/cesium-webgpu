@@ -183,11 +183,16 @@ function setVolumetricGodRays(enabled, overrides = {}) {
   }
 }
 
+// The engine's own moonlight setting, read once before any preset writes it.
+// A preset without lunar lighting returns the switch to this value.
+const engineMoonLight =
+  globe.atmosphericConditions?.lighting?.enableMoonLight === true;
+
 function setLunarLighting(enabled, moonIntensity = 0.34) {
   const on = Boolean(enabled);
   const lighting = globe.atmosphericConditions?.lighting;
   if (lighting) {
-    lighting.enableMoonLight = on;
+    lighting.enableMoonLight = on || engineMoonLight;
     lighting.enableDualLightAtmosphere = on;
     lighting.moonIntensity = on ? moonIntensity : 0.05;
   }

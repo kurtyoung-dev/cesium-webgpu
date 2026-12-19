@@ -1,4 +1,5 @@
 import { getLunarEclipseMoonlightFactor } from "../../Scene/EclipseState.js";
+import { computeMoonPhaseBrightness } from "../../Scene/MoonPhaseBrightness.js";
 
 interface Vec3Like {
   x: number;
@@ -64,7 +65,12 @@ export function resolveTopocentricMoonDirection(
   return frame.moonDirectionWC;
 }
 
-/** Resolve the incident moonlight before local horizon and cloud occlusion. */
+/**
+ * Resolve the incident moonlight before local horizon and cloud occlusion.
+ * The strength follows the Moon's brightness with phase rather than its lit
+ * area: the full Moon gives the configured intensity, a half-lit one about a
+ * tenth of it, and a frame without a Moon (a lit fraction of zero) gives none.
+ */
 export function lunarLightStrength(frame: LunarFrame): number {
   const lighting = frame.atmosphericConditions?.lighting;
   const direction = frame.moonDirectionWC;
@@ -84,7 +90,7 @@ export function lunarLightStrength(frame: LunarFrame): number {
   }
   return (
     intensity *
-    phase *
+    computeMoonPhaseBrightness(phase) *
     getLunarEclipseMoonlightFactor(frame.lunarEclipse, lighting)
   );
 }
@@ -130,6 +136,47 @@ export function moonSkyViewCosine(
   const ratio = radius / (radius + Math.max(0, altitude));
   const dip = Math.sqrt(Math.max(0, 1 - ratio * ratio));
   return cosine + dip > -0.04 ? Math.min(1, Math.max(-1, cosine)) : undefined;
+}
+
+// Sine of the depth below the observer's horizon at which no moonlight is
+// left for the clouds, about 2.3 degrees.
+const MOONSET_FADE_SINE = 0.04;
+
+/**
+ * The share of the incident moonlight that the clouds around an observer
+ * receive, from where the Moon stands against the observer's horizon. It is 1
+ * while the Moon's centre is on or above the horizon the observer sees (the
+ * dip of that horizon at the observer's height included), 0 once the sine of
+ * its depth below that horizon reaches 0.04, and a smooth step between, so
+ * moonlight neither appears nor vanishes at once as the Moon rises or sets.
+ * Without a Moon direction or an observer position there is no horizon to
+ * test, and the share is 1.
+ */
+export function moonHorizonVisibility(
+  moon: Vec3Like | null | undefined,
+  position: Vec3Like | null | undefined,
+  height: number,
+): number {
+  if (!moon || !position) {
+    return 1;
+  }
+  const distance = Math.hypot(position.x, position.y, position.z);
+  if (!(distance > 1)) {
+    return 1;
+  }
+  const cosine =
+    (moon.x * position.x + moon.y * position.y + moon.z * position.z) /
+    distance;
+  const ratio = height > 0 ? Math.max(0, distance - height) / distance : 1;
+  const dip = Math.sqrt(Math.max(0, 1 - ratio * ratio));
+  const above = (cosine + dip) / MOONSET_FADE_SINE + 1;
+  if (!(above < 1)) {
+    return 1;
+  }
+  if (!(above > 0)) {
+    return 0;
+  }
+  return above * above * (3 - 2 * above);
 }
 
 /** Keep the analytic fallback independent of the solar sky-view lookup. */

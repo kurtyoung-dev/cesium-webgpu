@@ -1,7 +1,10 @@
 /// <reference types="@webgpu/types" />
 import { stageFrameBufferWrite } from "./WebGPUFrameUploadRing.js";
 import { EncodedCartesian3 } from "@cesium/core";
-import { lunarLightStrength } from "./WebGPULunarLighting.js";
+import {
+  lunarLightStrength,
+  moonHorizonVisibility,
+} from "./WebGPULunarLighting.js";
 import CloudType from "../../Scene/CloudType.js";
 import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";
 import {
@@ -555,8 +558,13 @@ export function packAndUploadCloudFrameUniforms<T>(
     const e = Math.max(0.0, Math.min(1.0, sinElev / 0.35));
     const todT = e * e * (3.0 - 2.0 * e);
     // A separate direction keeps the solar sky and shadow map independent.
+    // The strength the clouds are handed falls to nothing as the Moon goes
+    // below the camera's horizon: the march tests the Moon's visibility from
+    // each sample for its direct light only, not for its lunar sky bounce.
     const moon = frameState.moonDirectionWC;
-    const moonStrength = lunarLightStrength(frameState);
+    const moonStrength =
+      lunarLightStrength(frameState) *
+      moonHorizonVisibility(moon, camPos, cameraHeightM);
     data[offset++] = moonStrength > 0 ? moon.x : 0; // 88
     data[offset++] = moonStrength > 0 ? moon.y : 0; // 89
     data[offset++] = moonStrength > 0 ? moon.z : 0; // 90

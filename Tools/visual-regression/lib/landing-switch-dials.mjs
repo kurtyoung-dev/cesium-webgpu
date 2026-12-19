@@ -31,7 +31,14 @@
  * THE OFF PAGE CARRIES NO DIAL. A switch cell's `off` page stages its rig
  * exactly as the rig alone; the probe reads the group's switch on it with
  * {@link readSwitchState}, which sets nothing, so the instrument verdict can
- * check that the page held the default.
+ * check that the page held the default. A cell may instead set its `off`
+ * value on the `off` page (lib/landing-switch-cells.mjs, `explicitOff`): the
+ * dial is then applied and read back on both pages, and the pair does not
+ * depend on which way the engine's default stands.
+ *
+ * A NUMBERED SWITCH. A dial row with `values` takes one of those values in
+ * place of a boolean (a mode number); `off` is the engine default among them
+ * and `on` the value a cell's `on` page sets unless the cell names another.
  *
  * @module Tools/visual-regression/lib/landing-switch-dials
  */
@@ -53,6 +60,9 @@ const dial = (fields) =>
     ...(fields.witness === undefined
       ? {}
       : { witness: Object.freeze([...fields.witness]) }),
+    ...(fields.values === undefined
+      ? {}
+      : { values: Object.freeze([...fields.values]) }),
   });
 
 /**
@@ -361,6 +371,62 @@ export const SWITCH_DIALS = Object.freeze({
     off: false,
     renderers: ["webgpu"],
   }),
+  // The lighting block's `enableMoonLight`, read each frame by the WebGPU
+  // lunar lighting: incident moonlight on volumetric clouds, on the
+  // scattering-table sky and in the ocean's sky probe. `off` is the pair's
+  // control value, which is not the engine's default on every tree, so this
+  // dial's cells set it on both pages.
+  switchMoonlight: dial({
+    group: "moonlight",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "atmosphericConditions", "lighting", "enableMoonLight"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // GlobeWaterOcean `enableShorebreakRibbons`, forwarded to the ocean
+  // primitive, which draws the ribbons while the FFT ocean is on.
+  switchShorebreakRibbons: dial({
+    group: "shorebreak-ribbons",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "water", "ocean", "enableShorebreakRibbons"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // Globe `enableRiverFlowRaster`, forwarded to the flow clipmap, which
+  // rasterizes river flow in its inner ring while flow advection is on.
+  switchRiverFlowRaster: dial({
+    group: "river-flow-raster",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "enableRiverFlowRaster"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // The default cloud collection's experimental `cloudDebugWindTensor`, a mode
+  // number the WebGPU cloud frame uniforms carry: 0 off, 1 the composite over
+  // the clouds, 2 the 850 hPa wind, 3 the vertical wind, 4 the 250 hPa jet and
+  // shear.
+  switchCloudDebugWindTensor: dial({
+    group: "cloud-debug-wind-tensor",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: [
+      "globe",
+      "defaultCloudCollection",
+      "volumetric",
+      "experimental",
+      "cloudDebugWindTensor",
+    ],
+    values: [0, 1, 2, 3, 4],
+    on: 1,
+    off: 0,
+    renderers: ["webgpu"],
+  }),
 });
 
 /** The dial names, in table order. */
@@ -383,6 +449,12 @@ export function switchDialViolations(dials) {
   for (const [name, value] of Object.entries(dials ?? {})) {
     if (!Object.hasOwn(SWITCH_DIALS, name)) {
       out.push(`${name} is not a switch dial`);
+    } else if (SWITCH_DIALS[name].values !== undefined) {
+      if (!SWITCH_DIALS[name].values.includes(value)) {
+        out.push(
+          `${name}=${JSON.stringify(value)} (this switch dial takes one of ${JSON.stringify(SWITCH_DIALS[name].values)})`,
+        );
+      }
     } else if (typeof value !== "boolean") {
       out.push(
         `${name}=${JSON.stringify(value)} (a switch dial takes a boolean)`,

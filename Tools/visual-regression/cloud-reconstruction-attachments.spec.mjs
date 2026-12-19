@@ -1101,21 +1101,78 @@ test("F2 the producer is a SEPARATE module that does not embed the march", async
     );
   };
   check(await recordCloudModules());
-  for (const mutate of [
-    (source) => source.replaceAll("0x43524131", "0x43545231"),
-    (source) =>
-      source.replace(
-        "0x43524131, CLOUD_MARCH_EMIT_DEFINES_HI);",
-        "0x43524131, 0);",
+  // Each mutation rewrites the owner at anchors that must occur exactly
+  // `count` times in it as it stands, so a reformat that strands an anchor
+  // fails here by name instead of reaching `assert.throws` as a no-op.
+  // `changed` states what the mutant must do to the presented modules, so
+  // each mutation is seen to fail `check` for its own reason.
+  const owner = "WebGPUCloudTemporalAndAttachments.ts";
+  const ownerSource = readEngine(`Renderer/WebGPU/${owner}`);
+  const producerImport =
+    'import CloudReconstructionAttachmentsWGSL from "../../Shaders/WebGPU/Environment/CloudReconstructionAttachments.js";';
+  const mutations = [
+    {
+      // The salt keeps both producers apart from the resolve in the shared
+      // per-device cache; the resolve's salt makes the cache hand it back.
+      name: "salt",
+      edits: [["      0x43524131,\n", "      0x43545231,\n", 2]],
+      changed: ({ attachments, temporal }) => attachments === temporal,
+    },
+    {
+      // The emit define word; without it the cache returns the ordinary
+      // producer for the emitting pipeline.
+      name: "emit defines",
+      edits: [
+        [
+          "      0x43524131,\n      CLOUD_MARCH_EMIT_DEFINES_HI,\n    );",
+          "      0x43524131,\n      0,\n    );",
+          1,
+        ],
+      ],
+      changed: ({ attachments, emit }) => emit === attachments,
+    },
+    {
+      // The producer's own source; the ordinary producer compiles another.
+      name: "producer module",
+      edits: [
+        [
+          producerImport,
+          `${producerImport}\nimport CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";`,
+          1,
+        ],
+        [
+          '      CloudReconstructionAttachmentsWGSL,\n      0,\n      "CloudReconstructionAttachments shader",\n',
+          '      CloudTemporalResolveWGSL,\n      0,\n      "CloudReconstructionAttachments shader",\n',
+          1,
+        ],
+      ],
+      changed: ({ attachments }) =>
+        attachments === preprocess(temporalResolveWgsl, 0, 0),
+    },
+  ];
+  for (const { name, edits, changed } of mutations) {
+    for (const [anchor, , count] of edits) {
+      assert.equal(
+        ownerSource.split(anchor).length - 1,
+        count,
+        `F2 mutation "${name}" no longer applies to ${owner}: its anchor ${JSON.stringify(anchor)} must occur ${count} time(s)`,
+      );
+    }
+    const mutant = await recordCloudModules((source) =>
+      edits.reduce(
+        (text, [anchor, replacement]) => text.replaceAll(anchor, replacement),
+        source,
       ),
-    (source) =>
-      source.replace(
-        "CloudReconstructionAttachmentsWGSL, 0,",
-        "CloudTemporalResolveWGSL, 0,",
-      ),
-  ]) {
-    const mutant = await recordCloudModules(mutate);
-    assert.throws(() => check(mutant), assert.AssertionError);
+    );
+    assert.ok(
+      changed(mutant),
+      `F2 mutation "${name}" must change the module it guards`,
+    );
+    assert.throws(
+      () => check(mutant),
+      assert.AssertionError,
+      `F2 mutation "${name}" must fail the producer check`,
+    );
   }
   assert.ok(
     !ensure.includes("PROCEDURAL_CLOUDS_SOURCE"),

@@ -370,7 +370,16 @@ function fitCascades(h, cam, shift, shrink, geometry) {
 function renderFrame(
   h,
   frame,
-  { amortize, cam, shift = 0, shrink = 1, geometry, casters = 1 },
+  {
+    amortize,
+    cam,
+    shift = 0,
+    shrink = 1,
+    geometry,
+    casters = 1,
+    afterRender,
+    commands: castCommands,
+  },
 ) {
   fitCascades(h, cam, shift, shrink, geometry);
   h.passes.length = 0;
@@ -382,7 +391,8 @@ function renderFrame(
     sunDirectionWC: { x: 0, y: 0, z: 1 },
   };
   if (amortize !== undefined) frameState.amortizeFarShadowCascades = amortize;
-  const commands = Array.from({ length: casters }, () => ({}));
+  if (afterRender !== undefined) frameState.afterRender = afterRender;
+  const commands = castCommands ?? Array.from({ length: casters }, () => ({}));
   castPass.renderCSMCastPass(
     h.host,
     h.encoder,
@@ -593,6 +603,363 @@ test("H. switch on: a refused skip re-pins, so returning to the old pose redraws
     renderFrame(h, 802, { amortize: true, cam: poseA, geometry: SMALL }),
     [0, 1, 2, 3],
   );
+});
+
+// ─── R. a page that renders only on request ─────────────────────────────────
+
+// Runs the after-render callbacks one frame collected as `callAfterRenderFunctions`
+// (Scene/SceneUtilities.js) does: every callback runs, and one that returns true
+// asks for a render.
+function asksForAnotherFrame(afterRender) {
+  let asked = false;
+  for (const callback of afterRender) {
+    if (callback() === true) asked = true;
+  }
+  return asked;
+}
+
+// Request-render mode: the page asks for `firstFrame`, after a change to the
+// casters; a later frame runs only when the previous one asked for it. Stops at
+// rest or after `cap` frames.
+function runRequestedFrames(h, firstFrame, opts, cap = 12) {
+  const frames = [];
+  let frame = firstFrame;
+  let asked = true;
+  while (asked && frames.length < cap) {
+    const afterRender = [];
+    frames.push(renderFrame(h, frame, { ...opts, afterRender }));
+    asked = asksForAnotherFrame(afterRender);
+    frame++;
+  }
+  return { frames, rested: !asked, lastFrame: frame - 1 };
+}
+
+// A continuous run whose camera drifts north under 25 m a frame, so cascade 3
+// is redrawn when it is 30 m from its own pin while cascade 2, drawn later,
+// is not: from then on cascade 2 is redrawn on even frames and cascade 3 on
+// odd ones, and no frame of a still camera redraws both.
+function driftOutOfPhase(h, opts) {
+  const poses = [0, 10, 20, 30, 30, 30, 30, 30];
+  const schedule = [];
+  poses.forEach((north, i) => {
+    schedule.push(
+      renderFrame(h, 900 + i, {
+        amortize: true,
+        cam: { x: CAM.x, y: CAM.y + north, z: CAM.z },
+        ...opts,
+      }),
+    );
+  });
+  return schedule;
+}
+const DRIFTED = { x: CAM.x, y: CAM.y + 30, z: CAM.z };
+const OUT_OF_PHASE = [
+  [0, 1, 2, 3],
+  [0, 1],
+  [0, 1, 2],
+  [0, 1, 3],
+  [0, 1, 2],
+  [0, 1],
+  [0, 1, 2],
+  [0, 1, 3],
+];
+
+test("R1. request-render mode: after the page's one request the far layers are redrawn within three frames, then the scene rests", () => {
+  const h = createHost();
+  const first = runRequestedFrames(h, 1000, { amortize: true, cam: CAM });
+  assert.equal(first.rested, true, "the first request comes to rest");
+  // The page moves a caster and asks for one frame. Both far layers were
+  // drawn before it, so both are kept on it.
+  const appFrame = first.lastFrame + 1;
+  const run = runRequestedFrames(h, appFrame, { amortize: true, cam: CAM });
+  assert.deepEqual(run.frames[0], [0, 1], "the page's frame keeps both layers");
+  assert.equal(run.rested, true, "a still scene comes to rest");
+  assert.ok(
+    run.frames.length <= 4,
+    `rest within three frames of the page's, took ${run.frames.length - 1}`,
+  );
+  for (const ci of [2, 3]) {
+    assert.ok(
+      run.frames.some((rendered) => rendered.includes(ci)),
+      `cascade ${ci} is redrawn after the page's change, before rest`,
+    );
+  }
+  // Nothing has changed since; the next frame the page asks for is again
+  // followed only by what the schedule owes.
+  const again = runRequestedFrames(h, run.lastFrame + 1, {
+    amortize: true,
+    cam: CAM,
+  });
+  assert.equal(again.rested, true);
+  assert.ok(again.frames.length <= 4);
+});
+
+test("R2. request-render mode with the far cascades out of phase: the far layers are redrawn and the scene still rests", () => {
+  const h = createHost();
+  assert.deepEqual(driftOutOfPhase(h), OUT_OF_PHASE, "the setup's schedule");
+  // The page goes on demand, rests, then moves a caster and asks for a frame.
+  const settle = runRequestedFrames(h, 910, { amortize: true, cam: DRIFTED });
+  assert.equal(settle.rested, true, "the drifted scene comes to rest");
+  const appFrame = settle.lastFrame + 1;
+  const run = runRequestedFrames(h, appFrame, {
+    amortize: true,
+    cam: DRIFTED,
+  });
+  assert.equal(run.rested, true, "out of phase, a still scene still rests");
+  assert.ok(
+    run.frames.length <= 4,
+    `rest within three frames of the page's, took ${run.frames.length - 1}`,
+  );
+  for (const ci of [2, 3]) {
+    assert.ok(
+      run.frames.some((rendered) => rendered.includes(ci)),
+      `cascade ${ci} is redrawn after the page's change, before rest`,
+    );
+  }
+});
+
+// One caster: a command with a bounding sphere north of the camera.
+const caster = (north) => [
+  {
+    boundingVolume: {
+      center: { x: CAM.x, y: CAM.y + 30, z: CAM.z + north },
+      radius: 5,
+    },
+  },
+];
+
+test("R5. request-render mode: a caster the page moves again during the requested frames is redrawn before the scene rests", () => {
+  const h = createHost();
+  assert.deepEqual(driftOutOfPhase(h), OUT_OF_PHASE, "the setup's schedule");
+  // Continuous frames 908 and 909, then the page renders on demand.
+  for (const f of [908, 909]) {
+    renderFrame(h, f, { amortize: true, cam: DRIFTED, commands: caster(0) });
+  }
+  // Frame 910 is the page's: cascade 2 is redrawn, cascade 3 (drawn at 907)
+  // is kept, so the pass asks for frame 911.
+  const first = [];
+  assert.deepEqual(
+    renderFrame(h, 910, {
+      amortize: true,
+      cam: DRIFTED,
+      commands: caster(0),
+      afterRender: first,
+    }),
+    [0, 1, 2],
+  );
+  assert.equal(asksForAnotherFrame(first), true, "frame 911 is asked for");
+  // Before frame 911 the page moves the caster (and asks for a frame too).
+  // Frame 911 redraws cascade 3 and keeps cascade 2, drawn at 910 with the
+  // caster where it was; that layer must be redrawn before the scene rests.
+  const frames = [];
+  let frame = 911;
+  let asked = true;
+  while (asked && frames.length < 12) {
+    const afterRender = [];
+    frames.push(
+      renderFrame(h, frame, {
+        amortize: true,
+        cam: DRIFTED,
+        commands: caster(40),
+        afterRender,
+      }),
+    );
+    asked = asksForAnotherFrame(afterRender);
+    frame++;
+  }
+  assert.deepEqual(frames[0], [0, 1, 3], "frame 911 keeps cascade 2");
+  assert.equal(asked, false, "the scene comes to rest");
+  assert.ok(
+    frames.length <= 4,
+    `rest within three frames, took ${frames.length}`,
+  );
+  for (const ci of [2, 3]) {
+    assert.ok(
+      frames.some((rendered) => rendered.includes(ci)),
+      `cascade ${ci} is redrawn after the caster moved, before rest`,
+    );
+  }
+});
+
+// Request-render mode after one request from the page: every frame rendered
+// moves the caster `step` metres north, as a caster driven by the clock moves
+// on each frame the scene renders, and the page asks for nothing more. Stops
+// at rest or after `cap` frames.
+function runMovingCaster(h, firstFrame, step, cap = 200) {
+  const frames = [];
+  let frame = firstFrame;
+  let north = 0;
+  let asked = true;
+  while (asked && frames.length < cap) {
+    north += step;
+    const afterRender = [];
+    frames.push(
+      renderFrame(h, frame, {
+        amortize: true,
+        cam: DRIFTED,
+        commands: caster(north),
+        afterRender,
+      }),
+    );
+    asked = asksForAnotherFrame(afterRender);
+    frame++;
+  }
+  return { frames, rested: !asked };
+}
+
+test("R6. request-render mode: a caster that moves on every rendered frame, with the far cascades out of phase, still lets the scene rest", () => {
+  const h = createHost();
+  assert.deepEqual(driftOutOfPhase(h), OUT_OF_PHASE, "the setup's schedule");
+  const settle = runRequestedFrames(h, 910, {
+    amortize: true,
+    cam: DRIFTED,
+    commands: caster(0),
+  });
+  assert.equal(settle.rested, true, "the still scene comes to rest");
+  const run = runMovingCaster(h, settle.lastFrame + 1, 0.5);
+  assert.ok(
+    run.frames.some((rendered) => !rendered.includes(2)) &&
+      run.frames.some((rendered) => !rendered.includes(3)),
+    "the run must keep each far layer on some frame, or it proves nothing",
+  );
+  assert.equal(
+    run.rested,
+    true,
+    `the scene comes to rest; ${run.frames.length} frames rendered`,
+  );
+  assert.ok(
+    run.frames.length <= 7,
+    `at most six frames after the page's, took ${run.frames.length - 1}`,
+  );
+  for (const ci of [2, 3]) {
+    assert.ok(
+      run.frames.some((rendered) => rendered.includes(ci)),
+      `cascade ${ci} is redrawn after the page's frame, before rest`,
+    );
+  }
+});
+
+// One caster whose bounds reads are counted.
+function countedCaster(counter, north = 0) {
+  const volume = {
+    center: { x: CAM.x, y: CAM.y + 30, z: CAM.z + north },
+    radius: 5,
+  };
+  return [
+    {
+      get boundingVolume() {
+        counter.reads++;
+        return volume;
+      },
+    },
+  ];
+}
+
+// In the fake host nothing but the casters' signature reads a command's bounds,
+// so the read count is the number of signatures taken.
+test("R7. the casters' signature is read once on a frame the amortizer asked for or asks from, and not on another view's call, a frame that asks for nothing, or with the switch off", () => {
+  const counter = { reads: 0 };
+  const commands = countedCaster(counter);
+  const frameReads = (h, frame, opts) => {
+    counter.reads = 0;
+    const afterRender = [];
+    renderFrame(h, frame, { cam: CAM, commands, afterRender, ...opts });
+    return { reads: counter.reads, asked: asksForAnotherFrame(afterRender) };
+  };
+  const off = createHost();
+  for (let f = 5000; f < 5004; f++) {
+    assert.deepEqual(
+      frameReads(off, f, { amortize: false }),
+      { reads: 0, asked: false },
+      `switch off, frame ${f}`,
+    );
+  }
+  const h = createHost();
+  assert.deepEqual(
+    frameReads(h, 6000, { amortize: true }),
+    { reads: 0, asked: false },
+    "the first frame draws every layer and asks for nothing",
+  );
+  assert.deepEqual(
+    frameReads(h, 6001, { amortize: true }),
+    { reads: 1, asked: true },
+    "the page's frame keeps the far layers and asks for the next frame",
+  );
+  assert.equal(
+    frameReads(h, 6001, { amortize: true }).reads,
+    0,
+    "another view's call in the same frame",
+  );
+  let frame = 6002;
+  let asked = true;
+  while (asked && frame < 6020) {
+    const result = frameReads(h, frame, { amortize: true });
+    assert.equal(result.reads, 1, `the requested frame ${frame}`);
+    asked = result.asked;
+    frame++;
+  }
+  assert.equal(asked, false, "the still scene comes to rest");
+  let cam = CAM;
+  for (let f = frame + 5; f < frame + 9; f++) {
+    cam = east(cam, 100);
+    assert.deepEqual(
+      frameReads(h, f, { amortize: true, cam }),
+      { reads: 0, asked: false },
+      `a moving camera redraws every layer, frame ${f}`,
+    );
+  }
+});
+
+test("R3. continuous rendering: the frame request changes no cascade decision and no receive write", () => {
+  const run = (withAfterRender) => {
+    const h = createHost();
+    const asked = [];
+    const record = [];
+    const poses = [0, 10, 20, 30, 30, 30, 30, 30, 30, 30, 600, 600, 600];
+    poses.forEach((north, i) => {
+      const afterRender = withAfterRender ? [] : undefined;
+      const rendered = renderFrame(h, 950 + i, {
+        amortize: true,
+        cam: { x: CAM.x, y: CAM.y + north, z: CAM.z },
+        afterRender,
+      });
+      record.push({
+        rendered,
+        writes: h.writes
+          .filter((w) => w.buffer === h.paramsBuffer)
+          .map((w) => [w.offset, Array.from(w.data)]),
+      });
+      if (afterRender) asked.push(asksForAnotherFrame(afterRender));
+    });
+    return { record, asked };
+  };
+  const plain = run(false);
+  const requesting = run(true);
+  assert.ok(
+    requesting.asked.some(Boolean),
+    "the run must include frames that ask for another, or it proves nothing",
+  );
+  assert.deepEqual(requesting.record, plain.record);
+});
+
+test("R4. the switch off, or no far layer kept: no frame is asked for", () => {
+  const off = createHost();
+  for (let f = 1100; f < 1106; f++) {
+    const afterRender = [];
+    renderFrame(off, f, { amortize: false, cam: CAM, afterRender });
+    assert.deepEqual(afterRender, [], `switch off, frame ${f}`);
+  }
+  const moving = createHost();
+  let cam = CAM;
+  for (let f = 1110; f < 1116; f++) {
+    const afterRender = [];
+    assert.deepEqual(
+      renderFrame(moving, f, { amortize: true, cam, afterRender }),
+      [0, 1, 2, 3],
+    );
+    assert.deepEqual(afterRender, [], `every far layer redrawn, frame ${f}`);
+    cam = east(cam, 100);
+  }
 });
 
 // ─── E. Scene publishes the switch on the frame state ───────────────────────

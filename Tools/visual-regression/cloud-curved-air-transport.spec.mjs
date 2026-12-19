@@ -365,7 +365,7 @@ async function loadSkyLut(mutate, label) {
   const engine = await bundle({
     path: skyRendererPath,
     source: `${text}\nexport { ensureLutBindGroup as __ensureLutBindGroup };\n`,
-    real: ["WebGPULunarLighting", "EclipseState"],
+    real: ["WebGPULunarLighting", "EclipseState", "MoonPhaseBrightness"],
     realDir: path.join(root, "packages/engine/Source/Core"),
     mutate,
     label,
@@ -398,7 +398,7 @@ async function loadFrameOrder({ sky, environment } = {}) {
   const environmentModule = await bundle({
     path: environmentPath,
     source: read(environmentPath),
-    real: ["WebGPULunarLighting", "EclipseState"],
+    real: ["WebGPULunarLighting", "EclipseState", "MoonPhaseBrightness"],
     mutate: environment?.mutate,
     label: environment?.label,
   });
@@ -816,8 +816,9 @@ test("a visible Moon updates its own sky view without moving the solar clock", a
     rig.frame(ensure);
     return [solar, lunar];
   };
-  // Moonlight is opt-in (`lighting.enableMoonLight`): unset, the visible Moon
-  // bakes no sky view of its own.
+  // A frame whose lighting does not carry the moonlight switch
+  // (`lighting.enableMoonLight`) is off: the visible Moon bakes no sky view of
+  // its own.
   const off = skyRig({ cloudsOn: true });
   Object.assign(off.skyAtmosphere, {
     useScatteringLut: true,

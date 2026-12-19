@@ -73,7 +73,8 @@ const REGISTRY_CENSUS = {
   // Four more: the scene quality preset cells' rigs, the default view, orbit, flight and ground with the preset "high" (rigs/quality-preset-high-*.mjs), tagged quality-preset.
   // Three more: the SSR water lake wall with aerial perspective and unified linear HDR on, and its SSR-off and AP-off variants (rigs/ssr-water-lake-wall-ap-unified-hdr*.mjs).
   // One more: the model light-colour rig (rigs/model-light-color.mjs, landing cell E-MODEL-light-color), tagged model-shading.
-  total: 355,
+  // Seven more, the scenes of the moonlight, shorebreak, river raster and wind-tensor switch cells: the night cloud underside under a full, a half and a crescent Moon (rigs/cloud-underside-moonlit-*-cov055.mjs), tagged cloud; Kauai's north shore from 12 m and from 110 m (rigs/shorebreak-kauai-beach-*.mjs) and the St. Lawrence from 1,500 m (rigs/river-flow-raster-st-lawrence.mjs), tagged water; the weather-map deck from orbit (rigs/cloud-wind-tensor-orbit-wx.mjs), tagged weather.
+  total: 362,
   byTag: {
     "wave-end": 13,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -101,7 +102,9 @@ const REGISTRY_CENSUS = {
     // It is 66 because the single-deck specialisation rigs of landing cells
     // E-ON-full, E-ON-full-night and E-ON-full-orbit joined it.
     // Four MSFS showcase rigs added msfs-global-cloud-front-orbit (+1).
-    cloud: 67,
+    // It is 70 because the moonlight switch cells' three moonlit copies of
+    // cloud-underside-night-cov055 joined it (full, half and crescent Moon).
+    cloud: 70,
     // The polar family's harvest re-declared every scene its probes captured
     // or measured, for the kept probe and the archived ones alike, so a
     // retired probe's scene stays on record: one rig per capture, with the
@@ -167,7 +170,8 @@ const REGISTRY_CENSUS = {
     // joined it when the landing probe took the E-W cells in from the
     // out-of-tree instrument that had run them.
     // The Wave 11 realism parity probe added one weather rig; Wave 12 8-biome matrix adds one more; Wave 15 gauntlet adds one more; MSFS showcase rigs add two more.
-    weather: 45,
+    // The wind-tensor switch cells' orbital weather-map rig adds one (rigs/cloud-wind-tensor-orbit-wx.mjs).
+    weather: 46,
     // The globe family's harvest (probe-kit wave 1, DX-108) declared one rig
     // per scene its sixteen probes capture or measure: kept, migrated and
     // retired probes alike, so a retired probe's scene stays on record.
@@ -212,7 +216,10 @@ const REGISTRY_CENSUS = {
     // The Wave 15 perf/visual gauntlet rig adds one (rigs/wave15-perf-visual-gauntlet.mjs).
     // MSFS showcase rig msfs-coastal-surf-reef adds 1 water rig.
     // The relief cell's rig adds one (rigs/water-proof-fft-relief-land.mjs).
-    water: 52,
+    // The shorebreak switch cells' two Kauai shore rigs and the river raster
+    // switch cell's St. Lawrence rig add three (rigs/shorebreak-kauai-beach-ground.mjs,
+    // rigs/shorebreak-kauai-beach-low-flight.mjs, rigs/river-flow-raster-st-lawrence.mjs).
+    water: 55,
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
     // The placement grid, and the Draco truck with its label of the switch

@@ -338,7 +338,8 @@ const REAL_WEBGPU_SOURCES = REAL_PATHS.filter((name) => name.endsWith(".ts"))
 const RENDERER_ENTRY = [
   'import { beginCloudFrameAttempt, prepareCloudFrameAndEncodeMask, executePreparedCloudFrame, completePreparedCloudMask, cancelPreparedCloudFrame, ensureCloudCache } from "./WebGPUProceduralCloudRenderer.js";',
   'import { resolveCloudPreset, describeCloudMarchBudget, buildCloudQualityInputs, cloudMarchCost, CLOUD_MARCH_BUDGET_DEFAULT } from "./WebGPUCloudTierPresets.js";',
-  "export { beginCloudFrameAttempt, prepareCloudFrameAndEncodeMask, executePreparedCloudFrame, completePreparedCloudMask, cancelPreparedCloudFrame, ensureCloudCache, resolveCloudPreset, describeCloudMarchBudget, buildCloudQualityInputs, cloudMarchCost, CLOUD_MARCH_BUDGET_DEFAULT };",
+  'import { CLOUD_TIMED_PASS_NAMES } from "./WebGPUCloudObservability.js";',
+  "export { beginCloudFrameAttempt, prepareCloudFrameAndEncodeMask, executePreparedCloudFrame, completePreparedCloudMask, cancelPreparedCloudFrame, ensureCloudCache, resolveCloudPreset, describeCloudMarchBudget, buildCloudQualityInputs, cloudMarchCost, CLOUD_MARCH_BUDGET_DEFAULT, CLOUD_TIMED_PASS_NAMES };",
 ].join("\n");
 
 const rendererCache = new Map();
@@ -1222,6 +1223,110 @@ function withoutRefusalCounter(record) {
   return { remaining: { ...record, counters }, marchBudgetRefused };
 }
 
+// The pass registry the recorded `passCounts` slots index, slot by slot. A
+// label the registry gains is appended after these, so each recorded slot
+// keeps its meaning, and a gained slot reads zero on every recorded frame
+// because none of them encodes its pass.
+const RECORDED_PASS_NAMES = Object.freeze([
+  "CloudShadow map pass",
+  "CloudShadow cascade atlas pass",
+  "ProceduralClouds half-res pass",
+  "CloudReconstructionAttachments pass",
+  "CloudTemporalResolve pass",
+  "CloudUpscale composite pass",
+  "ProceduralClouds pass",
+  "ProceduralClouds transmittance-mask pass",
+  "CloudPrimaryReuse march pass",
+  "CloudPrimaryReuse composite pass",
+  "Cloud occupancy invalidation",
+  "Cloud occupancy refresh",
+  "Cloud occupancy parent bounds",
+  "Cloud density cache refresh",
+  "Cloud deep-shadow density snapshot",
+  "Cloud deep-shadow refresh",
+  "Cloud texture copy",
+  "Cloud buffer copy",
+  "Cloud buffer clear",
+]);
+
+function withoutPassCounts(record) {
+  const { passCounts, ...counters } = record.counters;
+  return { rest: { ...record, counters }, passCounts };
+}
+
+function readIdentityFixture(frames) {
+  const fixture = JSON.parse(readFileSync(FIXTURE, "utf8"));
+  assert.deepEqual(
+    fixture.frames.map((record) => record.id),
+    frames.map((frame) => frame.id),
+    "the fixture records exactly the spec's frames",
+  );
+  return fixture;
+}
+
+/**
+ * Compares every fitting frame with its recording: the whole record apart
+ * from the refusal counter, with the pass slots compared slot by slot against
+ * the recorded registry and every slot gained since required to read zero.
+ *
+ * @param {object} engine The renderer bundle.
+ * @param {object} fixture The recorded frames.
+ * @param {object[]} frames The frame descriptions.
+ * @returns {{applied: number, steps: number}} Budgeted frame counts.
+ */
+function assertIdentity(engine, fixture, frames) {
+  const names = engine.CLOUD_TIMED_PASS_NAMES;
+  assert.deepEqual(
+    names.slice(0, RECORDED_PASS_NAMES.length),
+    RECORDED_PASS_NAMES,
+    "the registry keeps the recorded pass slots in order; a new label is appended at its end",
+  );
+  let applied = 0;
+  let steps = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const live = recordFrame(engine, frames[i]);
+    const recorded = fixture.frames[i];
+    const { remaining, marchBudgetRefused } = withoutRefusalCounter(live);
+    assert.equal(
+      marchBudgetRefused,
+      0,
+      `${live.id}: a fitting frame is not refused`,
+    );
+    assert.equal(live.outcome, "prepared", `${live.id}: outcome`);
+    assertNoZeroStepEncode(live);
+    const liveSlots = withoutPassCounts(remaining);
+    const recordedSlots = withoutPassCounts(
+      withoutRefusalCounter(recorded).remaining,
+    );
+    assert.deepEqual(liveSlots.rest, recordedSlots.rest, live.id);
+    assert.equal(
+      recordedSlots.passCounts.length,
+      RECORDED_PASS_NAMES.length,
+      `${live.id}: the recording has one slot per recorded pass name`,
+    );
+    assert.equal(
+      liveSlots.passCounts.length,
+      names.length,
+      `${live.id}: one live slot per registered pass name`,
+    );
+    assert.deepEqual(
+      liveSlots.passCounts.slice(0, RECORDED_PASS_NAMES.length),
+      recordedSlots.passCounts,
+      `${live.id}: recorded pass slots`,
+    );
+    for (let s = RECORDED_PASS_NAMES.length; s < names.length; s++) {
+      assert.equal(
+        liveSlots.passCounts[s],
+        0,
+        `${live.id}: "${names[s]}" is not encoded on a recorded frame`,
+      );
+    }
+    if (live.budget.budgetApplied) applied++;
+    if (live.budget.budgetApplied && live.preset.primarySteps > 1) steps++;
+  }
+  return { applied, steps };
+}
+
 function gitShow(tree, rel) {
   return lf(
     execFileSync("git", ["show", `${tree}:${rel}`], {
@@ -1265,34 +1370,9 @@ rendererTest(
       );
       return;
     }
-    const fixture = JSON.parse(readFileSync(FIXTURE, "utf8"));
-    assert.deepEqual(
-      fixture.frames.map((record) => record.id),
-      frames.map((frame) => frame.id),
-      "the fixture records exactly the spec's frames",
-    );
+    const fixture = readIdentityFixture(frames);
     const engine = await loadRenderer("live");
-    let applied = 0;
-    let steps = 0;
-    for (let i = 0; i < frames.length; i++) {
-      const live = recordFrame(engine, frames[i]);
-      const recorded = fixture.frames[i];
-      const { remaining, marchBudgetRefused } = withoutRefusalCounter(live);
-      assert.equal(
-        marchBudgetRefused,
-        0,
-        `${live.id}: a fitting frame is not refused`,
-      );
-      assert.equal(live.outcome, "prepared", `${live.id}: outcome`);
-      assertNoZeroStepEncode(live);
-      assert.deepEqual(
-        remaining,
-        withoutRefusalCounter(recorded).remaining,
-        live.id,
-      );
-      if (live.budget.budgetApplied) applied++;
-      if (live.budget.budgetApplied && live.preset.primarySteps > 1) steps++;
-    }
+    const { applied, steps } = assertIdentity(engine, fixture, frames);
     assert.ok(applied >= 10, "the sweep includes budgeted frames");
     assert.ok(
       steps >= 5,
@@ -1320,3 +1400,65 @@ rendererTest(
     assert.throws(() => assertRendererRefusal(mutant), assert.AssertionError);
   },
 );
+
+const PASS_SLOT_INCREMENT = "counters.passCounts[index]++;";
+const QUARTER_RES_LABEL = '"ProceduralClouds quarter-res checkerboard pass",';
+const HALF_RES_LABEL = '"ProceduralClouds half-res pass",';
+
+// Each rewrite of the pass registry or its counting, with the S3 assertion it
+// must trip.
+const PASS_SLOT_MUTANTS = [
+  {
+    name: "a recorded pass slot counts each pass twice",
+    message: /recorded pass slots/,
+    override: {
+      basename: "WebGPUCloudObservability.ts",
+      label: "recorded slot doubled",
+      mutate: replaceExactlyOnce(
+        PASS_SLOT_INCREMENT,
+        "counters.passCounts[index] += 2;",
+        "pass slot increment",
+      ),
+    },
+  },
+  {
+    name: "a gained pass slot is raised on a recorded frame",
+    message: /is not encoded on a recorded frame/,
+    override: {
+      basename: "WebGPUCloudObservability.ts",
+      label: "gained slot raised",
+      mutate: replaceExactlyOnce(
+        PASS_SLOT_INCREMENT,
+        `${PASS_SLOT_INCREMENT} counters.passCounts[counters.passCounts.length - 1]++;`,
+        "pass slot increment",
+      ),
+    },
+  },
+  {
+    name: "a label enters the registry before its end",
+    message: /keeps the recorded pass slots in order/,
+    override: {
+      basename: "WebGPUCloudObservability.ts",
+      label: "label inserted mid-registry",
+      mutate: (text) =>
+        replaceExactlyOnce(
+          HALF_RES_LABEL,
+          `${HALF_RES_LABEL} ${QUARTER_RES_LABEL}`,
+          "half-res label",
+        )(replaceExactlyOnce(QUARTER_RES_LABEL, "", "quarter-res label")(text)),
+    },
+  },
+];
+
+for (const { name, message, override } of PASS_SLOT_MUTANTS) {
+  rendererTest(`S4: ${name} turns S3 red`, async () => {
+    const frames = identityFrames();
+    const fixture = readIdentityFixture(frames);
+    const mutant = await loadRenderer(override.label, [override]);
+    assert.throws(
+      () => assertIdentity(mutant, fixture, frames),
+      (error) =>
+        error instanceof assert.AssertionError && message.test(error.message),
+    );
+  });
+}

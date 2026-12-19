@@ -2503,16 +2503,31 @@ test("actual cloud capture records a mask draw with the main group, current enco
 const MOON_DIRECTION = { x: 0.6, y: 0, z: 0.8 };
 const MOON_PHASE = 0.5;
 const MOON_INTENSITY = 0.05;
+// A half-lit Moon stands at 90 degrees of phase angle. Its brightness against
+// the full Moon follows the published rise of the Moon's integrated magnitude
+// with the phase angle a in degrees, 0.026 |a| + 4e-9 a^4 (Allen,
+// "Astrophysical Quantities"; Krisciunas and Schaefer, PASP 103, 1033
+// (1991)), less what that curve leaves at 180 degrees so a new Moon gives
+// nothing. Written out here and not taken from the engine: about 0.0907,
+// where the lit fraction alone would say 0.5.
+const moonFluxAt = (degrees) =>
+  10 ** (-0.4 * (0.026 * degrees + 4e-9 * degrees ** 4));
+const HALF_MOON_BRIGHTNESS =
+  (moonFluxAt(90) - moonFluxAt(180)) / (1 - moonFluxAt(180));
 // The bundle that packs the moon term: the lunar-eclipse factor of the
-// incident moonlight is read from the eclipse state.
-const MOON_REAL = ["EclipseState.js"];
+// incident moonlight is read from the eclipse state, and its fall with phase
+// from the scene's phase-brightness module.
+const MOON_REAL = ["EclipseState.js", "MoonPhaseBrightness.ts"];
 
 /**
  * Floats 88-90, 92-94 and 95 of the one cloud uniform upload a frame makes
  * with the sun at the camera's horizon and at its zenith. Every frame carries
  * the Moon; `moonlight` is the page's switch.
  */
-async function uploadedSunSlots(engine, { moonlight = false } = {}) {
+async function uploadedSunSlots(
+  engine,
+  { moonlight = false, moonDirection = MOON_DIRECTION, cameraHeight } = {},
+) {
   const slots = [];
   for (const sun of [
     { x: 0, y: 0.6, z: -0.8 },
@@ -2520,8 +2535,15 @@ async function uploadedSunSlots(engine, { moonlight = false } = {}) {
   ]) {
     const fixture = makeCloudFixture();
     fixture.context.uniformState.sunDirectionWC = sun;
+    if (cameraHeight !== undefined) {
+      // The fixture's camera stands on the +z axis; move it along that axis.
+      const camera = fixture.frameState.camera;
+      const seaLevel = camera.positionWC.z - camera.positionCartographic.height;
+      camera.positionWC = { x: 0, y: 0, z: seaLevel + cameraHeight };
+      camera.positionCartographic = { height: cameraHeight };
+    }
     Object.assign(fixture.frameState, {
-      moonDirectionWC: { ...MOON_DIRECTION },
+      moonDirectionWC: { ...moonDirection },
       moonPhaseFraction: MOON_PHASE,
       atmosphericConditions: {
         lighting: { enableMoonLight: moonlight, moonIntensity: MOON_INTENSITY },
@@ -2562,7 +2584,13 @@ function assertMoonlit(frames) {
       frame.moon,
       [MOON_DIRECTION.x, MOON_DIRECTION.y, MOON_DIRECTION.z].map(Math.fround),
     );
-    assert.equal(frame.strength, Math.fround(MOON_INTENSITY * MOON_PHASE));
+    // The strength is a 32-bit float; its spacing near 0.0045 is 4.7e-10.
+    const expected = MOON_INTENSITY * HALF_MOON_BRIGHTNESS;
+    assert.ok(
+      Math.abs(frame.strength - expected) < 1e-9,
+      `float 95 is ${frame.strength}, the half-lit Moon gives ${expected}`,
+    );
+    assert.ok(frame.strength < MOON_INTENSITY * MOON_PHASE * 0.25);
   }
 }
 
@@ -2619,6 +2647,151 @@ test("the moon-slot check fails when float 90 is written 1 without moonlight, or
   await assert.rejects(
     async () =>
       assertMoonlit(await uploadedSunSlots(noStrength, { moonlight: true })),
+    assert.AssertionError,
+  );
+});
+
+// The camera of these frames stands on the +z axis 1000 m up, so the z of a
+// Moon direction is the sine of the Moon's elevation there.
+const moonAtElevation = (degrees) => {
+  const radians = (degrees * Math.PI) / 180;
+  return { x: Math.cos(radians), y: 0, z: Math.sin(radians) };
+};
+
+async function moonHorizonSlots(engine) {
+  const moonlit = (degrees) =>
+    uploadedSunSlots(engine, {
+      moonlight: true,
+      moonDirection: moonAtElevation(degrees),
+    });
+  return {
+    high: await uploadedSunSlots(engine, { moonlight: true }),
+    onHorizon: await moonlit(0),
+    setting: await moonlit(-2),
+    set: await moonlit(-5.9),
+    off: await uploadedSunSlots(engine, {
+      moonDirection: moonAtElevation(-5.9),
+    }),
+  };
+}
+
+function assertMoonHorizon({ high, onHorizon, setting, set, off }) {
+  const full = high[0].strength;
+  assert.ok(full > 0);
+  // On the horizon the clouds are handed the same 32-bit strength as with the
+  // Moon high, and the Moon's direction.
+  for (const frame of onHorizon) {
+    assert.equal(frame.strength, full);
+    assert.deepEqual(frame.moon, [1, 0, 0]);
+  }
+  // Two degrees down some of it is left.
+  for (const frame of setting) {
+    assert.ok(
+      frame.strength > 0 && frame.strength < full,
+      `float 95 is ${frame.strength} with the Moon two degrees down`,
+    );
+  }
+  // Clearly below, the upload is the one a page without moonlight makes.
+  assert.deepEqual(set, off);
+  for (const frame of set) {
+    assert.deepEqual(frame.moon, [0, 0, 0]);
+    assert.equal(frame.strength, 0);
+  }
+}
+
+test("a Moon below the camera's horizon lights no cloud, and one on or above it is packed as before", async () => {
+  assertMoonHorizon(
+    await moonHorizonSlots(await loadHarness({ extraReal: MOON_REAL })),
+  );
+  // Inertness: without the horizon test the set Moon still lights the clouds.
+  const before = "moonHorizonVisibility(moon, camPos, cameraHeightM);";
+  const label = "the horizon test dropped from the cloud moon strength";
+  const ungated = await loadHarness({
+    extraReal: MOON_REAL,
+    overrides: [
+      {
+        basename: "WebGPUCloudFrameUniformPacker.ts",
+        mutate: (source) => replaceExactlyOnce(source, before, "1;", label),
+        label,
+      },
+    ],
+  });
+  await assert.rejects(
+    async () => assertMoonHorizon(await moonHorizonSlots(ungated)),
+    assert.AssertionError,
+  );
+});
+
+// From 10 km the horizon lies 3.2 degrees below the plane through the camera,
+// so a Moon 3 degrees below that plane is still above the horizon the camera
+// sees. The horizon test must be given the camera's height to know it.
+const HIGH_CAMERA = 10000;
+const MOON_IN_THE_DIP = -3;
+
+async function moonInTheDipSlots(engine) {
+  return {
+    high: await uploadedSunSlots(engine, {
+      moonlight: true,
+      cameraHeight: HIGH_CAMERA,
+    }),
+    inTheDip: await uploadedSunSlots(engine, {
+      moonlight: true,
+      moonDirection: moonAtElevation(MOON_IN_THE_DIP),
+      cameraHeight: HIGH_CAMERA,
+    }),
+  };
+}
+
+function assertMoonInTheDipLights({ high, inTheDip }) {
+  const full = high[0].strength;
+  assert.ok(full > 0);
+  const direction = moonAtElevation(MOON_IN_THE_DIP);
+  for (const frame of inTheDip) {
+    assert.equal(
+      frame.strength,
+      full,
+      `float 95 is ${frame.strength} from 10 km with the Moon 3 degrees under the camera's level, inside the horizon's dip; a Moon well up gives ${full}`,
+    );
+    assert.deepEqual(
+      frame.moon,
+      [direction.x, direction.y, direction.z].map(Math.fround),
+    );
+  }
+}
+
+const packerWithoutCameraHeight = () => {
+  const label = "the camera's height dropped from the horizon test";
+  return loadHarness({
+    extraReal: MOON_REAL,
+    overrides: [
+      {
+        basename: "WebGPUCloudFrameUniformPacker.ts",
+        mutate: (source) =>
+          replaceExactlyOnce(
+            source,
+            "moonHorizonVisibility(moon, camPos, cameraHeightM);",
+            "moonHorizonVisibility(moon, camPos, 0);",
+            label,
+          ),
+        label,
+      },
+    ],
+  });
+};
+
+test("from 10 km a Moon inside the horizon's dip lights the clouds as a Moon well up does", async () => {
+  // For an inertness run only: with CESIUM_SPEC_MOON_HEIGHT_MUTANT=1 the packer
+  // under test is the one that ignores the camera's height, and this fails.
+  const engine =
+    process.env.CESIUM_SPEC_MOON_HEIGHT_MUTANT === "1"
+      ? await packerWithoutCameraHeight()
+      : await loadHarness({ extraReal: MOON_REAL });
+  assertMoonInTheDipLights(await moonInTheDipSlots(engine));
+  // Inertness: a packer that ignores the camera's height takes that Moon for
+  // set and hands the clouds nothing.
+  const flat = await packerWithoutCameraHeight();
+  await assert.rejects(
+    async () => assertMoonInTheDipLights(await moonInTheDipSlots(flat)),
     assert.AssertionError,
   );
 });

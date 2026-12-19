@@ -1657,3 +1657,146 @@ The seat's reading (not the maintainer's words):
 2. Not ready, and kept: the seat's landing clone and port clone of 2026-12-13, which were in use.
 3. Not covered: the clones of the other agents. They stay theirs to retire (R-2026-11-28-M2, R-2026-12-06-M6); the
    seat reported their sizes and asked about the two largest by name.
+
+## Maintainer rulings of 2026-12-18 (R-2026-12-18-M2 … -M10)
+
+Typed by the maintainer in the seat session on Friday 2026-12-18; the times are the machine clock (`date`), US
+Eastern, and "about" marks a time read from the session's order and not from the clock. The ids are the seat's. Each
+quotation is verbatim, spelling included; "the seat's reading" is not the maintainer's words. Not yet in this file:
+the directions of 2026-12-14 to 2026-12-17 and R-2026-12-18-M1 (the clone-retirement word of that morning), which are
+in the seat record.
+
+### R-2026-12-18-M2 (maintainer, 2026-12-18 about 17:35 EST, quoted): Antigravity's tree is handed over; review it adversarially, fix it, land it
+
+"Neon just ran out of usage and Astra is pretty close to out of usage as well. Neon cherry picked a lot of what Astra
+has done so far and has the changes that are closest to landing. [the path of Neon's handoff file] Lets review all of
+the changes and review them adversarially, then lets make any needed fixes and land them on main."
+
+The seat's reading (not the maintainer's words):
+
+1. It is the hand-over word for the clone `cesium-lane-neon-20261214` (the contributor's cycles 1 to 14). The seat
+   reads that clone and never writes in it. Codex's own tree stays parked.
+2. It landed as Batch 1751.
+
+### R-2026-12-18-M3 (maintainer, 2026-12-18 about 17:55 EST, quoted): one package, landed first, its features tested after
+
+"One quick note, no sandbagging this! We should try to land this as one larger package then test individual features
+touched by the changes after we land it."
+
+The seat's reading (not the maintainer's words):
+
+1. Before the landing the seat kept what the commit needed: the merge, one adversarial review pass aimed at landing
+   blockers, the gates against main's known reds, a default-page identity row, and every new switch off.
+2. Every feature-level finding became a row, and the per-feature review with the switch on follows the landing
+   (`NEW-NEON-CYCLES-ONOFF-REVIEW-OWED` in `DEFERRED_WORK.md`).
+
+### R-2026-12-18-M4 (maintainer, 2026-12-18 about 18:05 EST, quoted): review what the previous seat landed
+
+"After we finish the landing, lets look over everything Opus landed over the past two days as well and do some
+additional reviews"
+
+The seat's reading (not the maintainer's words): a read-only review of Batches 1728 to 1750 after Batch 1751, and
+fix batches for what it finds.
+
+### R-2026-12-18-M5 (maintainer, 2026-12-18 about 18:15 EST, quoted): pipelines load asynchronously; a defective asynchronous form is repaired, not replaced by a synchronous one
+
+The seat had said it would restore main's synchronous cloud shadow pipeline and file the contributor's asynchronous
+form as a row. The maintainer, verbatim: "So we will fix the async issues and get this working async correct? The sync
+version is just temporary? If not we are introducing a large amount of loading time from something that is suppose to
+load async and WMTS style"
+
+The seat's reading (not the maintainer's words):
+
+1. Pipelines load asynchronously and progressively: the last good result stays in use until its replacement is ready,
+   as a parent tile does.
+2. When a review finds an asynchronous pipeline path defective, the repair is its failure path and its keep-last-good,
+   in the same batch. A synchronous fallback is at most temporary and is said to be so.
+3. The synchronous compiles still on main are named in `NEW-SYNCHRONOUS-PIPELINE-COMPILES-LEFT`.
+
+### R-2026-12-18-M6 (maintainer, 2026-12-18 about 21:20 EST, quoted): the two cloud shader hash fixtures are recorded again, for Batch 1751
+
+The seat had asked whether to record again the two cloud shader hash fixtures that still pinned the text of Batch
+1750, or to land with their three tests red. The maintainer, verbatim: "Lets roll with repin."
+
+The seat's reading (not the maintainer's words): the word is for Batch 1751 only: hash values only, computed by the
+specs' own code paths, with the executed OFF and ON equivalence tests passing. A later change of cloud shader text
+asks again, until the maintainer says otherwise.
+
+### R-2026-12-18-M7 (maintainer, 2026-12-18 about 21:27 EST, quoted): the same place at the same epoch looks the same on two systems
+
+"Yes the goal is the same location at the same epoch would look identical between two systems outside of random gpu
+float drift or graphics settings."
+
+### R-2026-12-18-M8 (maintainer, 2026-12-18 about 21:35 EST, quoted): a user who joins later sees the same view
+
+"It also needs to work if a third user, after the first two users started advancing time, also wanted the same view at
+the new epoch the first two users had advanced from the original one to the new current one. If the third user started
+at the new current one all three should have the same view"
+
+### R-2026-12-18-M9 (maintainer, 2026-12-18 about 21:45 EST, quoted): no cost, everything from the seed or from shared data, fine detail exempt
+
+"This seed functionality must also not effect performance. Since nothing is random, everything is either procedurally
+generated from the seed OR comes from shared data sources like open-meteo, everything that isn't a subtle variation
+should be repeatable and predictable for a given location and timestamp. Including lightning strinkes." and "Each drop
+or rain, each bubble of foam, or each snowflake does not need to be the same across multiple machines."
+
+The seat's reading of M7 to M9 (not the maintainer's words):
+
+1. Environment determinism is a goal. The picture at a scene time depends on one shared seed, that time and the place:
+   not on when a session started, how fast or in what steps it advanced, or whether it jumped there.
+2. Nothing that reaches a pixel reads a wall clock, a first-frame epoch or an unseeded random source. Per-particle
+   detail (a raindrop, a foam bubble, a snowflake) is exempt.
+3. The work is the row `NEW-ENVIRONMENT-SHARED-SEED-AND-EPOCH`; its first deliverable is a census of environment state
+   by how much history each piece carries.
+
+### R-2026-12-18-M10 (maintainer, 2026-12-18 23:37 EST, quoted): moonlight is on by default, and its strength follows the Moon's phase
+
+The maintainer had asked "Okay, did we fix black night clouds?". They were not fixed: Batch 1751 landed
+`atmosphericConditions.lighting.enableMoonLight` off, as it landed every new switch. The seat asked "Should moonlight
+be on by default once the moonlit pictures pass?". The maintainer, verbatim: "Yeah moonlight should be on by default
+but it should work with the phases of the moon which will modulate how much light is reflected onto earth"
+
+The seat's reading (not the maintainer's words):
+
+1. The default of `enableMoonLight` is `true`. This is the maintainer's route for a default-on switch whose readers
+   are WebGPU only (volumetric clouds, the scattering-table sky and the ocean's reflection probe have no WebGL
+   counterpart).
+2. The strength of moonlight follows the Moon's integrated brightness against phase angle, a published photometric
+   law, and not the lit fraction of the disc: a half-lit Moon gives about a tenth of a full Moon's light.
+3. The flip carries the full bar of a default change. Other readers of the Moon's phase that scale light their own
+   way are brought to the same law in a later batch, each with its own pictures
+   (`NEW-MOON-PHASE-ONE-LAW-FOR-EVERY-READER`).
+4. A Moon below the camera's horizon lights no cloud. This is the seat's rule and not the maintainer's words: the
+   review of the flip found the clouds' lunar sky bounce lit by a Moon that had set, which a default-on light may not
+   do. Batch 1752 applies it once a frame, where the strength is uploaded; the test for each cloud sample is a row of
+   its own, because it changes cloud shader text.
+
+## Maintainer rulings of 2026-12-19 (R-2026-12-19-M1, -M2)
+
+Typed by the maintainer in the seat session on Saturday 2026-12-19, under the same conventions as the section above.
+
+### R-2026-12-19-M1 (maintainer, 2026-12-19 about 00:45 EST, quoted): the timing readings are taken again on a quiet machine
+
+The seat had reported that the before/after browser run of Batch 1751 took its timing readings while five lanes
+shared the machine. The maintainer, verbatim: "We should plan to run the tests again on a quiet machine."
+
+The seat's reading (not the maintainer's words):
+
+1. A timing verdict taken while lanes or other runs share the machine is a lead, never a finding.
+2. After the lanes and the browser run have ended, with nothing else running, the default pages are timed again on
+   both renderers in the probe's timing mode, on main before Batch 1751, on Batch 1751 and on the next landed tree;
+   a reading over its band is repeated before it is reported.
+
+### R-2026-12-19-M2 (maintainer, 2026-12-19 about 00:53 EST, quoted): compare our sky, weather and water with two public renderers, and keep improving
+
+"I am having Astra do this as well but look over https://github.com/Fishypants/cloudscape &
+https://github.com/Noniv/web-ocean for cloud, atmosphere, weater, water, etc improvements that we should be looking
+at and comparing against our features and code. We want to keep figuring out ways to improve our features"
+
+The seat's reading (not the maintainer's words):
+
+1. Both repositories were read at a fixed revision by two read-only lanes and compared with our own lines; nothing
+   was copied, and a constant of theirs is never taken as ours (R-2026-12-05-M7 holds for every tuning).
+2. The result is a ranked list of candidates in the seat's record and in the post-landing plan. A candidate becomes
+   a tracker row when its own lines in our tree have been re-read at the tip, and a lane when it is scheduled.
+3. Codex makes its own comparison; the two lists are merged when both exist.

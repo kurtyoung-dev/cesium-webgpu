@@ -54,6 +54,65 @@ test.afterEach(() => {
 // S1: landingStagePayload payload round-tripping and dial partitioning
 // -----------------------------------------------------------------------------
 
+/**
+ * The payload categories a rig dial lands in, by name: the stage's own and
+ * the extensions of lib/landing-stage-extensions.mjs.
+ */
+function dialCategories(rig, payload, dialKey) {
+  const lands = {
+    scene: dialKey in payload.scene,
+    globe: dialKey in payload.globe,
+    water: dialKey in payload.water,
+    volumetric: dialKey in payload.volumetric,
+    stepDials: payload.stepDials.includes(dialKey),
+    cloudsEnabled:
+      (dialKey === "cloudsEnabled" || dialKey === "enableVolumetric") &&
+      payload.cloudsEnabled !== null,
+    fog: dialKey in (payload.fog ?? {}),
+    // The water and scene dials (payload.waterScene) and an object-valued
+    // synthetic terrain (payload.syntheticTerrain).
+    waterScene:
+      WATER_SCENE_DIALS.includes(dialKey) &&
+      dialKey in (payload.waterScene ?? {}),
+    syntheticTerrain:
+      dialKey === "terrain" &&
+      isSyntheticTerrainSpec(rig.dials.terrain) &&
+      payload.syntheticTerrain !== null &&
+      payload.syntheticTerrain !== undefined,
+    // The TAA dials (payload.taaDials, lib/taa-dials.mjs), polylines
+    // (payload.polylines, lib/landing-polyline-dial.mjs) and flat quads
+    // (payload.flatQuads, lib/landing-quad-dial.mjs).
+    taaDials: dialKey in (payload.taaDials ?? {}),
+    polylines: dialKey === "polylines" && Array.isArray(payload.polylines),
+    flatQuads: dialKey === "flatQuads" && Array.isArray(payload.flatQuads),
+    // The subjects (payload.subjects, lib/landing-subject-dials.mjs).
+    subjects:
+      SUBJECT_DIALS.includes(dialKey) && dialKey in (payload.subjects ?? {}),
+    horizon3Dials: dialKey in (payload.horizon3Dials ?? {}),
+    // The frame-sequence stage dials (payload.sequenceDials,
+    // lib/frame-sequence-dials.mjs): scene switches the extension sets once,
+    // after the stage's own dials, and reads back from the engine.
+    sequenceDials: dialKey in (payload.sequenceDials ?? {}),
+    // The engine switch dials a rig carries (payload.switchDials,
+    // lib/landing-switch-dials.mjs): a list of page dials, each naming the
+    // rig dial it sets.
+    switchDials: (payload.switchDials ?? []).some(
+      (dial) => dial.name === dialKey,
+    ),
+  };
+  return Object.keys(lands).filter((name) => lands[name]);
+}
+
+/** A rig dial lands in exactly one payload category. */
+function assertOneCategory(rig, payload, dialKey) {
+  const count = dialCategories(rig, payload, dialKey).length;
+  assert.equal(
+    count,
+    1,
+    `rig ${rig.id} dial ${dialKey} must land in exactly one category (got ${count})`,
+  );
+}
+
 test("S1: landingStagePayload returns JSON-round-trippable payload for every LANDING_CELLS rig", async () => {
   const rigs = await loadRigs();
   for (const [cellName, cell] of Object.entries(LANDING_CELLS)) {
@@ -84,62 +143,63 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
     assert.ok(rig, `rig ${cell.rig} must exist`);
     const payload = landingStagePayload(rig);
     for (const dialKey of Object.keys(rig.dials ?? {})) {
-      const inScene = dialKey in payload.scene;
-      const inGlobe = dialKey in payload.globe;
-      const inWater = dialKey in payload.water;
-      const inVolumetric = dialKey in payload.volumetric;
-      const inStepDials = payload.stepDials.includes(dialKey);
-      const inCloudsEnabled =
-        (dialKey === "cloudsEnabled" || dialKey === "enableVolumetric") &&
-        payload.cloudsEnabled !== null;
-      const inFog = dialKey in (payload.fog ?? {});
-      // The extensions of lib/landing-stage-extensions.mjs: the water and
-      // scene dials (payload.waterScene) and an object-valued synthetic
-      // terrain (payload.syntheticTerrain).
-      const inWaterScene =
-        WATER_SCENE_DIALS.includes(dialKey) &&
-        dialKey in (payload.waterScene ?? {});
-      const inSyntheticTerrain =
-        dialKey === "terrain" &&
-        isSyntheticTerrainSpec(rig.dials.terrain) &&
-        payload.syntheticTerrain !== null &&
-        payload.syntheticTerrain !== undefined;
-      // The same extensions' TAA dials (payload.taaDials, lib/taa-dials.mjs),
-      // polylines (payload.polylines, lib/landing-polyline-dial.mjs) and flat
-      // quads (payload.flatQuads, lib/landing-quad-dial.mjs).
-      const inTaa = dialKey in (payload.taaDials ?? {});
-      const inPolylines =
-        dialKey === "polylines" && Array.isArray(payload.polylines);
-      const inQuads =
-        dialKey === "flatQuads" && Array.isArray(payload.flatQuads);
-      // And the subjects (payload.subjects, lib/landing-subject-dials.mjs).
-      const inSubjects =
-        SUBJECT_DIALS.includes(dialKey) && dialKey in (payload.subjects ?? {});
-      const inHorizon3 = dialKey in (payload.horizon3Dials ?? {});
-      // The frame-sequence stage dials (payload.sequenceDials,
-      // lib/frame-sequence-dials.mjs): scene switches the extension sets once,
-      // after the stage's own dials, and reads back from the engine.
-      const inSequence = dialKey in (payload.sequenceDials ?? {});
-      const categoryCount =
-        Number(inScene) +
-        Number(inGlobe) +
-        Number(inWater) +
-        Number(inVolumetric) +
-        Number(inStepDials) +
-        Number(inCloudsEnabled) +
-        Number(inFog) +
-        Number(inWaterScene) +
-        Number(inSyntheticTerrain) +
-        Number(inTaa) +
-        Number(inPolylines) +
-        Number(inQuads) +
-        Number(inSubjects) +
-        Number(inHorizon3) +
-        Number(inSequence);
-      assert.equal(
-        categoryCount,
-        1,
-        `rig ${rig.id} dial ${dialKey} must land in exactly one category (got ${categoryCount})`,
+      assertOneCategory(rig, payload, dialKey);
+    }
+  }
+});
+
+test("S1: a switch dial a rig carries lands in the switch dials alone, and a switch dial in two categories or in none fails the partition", async () => {
+  const rigs = await loadRigs();
+  // The rigs of the landing cells whose payload sets an engine switch.
+  const carrying = [
+    ...new Set(Object.values(LANDING_CELLS).map((cell) => cell.rig)),
+  ]
+    .map((id) => rigById(rigs, id))
+    .map((rig) => ({ rig, payload: landingStagePayload(rig) }))
+    .filter(({ payload }) => (payload.switchDials ?? []).length > 0);
+  // The river rig, by name: it carries the flow-advection switch itself.
+  assert.deepEqual(
+    carrying
+      .filter(({ rig }) => rig.id === "river-flow-raster-st-lawrence")
+      .map(({ payload }) => payload.switchDials.map((dial) => dial.name)),
+    [["switchFlowAdvection"]],
+  );
+  for (const { rig, payload } of carrying) {
+    const switchDials = payload.switchDials.map((dial) => dial.name);
+    for (const dialKey of switchDials) {
+      assert.ok(
+        Object.hasOwn(rig.dials, dialKey),
+        `${rig.id}: ${dialKey} is a dial of the rig`,
+      );
+      assert.deepEqual(
+        dialCategories(rig, payload, dialKey),
+        ["switchDials"],
+        `${rig.id} ${dialKey}`,
+      );
+      assertOneCategory(rig, payload, dialKey);
+      // The same dial also among the scene dials: two categories.
+      const twice = {
+        ...payload,
+        scene: { ...payload.scene, [dialKey]: rig.dials[dialKey] },
+      };
+      assert.deepEqual(dialCategories(rig, twice, dialKey), [
+        "scene",
+        "switchDials",
+      ]);
+      assert.throws(
+        () => assertOneCategory(rig, twice, dialKey),
+        (error) =>
+          error instanceof assert.AssertionError && /got 2/.test(error.message),
+        `${rig.id} ${dialKey} in two categories`,
+      );
+      // The dial gone from the payload: no category.
+      const { switchDials: _dropped, ...none } = payload;
+      assert.deepEqual(dialCategories(rig, none, dialKey), []);
+      assert.throws(
+        () => assertOneCategory(rig, none, dialKey),
+        (error) =>
+          error instanceof assert.AssertionError && /got 0/.test(error.message),
+        `${rig.id} ${dialKey} in no category`,
       );
     }
   }

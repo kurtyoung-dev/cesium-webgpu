@@ -1,6 +1,6 @@
 // ssr-water-hdr-cells.mjs - the SSR water probe's HDR cell set (--cells hdr).
 //
-// @purpose Companion of probe-ssr-water.mjs for its HDR cell set (--cells hdr): the three cells (F: cell C with highDynamicRange, unifiedLinearHdr and aerialPerspective on and the clouds pinned off; G with SSR off; H with aerial perspective off), each holding the Viewer's render loop; the refusal of a stage that found a frame number other than 0 (frame-not-pinned); the summary (frame numbers at capture, F against G and F against H past main's channel-sum rule, and each cell compared exactly with its namesake in a base run); the reader of that base run's receipt (--base-report), refusing one in this run's output directory, one that cannot be read and one that is not an HDR receipt; and the verdicts (hdr-frames-pinned, hdr-ssr-liveness, hdr-ap-liveness, and hdr-identity, NOT RUN until both runs are live and on the same frame numbers).
+// @purpose Companion of probe-ssr-water.mjs for its HDR cell set (--cells hdr): the three cells (F: cell C with highDynamicRange, unifiedLinearHdr and aerialPerspective on and the clouds pinned off; G with SSR off; H with aerial perspective off), each holding the Viewer's render loop; the refusal of a stage that found a frame number other than 0 (frame-not-pinned); the summary (frame numbers at capture, F against G and F against H past main's channel-sum rule, and each cell compared exactly with its namesake in a base run); the reader of that base run's receipt (--base-report), refusing one in this run's output directory, one that cannot be read, one that is not an HDR receipt and, before any page, one whose frames cannot serve (base-frames-unusable); the reader of each base frame (beside the report first, then the recorded path; never one in this run's output folders; its bytes must hash to the sha256 the base run recorded, else the identity row is not measured, with the reason); and the verdicts (hdr-frames-pinned, hdr-ssr-liveness, hdr-ap-liveness, and hdr-identity, NOT RUN until both runs are live, on the same frame numbers, and every base frame is shown to be the base run's).
 // @status ACTIVE
 //
 // The lake's wave phase is the scene's frame number (the Water material's
@@ -10,10 +10,11 @@
 // `window.viewer` (lib/landing-init-scripts.mjs), refuses a stage that found
 // another frame number, and records the frame number each cell captured.
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { readPng } from "../../lib/png-decode.mjs";
+import { decodePng, readPng } from "../../lib/png-decode.mjs";
 import { ProbeRefusal } from "./probe-refusal.mjs";
 
 /**
@@ -133,18 +134,24 @@ export function compareExactly(imageA, imageB) {
  * (aerial perspective's); and, given the base run `--base-report` names, each
  * cell against its namesake there, compared exactly, with the base's frame
  * numbers and whether its own liveness verdicts passed. A cell that produced
- * no capture is a run that did not measure: a refusal naming it.
+ * no capture is a run that did not measure: a refusal naming it. Each base
+ * frame is read through {@link readSsrHdrBaseFrame}, with this run's output
+ * folders taken from this run's own capture paths; a base frame it cannot
+ * show to be the base run's is an identity row that was not measured.
  *
  * @param {object[]} cells This run's cell records.
  * @param {(path: string) => object} [loadImage] Decodes a capture.
- * @param {{bands?: object, base?: object|null}} [options] The bands, and the
- *   base run ({@link readSsrHdrBase}) or null.
+ * @param {{bands?: object, base?: object|null,
+ *   loadBaseFrame?: ((capture: object) => object)|null}} [options] The bands;
+ *   the base run ({@link readSsrHdrBase}) or null; and the base frame reader,
+ *   `{image, file}` or `{measured: false, reason}` for a base capture record
+ *   (injected; {@link readSsrHdrBaseFrame} when null).
  * @returns {object}
  */
 export function summarizeSsrHdrCells(
   cells,
   loadImage = readPng,
-  { bands = SSR_WATER_HDR_BANDS, base = null } = {},
+  { bands = SSR_WATER_HDR_BANDS, base = null, loadBaseFrame = null } = {},
 ) {
   const labels = SSR_WATER_HDR_CELLS.map(({ label }) => label);
   const byLabel = new Map(cells.map((cell) => [cell.label, cell]));
@@ -178,6 +185,19 @@ export function summarizeSsrHdrCells(
   };
   if (base !== null) {
     const baseByLabel = new Map(base.cells.map((cell) => [cell.label, cell]));
+    // This run writes its frames under the names the base run used, so a base
+    // frame in one of these folders may be this run's own.
+    const runDirectories = [
+      ...new Set(
+        labels.map((label) =>
+          path.dirname(path.resolve(byLabel.get(label).capture.path)),
+        ),
+      ),
+    ];
+    const baseFrame =
+      loadBaseFrame ??
+      ((capture) =>
+        readSsrHdrBaseFrame(capture, { report: base.path, runDirectories }));
     const passed = (id) =>
       base.verdicts.some(
         (verdict) => verdict?.id === id && verdict.pass === true,
@@ -191,15 +211,23 @@ export function summarizeSsrHdrCells(
       aerialPerspectiveLive: passed("hdr-ap-liveness"),
       identity: Object.fromEntries(
         labels.map((label) => {
-          const capture = baseByLabel.get(label)?.capture?.path;
+          const capture = baseByLabel.get(label)?.capture;
+          if (!capture?.path) {
+            return [
+              label,
+              { measured: false, reason: "the base run has no capture of it" },
+            ];
+          }
+          const frame = baseFrame(capture);
+          if (frame.measured === false) {
+            return [label, frame];
+          }
           return [
             label,
-            capture
-              ? compareExactly(images.get(label), loadImage(capture))
-              : {
-                  measured: false,
-                  reason: "the base run has no capture of it",
-                },
+            {
+              ...compareExactly(images.get(label), frame.image),
+              baseFrame: frame.file ?? capture.path,
+            },
           ];
         }),
       ),
@@ -208,15 +236,111 @@ export function summarizeSsrHdrCells(
   return summary;
 }
 
+const MISSING_FILE_CODES = new Set(["ENOENT", "ENOTDIR"]);
+
+function isInsideDirectory(directory, file) {
+  const relative = path.relative(path.resolve(directory), path.resolve(file));
+  return (
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+/**
+ * One base frame for the identity comparison, read once and shown to be the
+ * frame the base run wrote. The file of the recorded name beside the base
+ * report is tried first (a banked copy of a report carries its frames beside
+ * it), then the recorded path. A candidate in one of this run's output
+ * folders is never read: this run writes its frames there under the same
+ * names. The first other candidate on disk is read, and its bytes must hash
+ * to the sha256 the base run recorded, so a frame rewritten after the report
+ * is caught by its content wherever it lies; its modification time is not
+ * read, because copying a run into a bank rewrites it. The image compared is
+ * decoded from the bytes that were hashed. A record without a sha256, a
+ * candidate whose bytes differ, and no candidate on disk each give a reason,
+ * never an image.
+ *
+ * @param {{path?: string, sha256?: string}} capture The base cell's record.
+ * @param {{report: string, runDirectories: string[],
+ *   readFile?: (file: string) => Uint8Array}} context The base report's path,
+ *   this run's output folders, and the file read (injected).
+ * @returns {{image: object, file: string}|{measured: false, reason: string}}
+ */
+export function readSsrHdrBaseFrame(
+  capture,
+  { report, runDirectories, readFile = (file) => fs.readFileSync(file) },
+) {
+  const recorded = capture?.path;
+  if (typeof recorded !== "string" || recorded.length === 0) {
+    return { measured: false, reason: "the base run has no capture of it" };
+  }
+  const recordedSha =
+    typeof capture.sha256 === "string" ? capture.sha256.toLowerCase() : "";
+  if (recordedSha.length === 0) {
+    return {
+      measured: false,
+      reason: `the base record of ${recorded} carries no sha256, so its frame cannot be shown to be the one the base run wrote`,
+    };
+  }
+  const reportDirectory = path.dirname(path.resolve(report));
+  // Either separator: a report written on Windows is read anywhere.
+  const name = recorded.split(/[\\/]/u).pop();
+  const candidates = [
+    ...new Set([
+      path.join(reportDirectory, name),
+      path.resolve(reportDirectory, recorded),
+    ]),
+  ];
+  const skipped = [];
+  for (const file of candidates) {
+    if (
+      runDirectories.some((directory) => isInsideDirectory(directory, file))
+    ) {
+      skipped.push(`${file} lies in this run's output folder`);
+      continue;
+    }
+    let bytes;
+    try {
+      bytes = readFile(file);
+    } catch (error) {
+      if (MISSING_FILE_CODES.has(error?.code)) {
+        skipped.push(`${file} is missing`);
+        continue;
+      }
+      return {
+        measured: false,
+        reason: `${file} could not be read: ${String(error?.message ?? error)}`,
+      };
+    }
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    if (digest !== recordedSha) {
+      return {
+        measured: false,
+        reason: `${file} is not the frame the base run wrote (sha256 ${digest}, recorded ${recordedSha})`,
+      };
+    }
+    return { image: decodePng(Buffer.from(bytes)), file };
+  }
+  return {
+    measured: false,
+    reason: `no frame the base run wrote is on disk: ${skipped.join("; ")}`,
+  };
+}
+
 /**
  * The base run `--base-report` names: an `--cells hdr` receipt of this probe,
  * read before any page is staged; null without the flag. Refuses a report in
  * this run's output directory (both runs name their captures alike, so this
  * run would overwrite the frames it compares against), one that cannot be
- * read, and one that is not an HDR receipt of this probe.
+ * read, one that is not an HDR receipt of this probe and, given this run's
+ * output directory, one whose frames cannot serve
+ * (`base-frames-unusable`).
  *
  * @param {{baseReport?: string}} [options] The parsed options.
- * @param {string|null} [outputDirectory] This run's output directory.
+ * @param {string|null} [outputDirectory] This run's output directory; null
+ *   (the read at the receipt) skips the directory and frame refusals.
  * @param {(file: string) => string} [readFile] Reads the report (injected).
  * @returns {{path: string, cells: object[], verdicts: object[]}|null}
  * @throws {ProbeRefusal} See above (exit 3).
@@ -230,9 +354,14 @@ export function readSsrHdrBase(
   if (!file) {
     return null;
   }
+  // `path.relative` compares as the file system does (without letter case on
+  // Windows).
   if (
     outputDirectory !== null &&
-    path.resolve(path.dirname(file)) === path.resolve(outputDirectory)
+    path.relative(
+      path.resolve(outputDirectory),
+      path.resolve(path.dirname(file)),
+    ) === ""
   ) {
     throw new ProbeRefusal(
       "base-report-same-output",
@@ -262,7 +391,49 @@ export function readSsrHdrBase(
       { baseReport: file },
     );
   }
+  if (outputDirectory !== null) {
+    refuseBaseThatCannotServe(file, report.cells, outputDirectory);
+  }
   return { path: file, cells: report.cells, verdicts: report.verdicts };
+}
+
+/**
+ * Refuses, before any page, a base whose frames this run could not compare
+ * with: every HDR capture the base records must be read by
+ * {@link readSsrHdrBaseFrame} with this run's output directory excluded. A
+ * base whose only frames lie where this run writes is refused before this run
+ * overwrites them; one whose frames are gone or are other bytes is refused
+ * before a run is spent on it.
+ *
+ * @param {string} file The base report's path.
+ * @param {object[]} cells The base report's cell records.
+ * @param {string} outputDirectory This run's output directory.
+ * @throws {ProbeRefusal} `base-frames-unusable` (exit 3), naming each frame.
+ */
+function refuseBaseThatCannotServe(file, cells, outputDirectory) {
+  const labels = new Set(SSR_WATER_HDR_CELLS.map(({ label }) => label));
+  const unusable = {};
+  for (const cell of cells) {
+    if (labels.has(cell?.label) && cell.capture?.path) {
+      const frame = readSsrHdrBaseFrame(cell.capture, {
+        report: file,
+        runDirectories: [outputDirectory],
+      });
+      if (frame.measured === false) {
+        unusable[cell.label] = frame.reason;
+      }
+    }
+  }
+  const reasons = Object.entries(unusable).map(
+    ([label, reason]) => `${label}: ${reason}`,
+  );
+  if (reasons.length > 0) {
+    throw new ProbeRefusal(
+      "base-frames-unusable",
+      `${file} cannot serve as this run's base (${reasons.join("; ")}); bank the report with its frames beside it, or give this run its own --output`,
+      { baseReport: file, outputDirectory, frames: unusable },
+    );
+  }
 }
 
 /**

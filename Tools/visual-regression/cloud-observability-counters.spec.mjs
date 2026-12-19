@@ -564,6 +564,96 @@ test("D1 the pass registry and the encode sites agree in BOTH directions", () =>
   );
 });
 
+test("D1b each checkerboard label is counted in its own slot, and the earlier slots read as before", () => {
+  const QUARTER = "ProceduralClouds quarter-res checkerboard pass";
+  const CHECKER_RESOLVE = "CloudTemporalResolve checkerboard pass";
+  const RESOLVE = "CloudTemporalResolve pass";
+  // The table as it stood before the checkerboard labels, slot by slot. A
+  // reader that resolved a slot by index or by name must read the same pass.
+  const earlier = [
+    SHADOW_MAP,
+    "CloudShadow cascade atlas pass",
+    HALF_RES,
+    "CloudReconstructionAttachments pass",
+    RESOLVE,
+    UPSCALE,
+    "ProceduralClouds pass",
+    "ProceduralClouds transmittance-mask pass",
+    "CloudPrimaryReuse march pass",
+    "CloudPrimaryReuse composite pass",
+    "Cloud occupancy invalidation",
+    "Cloud occupancy refresh",
+    "Cloud occupancy parent bounds",
+    "Cloud density cache refresh",
+    "Cloud deep-shadow density snapshot",
+    "Cloud deep-shadow refresh",
+    "Cloud texture copy",
+    "Cloud buffer copy",
+    "Cloud buffer clear",
+  ];
+  assert.deepEqual(CLOUD_TIMED_PASS_NAMES.slice(0, earlier.length), earlier);
+
+  // A checkerboard frame: both labels go through recordCloudPass, and each
+  // raises its own slot and only that slot.
+  const counters = createCloudFrameCounters();
+  recordCloudPass(counters, QUARTER);
+  recordCloudPass(counters, CHECKER_RESOLVE);
+  recordCloudPass(counters, CHECKER_RESOLVE);
+  recordCloudPass(counters, UPSCALE);
+  assert.equal(counters.passCount, 4);
+  const slot = (name) =>
+    counters.passCounts[CLOUD_TIMED_PASS_NAMES.indexOf(name)];
+  assert.equal(slot(QUARTER), 1, "the quarter-res march has its own slot");
+  assert.equal(
+    slot(CHECKER_RESOLVE),
+    2,
+    "the checkerboard resolve has its own slot",
+  );
+  assert.equal(slot(HALF_RES), 0);
+  assert.equal(slot(RESOLVE), 0);
+  assert.equal(
+    counters.passCounts.reduce((sum, n) => sum + n, 0),
+    counters.passCount,
+    "every encoded checkerboard pass lands in a slot",
+  );
+  const snap = snapshotCloudObservability({
+    counters,
+    cpu: new CloudCpuStageAccumulator(),
+    temporal: { generation: 0, resetCount: 0, acceptedFrames: 0 },
+    samples: [
+      pass(QUARTER, 0, 2),
+      pass(CHECKER_RESOLVE, 2, 3),
+      pass(UPSCALE, 3, 4),
+    ],
+  });
+  assert.equal(snap.passes[QUARTER], 1);
+  assert.equal(snap.passes[CHECKER_RESOLVE], 2);
+  assert.deepEqual(Object.keys(snap.passes).slice(0, earlier.length), earlier);
+  assert.equal(snap.gpu.clouds.matchedPassCount, 3);
+  assert.equal(snap.gpu.clouds.cloudCoveredMs, 4, "both are cloud GPU time");
+  assert.ok(!snap.gpu.clouds.missingPassNames.includes(QUARTER));
+  assert.ok(!snap.gpu.clouds.missingPassNames.includes(CHECKER_RESOLVE));
+
+  // Checkerboard off: the earlier names read exactly what they read before
+  // (matched count, union, and which of them are missing); the only addition
+  // to `missingPassNames` is the two checkerboard labels, one per pair.
+  const off = summarizeCloudGpuCoverage([
+    pass(HALF_RES, 0, 2),
+    pass(RESOLVE, 2, 3),
+    pass(UPSCALE, 3, 4),
+  ]);
+  assert.equal(off.matchedPassCount, 3);
+  assert.equal(off.cloudCoveredMs, 4);
+  assert.deepEqual(
+    off.missingPassNames.filter((name) => earlier.includes(name)),
+    earlier.filter((name) => ![HALF_RES, RESOLVE, UPSCALE].includes(name)),
+  );
+  assert.deepEqual(
+    off.missingPassNames.filter((name) => !earlier.includes(name)),
+    [QUARTER, CHECKER_RESOLVE],
+  );
+});
+
 test("D2 pass accounting rides the ONE timing seam, so it cannot drift from the encodes", () => {
   pinWithMutant(
     cloudRenderer,

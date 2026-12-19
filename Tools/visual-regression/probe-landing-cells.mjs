@@ -385,6 +385,7 @@ import {
   installFeatureDialScript,
 } from "./lib/device-features-dial.mjs";
 import { withSecondCapture } from "./lib/water-settle.mjs";
+import { switchExpectationVerdicts } from "./lib/landing-switch-cells.mjs";
 import {
   installSwitchDialScript,
   readSwitchState,
@@ -1410,6 +1411,9 @@ export const descriptor = {
       ),
       ...variantControlVerdicts(variantControlComparisons(pages)),
       ...switchInstrumentVerdicts(pages),
+      // A switch cell that says its pair must not move: FAIL beyond the off
+      // page's own run-to-run band (lib/landing-switch-cells.mjs).
+      ...switchExpectationVerdicts(variantControlComparisons(pages)),
       // An identity page against the same page of the base report: what it
       // loaded and computed (lib/landing-default-identity-census.mjs).
       ...defaultIdentityCensusVerdicts(

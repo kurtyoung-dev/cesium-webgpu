@@ -501,3 +501,40 @@ test("A missing moonlight switch is off: the globe mirror gets no moon term", as
   );
   assert.throws(() => checkMissingMoonSwitch(inert), assert.AssertionError);
 });
+
+// A half-lit Moon stands at 90 degrees of phase angle. The mirror's moon term
+// follows its brightness, not its lit area: the published rise of the Moon's
+// integrated magnitude with the phase angle a in degrees,
+// 0.026 |a| + 4e-9 a^4 (Allen, "Astrophysical Quantities"; Krisciunas and
+// Schaefer, PASP 103, 1033 (1991)), less what that curve leaves at 180
+// degrees. Written out here and not taken from the engine.
+function checkHalfMoonReflection(implementation) {
+  const flux = (degrees) =>
+    10 ** (-0.4 * (0.026 * degrees + 4e-9 * degrees ** 4));
+  const halfMoon = (flux(90) - flux(180)) / (1 - flux(180));
+  const lighting = { moonIntensity: 0.05, enableMoonLight: true };
+  const { f, reflection } = moonMirror(implementation, lighting);
+  assert.equal(reflection(), 1);
+  f.frame.moonPhaseFraction = 0.5;
+  const half = reflection();
+  assert.ok(
+    Math.abs(half - halfMoon) < 1e-7,
+    `the half-lit mirror term is ${half}, the phase law gives ${halfMoon}`,
+  );
+  f.frame.moonPhaseFraction = 0;
+  assert.equal(reflection(), 0);
+}
+
+test("The globe mirror's moon term follows the Moon's brightness with phase", async () => {
+  checkHalfMoonReflection(probe);
+  const linear = await importMutatedModule(
+    probePath,
+    /WebGPULunarLighting\.ts$/,
+    (source) => {
+      const anchor = "computeMoonPhaseBrightness(phase) *";
+      assert.equal(source.split(anchor).length - 1, 1);
+      return source.replace(anchor, "phase *");
+    },
+  );
+  assert.throws(() => checkHalfMoonReflection(linear), assert.AssertionError);
+});

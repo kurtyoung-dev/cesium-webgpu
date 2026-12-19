@@ -71,6 +71,12 @@ const FOG_DIAL_KEYS = [
 ];
 
 /**
+ * The engine switch dials `rig` carries among its own dials, name to value
+ * (the dials lib/landing-stage-extensions.mjs splits off as switches).
+ */
+const switchDialsOf = (rig) => splitExtensionDials(rig).switches;
+
+/**
  * The landing payload's key set for `rig`: the fixed set, plus `fog` exactly
  * for a rig that declares a fog dial, plus `reconstruction` exactly for a rig
  * that declares `reconstruction: true`, plus the two stage-extension keys
@@ -82,7 +88,9 @@ const FOG_DIAL_KEYS = [
  * for a rig with a model, tileset, cumulus or classification subject,
  * `taaDials` exactly for a rig with a TAA dial and `horizon3Dials` exactly for
  * a rig with a Horizon 3 stage dial (lib/horizon3-stage-dials.mjs; the same
- * extensions); any other rig keeps exactly the keys it always had.
+ * extensions), and `switchDials` exactly for a rig that carries an engine
+ * switch dial among its own dials (lib/landing-switch-dials.mjs); any other
+ * rig keeps exactly the keys it always had.
  */
 const landingPayloadKeysFor = (rig) => {
   const split = splitExtensionDials(rig);
@@ -101,6 +109,7 @@ const landingPayloadKeysFor = (rig) => {
     ...(split.subjects !== null ? ["subjects"] : []),
     ...(Object.keys(split.taa).length > 0 ? ["taaDials"] : []),
     ...(Object.keys(split.horizon3).length > 0 ? ["horizon3Dials"] : []),
+    ...(Object.keys(split.switches).length > 0 ? ["switchDials"] : []),
   ];
 };
 
@@ -635,6 +644,82 @@ test("C3b: the landing payload carries `reconstruction` exactly for a rig that d
     () => assertLandingPayloadKeys(missing, rig),
     assert.AssertionError,
     "reconstruction missing from a rig that declares it",
+  );
+});
+
+test("C3c: the landing payload carries `switchDials` exactly for a rig that carries an engine switch dial, holding that rig's switch dials and no other, and the pin rejects the key on a rig without one", async () => {
+  const rigs = await loadRigs();
+  const built = rigs
+    .map((rig) => ({ rig, ...attempt(() => landingStagePayload(rig)) }))
+    .filter((entry) => entry.payload);
+  const carrying = built.filter(
+    (entry) => Object.keys(switchDialsOf(entry.rig)).length > 0,
+  );
+  assert.ok(carrying.length < built.length, "a registered rig has none");
+  for (const { rig, payload } of built) {
+    const expected = switchDialsOf(rig);
+    if (Object.keys(expected).length === 0) {
+      assert.ok(!("switchDials" in payload), rig.id);
+      continue;
+    }
+    // One page dial per switch dial of the rig, at the rig's value.
+    assert.equal(
+      payload.switchDials.length,
+      Object.keys(expected).length,
+      rig.id,
+    );
+    assert.deepEqual(
+      Object.fromEntries(
+        payload.switchDials.map((dial) => [dial.name, dial.value]),
+      ),
+      expected,
+      rig.id,
+    );
+  }
+
+  // The river rig, by name: its pair needs flow advection on both pages, so
+  // the rig itself carries that switch.
+  const river = carrying.find(
+    (entry) => entry.rig.id === "river-flow-raster-st-lawrence",
+  );
+  assert.ok(river, "the river flow raster rig carries a switch dial");
+  const { rig, payload } = river;
+  assert.equal(rig.dials.switchFlowAdvection, true);
+  assert.deepEqual(
+    payload.switchDials.map((dial) => [dial.name, dial.value]),
+    [["switchFlowAdvection", true]],
+  );
+
+  // The same rig without its switch dials has no such key, and every other
+  // key it had.
+  const bare = {
+    ...rig,
+    dials: Object.fromEntries(
+      Object.entries(rig.dials).filter(
+        ([key]) => !Object.hasOwn(switchDialsOf(rig), key),
+      ),
+    ),
+  };
+  const barePayload = landingStagePayload(bare);
+  assert.ok(!("switchDials" in barePayload), "no key without a switch dial");
+  assertLandingPayloadKeys(barePayload, bare);
+  assert.deepEqual(
+    Object.keys(payload).filter((key) => key !== "switchDials"),
+    Object.keys(barePayload),
+    "the switch dial adds the one key",
+  );
+
+  // The pin stays exact in both directions.
+  assert.throws(
+    () => assertLandingPayloadKeys({ ...barePayload, switchDials: [] }, bare),
+    assert.AssertionError,
+    "switchDials on a rig that carries no switch dial",
+  );
+  const { switchDials: _absent, ...missing } = payload;
+  assert.throws(
+    () => assertLandingPayloadKeys(missing, rig),
+    assert.AssertionError,
+    "switchDials missing from a rig that carries a switch dial",
   );
 });
 

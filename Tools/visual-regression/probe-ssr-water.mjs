@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Probe-ssr-water - Slice 5c-B Batch 132 SSR verification scene, from rigs.
-// @purpose SSR verification scene from eight rigs on the shared runtime: a lit lake polygon with a bright extruded wall behind it, enableSSR x deferredLighting, plus the G-buffer normal overlay of the SSR-on cell; the reflection must appear when SSR is on, the deferredLighting toggle must be a no-op for SSR, and the lake must write a G-buffer normal of its own (the overlay's lake region differs from the open ground's and varies), with the stage's own SSR state read into each cell; plus, staged alone with `--cells hdr`, three cells of that scene with HDR, unified linear HDR and aerial perspective on and the clouds pinned off (F, its SSR-off control G and its aerial-perspective-off control H), each page holding the Viewer's render loop so the stage finds frame 0 or the cell refuses, whose F-against-G and F-against-H liveness are verdicts that must read above zero before the three are compared exactly against another build's HDR run (`--base-report`).
+// @purpose SSR verification scene from eight rigs on the shared runtime: a lit lake polygon with a bright extruded wall behind it, enableSSR x deferredLighting, plus the G-buffer normal overlay of the SSR-on cell; the reflection must appear when SSR is on, the deferredLighting toggle must be a no-op for SSR, and the lake must write a G-buffer normal of its own (the overlay's lake region differs from the open ground's and varies), with the stage's own SSR state read into each cell; plus, staged alone with `--cells hdr`, three cells of that scene with HDR, unified linear HDR and aerial perspective on and the clouds pinned off (F, its SSR-off control G and its aerial-perspective-off control H), each page holding the Viewer's render loop so the stage finds frame 0 or the cell refuses, whose F-against-G and F-against-H liveness are verdicts that must read above zero before the three are compared exactly against another build's HDR run (`--base-report`, refused before any page when its frames cannot serve); the summary names why each verdict that did not pass did not.
 // @status ACTIVE
 // @runtime lib/probe-runtime.mjs
 //
@@ -101,10 +101,12 @@ import { stagePolygonScene } from "./lib/polygon-primitive-scene.mjs";
 import { ProbeUsageError } from "./lib/probe-runtime-args.mjs";
 import {
   ProbeRefusal,
+  buildMarkdownSummary,
   captureElement,
   isEntryPoint,
   runProbe,
 } from "./lib/probe-runtime.mjs";
+import { verdictResultLabel } from "./lib/probe-refusal.mjs";
 import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { pageReadSsrState } from "./lib/ssr-state-reader.mjs";
 import {
@@ -710,6 +712,39 @@ function summarizeSsrWaterRun(cells, options) {
     : summarizeSsrWaterCells(cells);
 }
 
+/**
+ * The run's markdown summary: the default table, then, for each verdict that
+ * did not pass, its label and why (a NOT RUN identity names the base frame it
+ * could not use). A run whose verdicts all passed prints the default alone.
+ *
+ * @param {object} receipt The probe receipt.
+ * @param {object} runtimeReceipt The runtime receipt.
+ * @returns {string} Markdown.
+ */
+export function ssrWaterSummary(receipt, runtimeReceipt) {
+  const summary = buildMarkdownSummary(
+    receipt,
+    runtimeReceipt,
+    descriptor.title,
+  );
+  const verdicts = Array.isArray(runtimeReceipt?.verdicts)
+    ? runtimeReceipt.verdicts
+    : [];
+  const why = verdicts
+    .filter((verdict) => verdict?.pass !== true)
+    .map((verdict) => {
+      const text = String(verdict.reason ?? verdict.detail ?? "no reason given")
+        .replaceAll("\n", " ")
+        .replaceAll("|", "\\|");
+      return `- ${verdict.id}: ${verdictResultLabel(verdict)}: ${text}`;
+    });
+  return why.length === 0
+    ? summary
+    : [summary, "## Why the verdicts that did not pass", "", ...why, ""].join(
+        "\n",
+      );
+}
+
 /** The rig registry the cells ran from, for the receipt's capture manifest. */
 let invocationRigs = null;
 
@@ -745,9 +780,12 @@ export const descriptor = {
     },
   },
   workBudgetMs: (options) => ssrWaterCellSet(options).length * CELL_BUDGET_MS,
+  summary: (receipt, runtimeReceipt) =>
+    ssrWaterSummary(receipt, runtimeReceipt),
   async cells({ browser, run, options, origin, outputDirectory, captures }) {
     const cellSet = ssrWaterCellSet(options);
-    // A base report that cannot be compared refuses before any page loads.
+    // A base report that cannot be compared, or whose frames cannot serve,
+    // refuses before any page loads or any frame is written.
     readSsrHdrBase(options, outputDirectory);
     fs.mkdirSync(outputDirectory, { recursive: true });
     const rigs = await loadRigs();

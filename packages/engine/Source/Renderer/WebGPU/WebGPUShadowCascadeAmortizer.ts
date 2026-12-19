@@ -42,6 +42,12 @@ export interface CascadeAmortizerOptions {
   maxSunCosDelta?: number;
 }
 
+/**
+ * The frame request a kept far layer pushes onto `FrameState#afterRender`.
+ * One stable function, so `afterRender.includes` can recognise it.
+ */
+const requestAnotherFrame = (): boolean => true;
+
 export class WebGPUShadowCascadeAmortizer {
   private readonly _states = new Map<number, CascadeAmortizerState>();
   private _enabled: boolean;
@@ -49,11 +55,29 @@ export class WebGPUShadowCascadeAmortizer {
   private _cascade3Interval: number;
   private _maxCameraDeltaSq: number;
   private _maxSunCosDelta: number;
+  // Every far layer must have been drawn at or after this frame before the
+  // amortizer stops asking for frames.
+  private _settleFromFrame = Number.NEGATIVE_INFINITY;
+  // The last frame that asked for the frame after it, and the last frame
+  // whose origin `beginFrame` classified.
+  private _requestedAtFrame = Number.NaN;
+  private _classifiedFrame = Number.NaN;
+  // How many frames in a row the amortizer has asked for since the last frame
+  // it did not ask for, and the most it asks for.
+  private _requestedRun = 0;
+  private readonly _maxRequestedRun: number;
+  // The casters' bounds signature, and the frame it was taken on.
+  private _castersSignature = Number.NaN;
+  private _signatureFrame = Number.NaN;
 
   constructor(options?: CascadeAmortizerOptions) {
     this._enabled = options?.enabled ?? true;
     this._cascade2Interval = Math.max(1, options?.cascade2Interval ?? 2);
     this._cascade3Interval = Math.max(1, options?.cascade3Interval ?? 4);
+    // One settle from the last frame the amortizer did not ask for, plus one
+    // more from a caster change seen within that settle.
+    this._maxRequestedRun =
+      2 * (Math.max(this._cascade2Interval, this._cascade3Interval) - 1);
     const camDelta = options?.maxCameraDeltaMeters ?? 25.0;
     this._maxCameraDeltaSq = camDelta * camDelta;
     this._maxSunCosDelta = options?.maxSunCosDelta ?? 1.0e-4;
@@ -183,6 +207,110 @@ export class WebGPUShadowCascadeAmortizer {
         : state.pinnedViewProjectionRTE[i];
     }
     state.valid = true;
+  }
+
+  /**
+   * Classifies `frameNumber` before its cascades are evaluated; later calls
+   * for the same frame (another view) change nothing and compute nothing.
+   * A frame the amortizer did not ask for may follow a change the page made
+   * to the casters, so it starts a new settle: a far layer drawn before it
+   * owes a redraw. A frame the amortizer asked for computes the casters'
+   * bounds signature and starts one only when it differs from the signature
+   * the frame that asked for it took.
+   *
+   * @param frameNumber The frame being encoded.
+   * @param casters The frame's cast commands.
+   * @param castersSignature Returns a value that changes when the casters'
+   *   bounds change (the cast pass hashes each cast command's bounding sphere).
+   */
+  beginFrame<T>(
+    frameNumber: number,
+    casters: T,
+    castersSignature: (casters: T) => number,
+  ): void {
+    if (frameNumber === this._classifiedFrame) {
+      return;
+    }
+    this._classifiedFrame = frameNumber;
+    if (this._requestedAtFrame !== frameNumber - 1) {
+      this._settleFromFrame = frameNumber;
+      this._requestedRun = 0;
+      return;
+    }
+    this._requestedRun++;
+    // The frame that asked for this one took the signature it is compared with.
+    const signature = castersSignature(casters);
+    if (signature !== this._castersSignature) {
+      this._settleFromFrame = frameNumber;
+    }
+    this._castersSignature = signature;
+    this._signatureFrame = frameNumber;
+  }
+
+  /**
+   * After the cascades of `frameNumber` are evaluated, asks for the next frame
+   * through `afterRender` while a valid far layer was last drawn before the
+   * frame that started the current settle (see `beginFrame`).
+   *
+   * It asks for at most twice one less than the longer cascade interval
+   * frames in a row (six with the default intervals), so a page that renders only
+   * on request comes to rest at most that many frames after the last frame
+   * the amortizer did not ask for, even when a caster moves on every frame
+   * rendered. A still scene rests once every far layer has been redrawn since
+   * that frame, at most the longer interval less one frame later. A caster
+   * change seen within that stretch still gets a full settle inside the
+   * limit; one seen later may not, and a far layer drawn before it then shows
+   * the old depth until the page next renders.
+   *
+   * The amortizer cannot tell a frame the page also asked for from one only
+   * it asked for. A change the page makes before such a frame that leaves
+   * every cast command's bounding sphere as it was (a new pose or material, a
+   * style change, a rotation about the sphere's centre, a command without a
+   * readable sphere) starts no settle, so a far layer drawn before it can show
+   * the old depth until the page next renders: it does unless the settle
+   * still running happens to redraw that layer.
+   *
+   * The requests change no decision `evaluateCascade` makes, so a page that
+   * renders every frame draws exactly the frames it would without them.
+   *
+   * @param frameNumber The frame being encoded.
+   * @param cascadeCount The number of cascades the host draws.
+   * @param afterRender The frame state's after-render callbacks, if any.
+   * @param casters The frame's cast commands.
+   * @param castersSignature As for `beginFrame`; called only when the next
+   *   frame is asked for, to give that frame its comparison.
+   * @returns Whether the next frame was asked for.
+   */
+  requestFramesUntilSettled<T>(
+    frameNumber: number,
+    cascadeCount: number,
+    afterRender: Array<() => boolean> | null | undefined,
+    casters: T,
+    castersSignature: (casters: T) => number,
+  ): boolean {
+    if (!afterRender || this._requestedRun >= this._maxRequestedRun) {
+      return false;
+    }
+    let owed = false;
+    for (let ci = 2; ci < cascadeCount && !owed; ci++) {
+      const state = this._states.get(ci);
+      owed =
+        state !== undefined &&
+        state.valid &&
+        state.lastRenderedFrame < this._settleFromFrame;
+    }
+    if (!owed) {
+      return false;
+    }
+    if (this._signatureFrame !== frameNumber) {
+      this._castersSignature = castersSignature(casters);
+      this._signatureFrame = frameNumber;
+    }
+    this._requestedAtFrame = frameNumber;
+    if (!afterRender.includes(requestAnotherFrame)) {
+      afterRender.push(requestAnotherFrame);
+    }
+    return true;
   }
 
   getStateForSpec(cascadeIndex: number): CascadeAmortizerState | undefined {

@@ -58,8 +58,9 @@ import type { CloudCommandLedger } from "./WebGPUCloudCommandLedger.js";
 import { CLOUD_RECONSTRUCTION_ATTACHMENTS } from "./WebGPUCloudReconstructionAttachments.js";
 
 /**
- * Render and compute pass labels of the cloud passes, in encode order. Keys into the
- * timestamp profiler's per-pass results and into the frame's raw samples.
+ * Render and compute pass labels of the cloud passes, in encode order apart from
+ * the appended checkerboard labels. Keys into the timestamp profiler's per-pass
+ * results and into the frame's raw samples.
  */
 export const CLOUD_TIMED_PASS_NAMES: readonly string[] = Object.freeze([
   "CloudShadow map pass",
@@ -86,6 +87,13 @@ export const CLOUD_TIMED_PASS_NAMES: readonly string[] = Object.freeze([
   "Cloud texture copy",
   "Cloud buffer copy",
   "Cloud buffer clear",
+  // The checkerboard labels of the half-resolution march and the temporal
+  // resolve. A checkerboard frame encodes each in place of the listed label
+  // it replaces, so each pair contributes one name to `missingPassNames` on
+  // every frame. They are appended rather than placed beside their pair
+  // because a slot index is positional and every earlier slot keeps its index.
+  "ProceduralClouds quarter-res checkerboard pass",
+  "CloudTemporalResolve checkerboard pass",
 ]);
 
 /**
