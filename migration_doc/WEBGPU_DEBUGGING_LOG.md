@@ -11307,7 +11307,7 @@ In particular, the Batch 68 "regression" was not real. The WGSL blend math has b
 
 **Date:** 2026-05-18
 
-Phase 2.1 of the [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md) roadmap — bring the globe terrain's **imagery composite function** into pair-section lockstep. WebGL `sampleAndBlend` ([GlobeFS.glsl:711](../packages/engine/Source/Shaders/GlobeFS.glsl#L711)) and WebGPU `applyImageryLayer` ([GlobeTerrain.wgsl](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl); the `#L2248` anchor this entry carried was a 2026-05-18 line number that every later edit to the file moved, so the link now names the function and not a line) implement the same per-imagery-layer composite stage: alpha masking, gamma, split, cutout, brightness/contrast/hue/saturation effects, then blend.
+Phase 2.1 of the [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md) roadmap — bring the globe terrain's **imagery composite function** into pair-section lockstep. WebGL `sampleAndBlend` ([GlobeFS.glsl](../packages/engine/Source/Shaders/GlobeFS.glsl)) and WebGPU `applyImageryLayer` ([GlobeTerrain.wgsl](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl); the `#L2248` anchor this entry carried was a 2026-05-18 line number that every later edit to the file moved, so the link now names the function and not a line) implement the same per-imagery-layer composite stage: alpha masking, gamma, split, cutout, brightness/contrast/hue/saturation effects, then blend.
 
 ### Structural divergences inventoried
 

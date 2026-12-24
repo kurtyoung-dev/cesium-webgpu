@@ -40,8 +40,7 @@
         "index.js",
         "index-wgsl.js",
         "Source/Workers/*.js",
-        "Source/WorkersES6/*.js",
-        "Source/Core/Deprecated/*.js"
+        "Source/WorkersES6/*.js"
       ],
       "project": ["Source/**/*.{js,ts}", "!Source/Shaders/**"]
     },

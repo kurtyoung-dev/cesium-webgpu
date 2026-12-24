@@ -298,7 +298,7 @@ const workspaceSourceFiles = {
     "packages/engine/Source/**/*.js",
     "!packages/engine/Source/*.js",
     "!packages/engine/Source/Core/globalTypes.js",
-    "!packages/engine/Source/Core/Deprecated/**",
+    "!packages/engine/Source/Core/Deprecated/_deprecatedCoreExport.js",
     // Internal named-export helpers; not part of the public engine barrel.
     "!packages/engine/Source/Scene/ClippingPolygonSdfPack.js",
     "!packages/engine/Source/Scene/ViewTemporalHistory.js",
@@ -413,9 +413,11 @@ function entryFileForVariant(variant) {
  * variant plugin's immutable RendererBuildCapabilities alias.
  *
  * @param {BundleVariant} [variant="dual"] Build variant
+ * @param {object} [options]
+ * @param {boolean} [options.write=true] False to return the contents without writing the file.
  * @returns {Promise<string>} contents
  */
-export async function createCesiumJs(variant = "dual") {
+export async function createCesiumJs(variant = "dual", options = {}) {
   const version = await getVersion();
   let contents = `export const VERSION = '${version}';\n`;
 
@@ -428,6 +430,9 @@ export async function createCesiumJs(variant = "dual") {
     const files = await globby(workspaceSourceFiles[workspace]);
     const declarations = files
       .filter((file) => !shouldExcludeFromVariantBarrel(file, variant))
+      // The engine wraps the names that moved to @cesium/core in a deprecation
+      // warning; here the export * above supplies the plain objects.
+      .filter((file) => !file.includes("/Source/Core/Deprecated/"))
       .map((file) => generateDeclaration(workspace, file));
     contents += declarations.join(`${EOL}`);
     contents += "\n";
@@ -518,8 +523,10 @@ export async function createCesiumJs(variant = "dual") {
       `export { WebGPUTwoPhaseOcclusionDispatcher, WebGPURadixSortDispatcher, WebGPUModelDeformDispatcher, WebGPUParticleComputeDispatcher, WebGPUPointCloudSplatDispatcher } from '@${scope}/engine/index-wgsl.js';\n`;
   }
 
-  const outFile = entryFileForVariant(variant);
-  await writeFile(outFile, contents, { encoding: "utf-8" });
+  if (options.write ?? true) {
+    const outFile = entryFileForVariant(variant);
+    await writeFile(outFile, contents, { encoding: "utf-8" });
+  }
 
   return contents;
 }

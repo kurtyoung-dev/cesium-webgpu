@@ -43934,19 +43934,36 @@ Publishing compiled `.js` siblings would settle it. Earlier record: `NEW-CI-NODE
 ### DX-KNIP-CONFIG — `npm run audit:dead-code` did not finish, and looked at one folder — **FIXED** Batch 1754
 
 It walked 115,663 files under the git-ignored `Tools/visual-regression/output` and gave no result in 110 s. The folder is now
-excluded: 45 s in the same tree. The scan covers `packages/engine/Source`, `core` and `gltf`, with two exceptions:
-`Source/Shaders/**` (generated modules, imported by name) and `Source/Core/Deprecated/*.js`, counted as entry files, which
-hides 150 files that nothing exports (`NEW-ENGINE-BARREL-DEPRECATED-SHIMS`; the exception goes with that repair). It needs
-a build first, because the package entry files are generated. Workers and third-party code stay out, as before. Reading at `60c7e9ffc4`: 39 unused files (24 in
-`Renderer/WebGPU`, the same as on 2026-12-04; 14 more in the engine; one in Sandcastle). Unused is not dead: `CLAUDE.md`
-Principle 7.
+excluded: 45 s in the same tree. The scan covers `packages/engine/Source`, `core` and `gltf`, with one exception:
+`Source/Shaders/**` (generated modules, imported by name). `Source/Core/Deprecated/*.js` was a second one until Batch 1755
+exported those files (`NEW-ENGINE-BARREL-DEPRECATED-SHIMS`). It needs a build first, because the package entry files are
+generated. Workers and third-party code stay out, as before. Reading at `60c7e9ffc4`: 39 unused files (24 in `Renderer/WebGPU`,
+the same as on 2026-12-04; 14 more in the engine; one in Sandcastle). Unused is not dead: `CLAUDE.md` Principle 7.
 
-### NEW-ENGINE-BARREL-DEPRECATED-SHIMS — `@cesium/engine` lacks 149 names that upstream keeps until 1.150 — **OPEN** (public API; the next batch)
+### NEW-ENGINE-BARREL-DEPRECATED-SHIMS — `@cesium/engine` lacked 149 names that upstream keeps until 1.150 — **CLOSED** Batch 1755 (public API)
 
-`import { Cartesian3 } from "@cesium/engine"` fails on the fork: `Cartesian3`, `Clock` and 147 more moved to `@cesium/core` with
+`import { Cartesian3 } from "@cesium/engine"` failed on the fork: `Cartesian3`, `Clock` and 147 more moved to `@cesium/core` with
 upstream 1.146, which keeps exporting them from the engine, each with a one-time console warning (`CHANGES.md:167, 207`). The
-shims lie in `packages/engine/Source/Core/Deprecated`; `scripts/build.js:301` leaves the whole folder out of the engine
+shims lie in `packages/engine/Source/Core/Deprecated`; `scripts/build.js` left the whole folder out of the engine
 barrel, where upstream's `packages/engine/scripts/build.js` leaves out only the helper `_deprecatedCoreExport.js`. Pages that import
-from `cesium` are not affected. READ in both trees; `Cartesian3` and `Clock` are absent from the generated barrel.
-**Closes when:** the generated `packages/engine/index.js` exports each shim, `Source/Cesium.js` still exports the plain
-`@cesium/core` objects under those names, and a test asserts both.
+from `cesium` are not affected. READ in both trees; `Cartesian3` and `Clock` were absent from the generated barrel.
+**Closed by** Batch 1755: the engine barrel exports each shim and leaves out the helper; the three `Source/Cesium*.js` barrels leave
+the folder out, so `export * from "@cesium/core"` supplies the plain objects there. `scripts/__tests__/engineDeprecatedExports.spec.mjs`
+generates the barrels in memory and pins both. When upstream drops the folder in 1.150, the filter in `createCesiumJs` and that spec go with it.
+
+### NEW-DEV-SERVER-ENGINE-BARREL — `npm start` writes an engine barrel that lacks 490 names `Source/Cesium.js` asks for — OPEN (developer tooling)
+
+The repository has two generators for `packages/engine/index.js`. `scripts/build.js` `createIndexJs` writes the full one. The dev
+server takes the other: `server.js` calls `buildEngine` in `packages/engine/scripts/build.js`, which uses `createIndexJs` of
+`scripts/build-utilities.js`, upstream's short form that came with the 1.148.1 merge (Batch 1717). That form has no WGSL shader
+module and no TypeScript-backed name: 406 shader modules and 84 others (`RendererType`, `PointLight`) of the 1,851 names that
+`Source/Cesium.js` imports are missing, and `buildCesium` does not write the barrel again there. esbuild on a cut-down copy stops
+with `No matching export ... "RendererType"`. Names and error SHOWN; that `npm start` without `--serve-built` cannot bundle is
+READ, not run. **Repair:** one generator for the engine barrel, used by both callers and by the server's file watcher
+(`server.js:496`), with a spec that asks each caller's barrel for every name `Source/Cesium.js` takes from the engine.
+
+### NEW-BARREL-LINE-ORDER — the generated barrels list their files in no fixed order — OPEN (build reproducibility)
+
+`createIndexJs` and `createCesiumJs` in `scripts/build.js` write the globbed file list as it comes. Two calls in one process put
+542, 189 and 836 lines elsewhere (dual, webgl-only, webgpu-only), so two builds of one source can differ in bytes. SHOWN.
+**Repair:** sort the list before writing. It lands with the row above.

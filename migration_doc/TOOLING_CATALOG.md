@@ -222,13 +222,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 
 | Metric | Value |
 |---|---|
-| Files in census | 2527 |
-| ACTIVE | 2220 |
+| Files in census | 2528 |
+| ACTIVE | 2221 |
 | ARCHIVED-CANDIDATE | 39 |
 | INVESTIGATION | 162 |
 | NO @purpose HEADER | 99 |
 | NO @status HEADER | 7 |
-| Classes | spec 844, probe 693, other 549, lib 372, fixture 27, gate-lib 21, bake-tool 13, runner 8 |
+| Classes | spec 845, probe 693, other 549, lib 372, fixture 27, gate-lib 21, bake-tool 13, runner 8 |
 
 ### Tools/ (79)
 
@@ -247,7 +247,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | build-lake-water-mask.mjs | other | ACTIVE | 2026-11-16 | 7 | Converts Natural Earth 1:10m lakes, playas and reefs into the packed LWM2 binary bundled for LakeWaterClassificationProvider (globe.lakeWaterMask). |
 | build-ocean-basin-tensor.mjs | other | ACTIVE | 2026-12-18 | 1 | Bakes the 0.5-degree Public-Domain Ocean/Sea vs. Inland Water Basin Tensor (`OBT1` RGBA8) from bundled Natural Earth assets. |
 | build-pmtiles-hydro-archive.mjs | other | ACTIVE | 2026-12-14 | 4 | Streams HydroSHEDS HydroRIVERS / HydroLAKES GeoJSONSeq or GeoJSON, coastline polygons, and GEBCO bathymetry grids into an untracked Hilbert-indexed PMTiles v3 HYDRO_PACKED archive with embedded CreditDisplay metadata. |
-| ci-guards.spec.mjs | spec | ACTIVE | 2026-11-06 | 12 | Asserts the CI guards job wires every build-free guard, stays build-free, and records why the excluded guards are excluded. |
+| ci-guards.spec.mjs | spec | ACTIVE | 2026-12-24 | 12 | Asserts the CI guards job wires every build-free guard, stays build-free, and records why the excluded guards are excluded. |
 | codex-mcp-launcher.mjs | other | ACTIVE | 2026-11-06 | 9 | Resolve the Codex CLI across its hash-versioned install directories and exec `codex mcp-server` for .mcp.json; stable across desktop-app updates. |
 | codex-preflight.mjs | other | ACTIVE | 2026-08-20 | 6 | Prove a Codex worker can actually run before a batch is dispatched: resolves the CLI, checks auth, and fires a minimal canary exec to detect quota exhaustion and report the reset time. |
 | codex-session-gc.mjs | other | ACTIVE | 2026-08-28 | 3 | Project-scoped garbage collection for codex CLI session rollouts: lists, and on request deletes, only the sessions whose recorded cwd is under this project's worker roots, so other projects' history is never touched. |
@@ -339,7 +339,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | comment-flavour-corpus.spec.mjs | spec | ACTIVE | 2026-12-13 | 3 | Whole-corpus agreement between the source and the comment-reading transforms: minify-time WGSL strip vs the scanner, runtime GLSL doc-comment strip (no throw, same code, same czm_ set), no release-pragma anchor inside prose or inside a generated shader module, and a census of the engine code that reads shader source text, pinned to its classification. |
 | empty-module-stub.spec.mjs | spec | ACTIVE | 2026-08-21 | 3 | Prove the single-backend build stub answers instanceof without throwing, keeps throwing on real use, and binds every named export of a stubbed module. |
-| published-sources.spec.mjs | spec | ACTIVE | — | 2 | Asserts that every module a published workspace imports is in its tarball and in the release zip, so no pattern can drop sources the package needs. |
+| published-sources.spec.mjs | spec | ACTIVE | 2026-12-24 | 2 | Asserts that every module a published workspace imports is in its tarball and in the release zip, so no pattern can drop sources the package needs. |
 | verify-package-smoke.spec.mjs | spec | ACTIVE | 2026-11-29 | 4 | Asserts the packed engine ships its top-level entry modules and the verify-package script stages the TypeScript hook and esbuild beside the ESM smoke test, reading `npm pack --json` through a reader that returns the file paths of exactly one pack entry of the package asked about in either npm shape (fixtures/npm-pack-json/: the stdout of one `npm pack <dir> --dry-run --json --ignore-scripts --offline` of one three-file package, printed byte for byte by npm 11.20.0 as npm11-array.json and by npm 12.2.1 as npm12-name-keyed.json) and throws, naming what it received, on everything else. |
 | wgsl-chunk-resolution.spec.mjs | spec | ACTIVE | 2026-09-19 | 8 | Prove the minify transform cannot change which csm_* calls a WGSL module leaves undeclared after the engine's real chunk splice, so a shipped shader never calls a function nothing defines. |
 | wgsl-comment-strip.spec.mjs | spec | ACTIVE | 2026-10-30 | 5 | Prove the minify-time WGSL comment strip preserves every //>> directive byte-exact, leaves unminified modules untouched, and is wired into the build. |
@@ -444,7 +444,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | lane-tmp.spec.mjs | spec | ACTIVE | 2026-09-11 | 6 | Behaviour coverage for Tools/lib/lane-tmp.mjs — the directory is created under the lane root, removed on success AND on throw AND on rejection, refused outside tmpdir, and an inert `finally` is caught by the mutant. |
 | natural-earth-pinned.mjs | lib | ACTIVE | 2026-10-23 | 6 | One table of the natural-earth-vector commit and the SHA-256 of every GeoJSON source the water-mask builders read, so a network rebuild is reproducible and a changed source fails loudly. |
 | npm-override-rules.mjs | lib | ACTIVE | 2026-09-18 | 3 | Decides, from manifest objects alone, which root `overrides` entries npm rejects as conflicting with a direct dependency or as an unresolvable `$` reference. |
-| npm-publish-filter.mjs | lib | ACTIVE | — | 2 | Answers whether `npm pack` carries one path, from a manifest's `files` list or an `.npmignore`, without running npm. |
+| npm-publish-filter.mjs | lib | ACTIVE | 2026-12-24 | 2 | Answers whether `npm pack` carries one path, from a manifest's `files` list or an `.npmignore`, without running npm. |
 | png-decode.mjs | lib | ACTIVE | 2026-09-13 | 103 | Dependency-free PNG decoder (8-bit, non-interlaced, colour type 2 or 6) plus pixel-diff and frame-stats helpers, the decode-side counterpart of Tools/lib/png-rgba.mjs. |
 | png-decode.spec.mjs | spec | ACTIVE | 2026-09-13 | 5 | Round-trip, filter-coverage and error-path coverage for Tools/lib/png-decode.mjs. |
 | png-rgba.mjs | lib | ACTIVE | 2026-09-02 | 54 | CRC32 + PNG chunk + zero-dependency RGBA PNG encoder shared across the probe fleet, replacing near-duplicate hand-rolled copies one consumer at a time. |
@@ -2935,16 +2935,17 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | patchEslintSeatbelt.mjs | other | ACTIVE | 2026-08-16 | 7 | postinstall patch normalizing eslint-seatbelt path keys to forward slashes so the committed POSIX seatbelt.tsv grandfathers on Windows. |
 | run-build-no-tsc.mjs | runner | ACTIVE | 2026-08-16 | 9 | Dev build helper: converts WGSL then runs buildEngine/buildWidgets/buildCesium (development, unminified, sourcemapped) skipping tsc. |
 
-### scripts/__tests__/ (11)
+### scripts/__tests__/ (12)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
 | bundleVariantPlugin.spec.mjs | spec | ACTIVE | 2026-08-21 | 10 | Exercises the build-variant alias plugin's onResolve decision matrix, compat exemption allowlist, re-entry guard and decision cache, no esbuild. |
 | bundleWorkersPragmas.spec.mjs | spec | ACTIVE | 2026-09-18 | 5 | Prove a release worker bundle carries no debug-only assertion text while a debug worker bundle keeps it. |
 | createIndexJs.spec.mjs | spec | ACTIVE | 2026-12-13 | 6 | Regression that the generated engine index omits private named-export View helpers yet still esbuild-bundles cleanly. |
+| engineDeprecatedExports.spec.mjs | spec | ACTIVE | — | 2 | Pins both generated barrels: the engine's exports every deprecated name as a warning wrapper, the Cesium one takes the same names from core. |
 | engineTypeCheck.spec.mjs | spec | ACTIVE | 2026-08-28 | 2 | Proves the engine type check runs only in a built tree, propagates failure, announces every skip, and stays tied to the build artifact and the hook. |
 | ensureCesiumTypeDefinitions.spec.mjs | spec | ACTIVE | 2026-08-29 | 2 | Coverage for the missing-type-defs decision logic AND the gulpfile.apps.js |
-| glslToJavaScript.spec.mjs | spec | ACTIVE | — | 2 | Regression that both GLSL-to-JavaScript steps remove stale GLSL modules and leave the WGSL modules in place. |
+| glslToJavaScript.spec.mjs | spec | ACTIVE | 2026-12-24 | 2 | Regression that both GLSL-to-JavaScript steps remove stale GLSL modules and leave the WGSL modules in place. |
 | karmaTestRun.spec.mjs | spec | ACTIVE | 2026-08-29 | 6 | Static coverage of the Gulp/Karma completion bridge via a fake Karma server: strict result config, retries, disconnect/error exit codes. |
 | prepareCesiumOutputDirectory.spec.mjs | spec | ACTIVE | 2026-08-29 | 3 | Regression that `clean:false` never removes files already on disk while `clean:true` still wipes the directory, so a failed rebuild cannot leave a served bundle directory both wiped and unreplaced. |
 | shaderSourceToJavaScript.spec.mjs | spec | ACTIVE | 2026-09-01 | 8 | Contract for the shader source-to-JS-module serializer: literal escapes, quotes, CRLF/lone-CR/U+2028 round-trips through real ESM evaluation. |
