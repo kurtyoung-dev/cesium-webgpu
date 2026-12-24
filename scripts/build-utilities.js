@@ -78,12 +78,20 @@ export async function glslToJavaScript(minify, minifyStateFilePath, workspace) {
   /** @type {Record<string, boolean>} */
   const leftOverJsFiles = {};
 
+  // The modules under Shaders/WebGPU come from .wgsl files. No .glsl file
+  // matches them, so they are not leftovers of this step.
+  const wgslModules = path.normalize(
+    `packages/${workspace}/Source/Shaders/WebGPU/`,
+  );
   const files = globSync([
     `packages/${workspace}/Source/Shaders/**/*.js`,
     `packages/${workspace}/Source/ThirdParty/Shaders/*.js`,
   ]);
   files.forEach(function (file) {
-    leftOverJsFiles[path.normalize(file)] = true;
+    const normalized = path.normalize(file);
+    if (!normalized.startsWith(wgslModules)) {
+      leftOverJsFiles[normalized] = true;
+    }
   });
 
   /** @type {string[]} */

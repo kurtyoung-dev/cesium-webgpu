@@ -1842,3 +1842,41 @@ The seat's reading (not the maintainer's words):
 2. The agents of the session cannot be continued after a restart; what they found is in their reports on disk.
 3. Nothing new is started before the restart. The cloud cost of M3 is put to the maintainer as a decision and is
    taken up after it.
+
+### R-2026-12-24-M1 (maintainer, 2026-12-24, quoted): no GPU until they say the other LLM is done
+
+"Current Neon is still doing lots of rendering and A/B usage so lets not use the GPU for now until Neon runs out of
+context, I will let you know if & when that happens."
+
+The seat's reading (not the maintainer's words): no browser and no GPU run on this machine until that word. Hosted CI
+runs elsewhere and is not covered. The seat's inference, wider than the quote: no build either, because the other LLM's
+timings share this machine's processor.
+
+### R-2026-12-24-M2 (maintainer, 2026-12-24, quoted): the second tree is reviewed from a frozen diff
+
+"Neon is going to keep going - I am letting it run on. We just need to grab a diff and work from there. We can update
+with a new diff later after we finish working through or current tasks."
+
+### R-2026-12-24-M3 (maintainer, 2026-12-24, quoted): the new looks replace the old ones
+
+"Lets run with replace, we can gather A/B screenshots after Neon finishes"
+
+The seat's reading (not the maintainer's words): on a page that already uses a feature, the tree's new look of that
+feature takes the old one's place, without a switch. Two inferences, wider than the quote: a page that sets nothing
+keeps its picture, and the A/B pictures go to the maintainer before the visual parts land.
+
+### R-2026-12-24-M4 (maintainer, 2026-12-24, quoted): the cloud speed-up lands, with fixes
+
+"Yes land with fixes"
+
+The answer to the open question of R-2026-12-19-M3 item 4. The seat's reading (not the maintainer's words): the wind
+offset is carried on the ray (the `ray` form of `NEW-CLOUD-WIND-OFFSET-PER-SAMPLE-COST`), and it lands only with the error
+seen from orbit repaired. The seat's own estimate of 2026-12-19 had read that error at 100 km only.
+
+### R-2026-12-24-M5 (maintainer, 2026-12-24, quoted): reviews of the existing features, hosted checks, knip, water
+
+"Yes, start those reviews and fix the GitHub checks and knip. Also double check our water and wave pattern are
+continous and don't jump, cut, or loop every few seconds"
+
+The seat's reading (not the maintainer's words): the first two reviews are 3D Tiles and the architecture, by reading only
+while M1 holds.

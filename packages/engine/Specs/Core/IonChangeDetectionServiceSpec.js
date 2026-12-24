@@ -40,6 +40,11 @@ describe("Core/IonChangeDetectionService", function () {
 
   describe("fromAssetId", function () {
     it("throws when assetId is not a number", async function () {
+      // Release builds drop the argument checks, so the call reaches the transport.
+      spyOn(IonResource, "fromAssetId").and.returnValue(
+        Promise.resolve(new Resource({ url: reportUrl })),
+      );
+
       await expectAsync(
         IonChangeDetectionService.fromAssetId("1234"),
       ).toBeRejectedWithDeveloperError();
@@ -152,6 +157,9 @@ describe("Core/IonChangeDetectionService", function () {
     });
 
     it("validates filter", async function () {
+      // Release builds drop the argument checks, so the call reaches the transport.
+      mockFetchJson({ items: [] });
+
       await expectAsync(
         service.listChanges({ filter: "updated" }),
       ).toBeRejectedWithDeveloperError();
@@ -161,12 +169,18 @@ describe("Core/IonChangeDetectionService", function () {
     });
 
     it("validates next", async function () {
+      // Release builds drop the argument checks, so the call reaches the transport.
+      mockFetchJson({ items: [] });
+
       await expectAsync(
         service.listChanges({ next: 2 }),
       ).toBeRejectedWithDeveloperError();
     });
 
     it("throws when next and filter are combined", async function () {
+      // Release builds drop the argument checks, so the call reaches the transport.
+      mockFetchJson({ items: [] });
+
       await expectAsync(
         service.listChanges({ next: "report.json?page=2", filter: "Updated" }),
       ).toBeRejectedWithDeveloperError();

@@ -13,12 +13,16 @@
 // @status ACTIVE
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
+import {
+  classifyPublishedPath,
+  publishFilter,
+} from "./lib/npm-publish-filter.mjs";
 import {
   findOverrideViolations,
   OVERRIDE_RULE,
@@ -190,6 +194,84 @@ test("the c16 suite runs its spec files one at a time", () => {
     script.indexOf("--test-concurrency=1") < script.indexOf("Tools/c16/"),
     "--test-concurrency=1 must come before the spec paths: node ignores it after the file list and runs the files in parallel again",
   );
+});
+
+test("no workflow lets setup-node ask the bundled npm for its cache", () => {
+  // `actions/setup-node` turns its cache on when package.json names a package
+  // manager, and asks the npm that ships with Node for the cache folder. That
+  // npm (10 with Node 22) refuses this repository's `devEngines`, so the step
+  // fails before the job's first command. The shared install action turns the
+  // cache off and installs npm 11; a job that needs packages uses that action.
+  const directory = path.dirname(WORKFLOW_PATH);
+  const offenders = [];
+  for (const name of readdirSync(directory)) {
+    const jobs = parse(
+      readFileSync(path.join(directory, name), { encoding: "utf8" }),
+    ).jobs;
+    for (const [job, { steps = [] }] of Object.entries(jobs)) {
+      for (const step of steps) {
+        const cached =
+          step.uses?.startsWith("actions/setup-node@") &&
+          step.with?.["package-manager-cache"] !== false;
+        if (cached || step.run?.trim() === "npm install") {
+          offenders.push(`${name} ${job}: ${step.name ?? step.uses}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("the shared install action turns the cache off and brings its own npm", () => {
+  // Every job above rests on these two settings: with the cache on, or with the
+  // npm that comes with Node 22, the first npm command of the job is refused.
+  const { steps } = parse(
+    readFileSync(
+      path.join(
+        path.dirname(WORKFLOW_PATH),
+        "../actions/install-dependencies/action.yml",
+      ),
+      { encoding: "utf8" },
+    ),
+  ).runs;
+  const setup = steps.findIndex((step) =>
+    step.uses?.startsWith("actions/setup-node@"),
+  );
+  const npm = steps.findIndex((step) => /^npm install -g npm@/.test(step.run));
+  const install = steps.findIndex((step) => step.run?.trim() === "npm install");
+  assert.equal(steps[setup]?.with["package-manager-cache"], false);
+  assert.ok(
+    setup < npm && npm < install,
+    `setup-node, npm and install run in the order ${[setup, npm, install]}`,
+  );
+  const wanted = Number(
+    /\d+/.exec(packageJson.devEngines.packageManager.version)[0],
+  );
+  assert.equal(Number(/npm@(\d+)/.exec(steps[npm].run)[1]), wanted);
+});
+
+test("specs that read generated modules run after a build", () => {
+  const steps = workflow.jobs.variants.steps.map((step) => step.run ?? "");
+  const build = steps.findIndex((run) => run.includes("buildAllVariants"));
+  const specs = steps.indexOf("npm run test-build-infra-built");
+  assert.ok(
+    build >= 0 && specs > build,
+    `the variants job builds in step ${build} and runs these specs in step ${specs}`,
+  );
+  const { scripts } = packageJson;
+  for (const spec of [
+    "scripts/__tests__/bundleWorkersPragmas.spec.mjs",
+    "scripts/__tests__/createIndexJs.spec.mjs",
+  ]) {
+    assert.ok(
+      scripts["test-build-infra-built"].includes(spec),
+      `${spec} is run`,
+    );
+    assert.ok(
+      !scripts["test-build-infra"].includes(spec),
+      `${spec} is not run by the build-free guards job`,
+    );
+  }
 });
 
 test("the node-smoke-test matrix reports every Node version in one run", () => {
@@ -411,10 +493,9 @@ test("retargeting a workspace's direct dependency is reported as drift npm allow
 
 // Every case below states the exit code and first error line npm produced for
 // that manifest in a throw-away project holding nothing else. The npm is
-// 10.9.8 - the one `actions/setup-node` installs for node-version '22', which
-// is what CI runs, and not the 11.4.1 that shadows it on a developer PATH.
-// The two majors differ exactly here: 11.4.1 adds a local-package fallback for
-// `$name` references that 10.9.8 does not have.
+// 10.9.8, the one that comes with Node 22 and the stricter of the two majors.
+// They differ exactly here: npm 11, which CI installs, has a local-package
+// fallback for `$name` references (seen in 11.4.1) that 10.9.8 does not have.
 
 test("a $reference that resolves to another package's spec is the shape npm rejects", () => {
   // npm substitutes the reference and then compares, so `$name` exempts
@@ -607,8 +688,8 @@ test("an override key splits into a package name and a selector", () => {
 // npm runs `preinstall`, `install` and `postinstall` from the manifest of a
 // package installed as a DEPENDENCY: `@npmcli/arborist` sorts the installed
 // tree into queues for exactly those three plus `prepare`, and runs the
-// `prepare` queue only for link nodes (`rebuild.js:153-168` in npm 10.9.8, the
-// npm CI installs). `prepare` and its `preprepare` / `postprepare` wrappers
+// `prepare` queue only for link nodes (`rebuild.js:153-168` in npm
+// 10.9.8). `prepare` and its `preprepare` / `postprepare` wrappers
 // belong to the project itself: `npm install` runs that chain for the current
 // directory only when it is called with no arguments
 // (`lib/commands/install.js:151-169`), which is what npm-scripts(7) states as
@@ -633,135 +714,8 @@ test("an override key splits into a package name and a selector", () => {
 /** Lifecycle events npm runs from the manifest of an installed dependency. */
 const CONSUMER_INSTALL_EVENTS = ["preinstall", "install", "postinstall"];
 
-/** Paths npm puts in the tarball whatever the filter says. */
-const ALWAYS_PUBLISHED = new Set(["package.json"]);
-
 /** Path-shaped runs inside a script command: two or more segments. */
 const PATH_RUN = /[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@*-]+)+/g;
-
-/**
- * Translate the glob subset these manifests use into a regular-expression body.
- *
- * @param {string} pattern One pattern with its anchors and negation removed.
- * @returns {string|null} The body, or null when the pattern is outside the subset.
- */
-function compileGlobBody(pattern) {
-  if (/[[\]{}()\\]/.test(pattern)) {
-    return null;
-  }
-  let body = "";
-  for (let index = 0; index < pattern.length; index += 1) {
-    const character = pattern[index];
-    if (character === "*") {
-      if (pattern[index + 1] === "*") {
-        body += ".*";
-        index += 1;
-      } else {
-        body += "[^/]*";
-      }
-    } else if (character === "?") {
-      body += "[^/]";
-    } else {
-      body += character.replace(/[.+^$|]/g, "\\$&");
-    }
-  }
-  return body;
-}
-
-/**
- * Parse one `.npmignore` line or one `files` entry.
- *
- * The supported subset is the one these manifests use: blank lines, `#`
- * comments, `!` negation, a leading `/` anchor, a trailing `/` directory, and
- * `*` / `?` / `**` globs. Anything else parses as `unsupported`, so an undecided
- * path gets reported rather than waved through.
- *
- * @param {string} line The raw line.
- * @returns {{kind: string, negated?: boolean, matches?: (relPath: string) => boolean, source?: string}} The parsed entry.
- */
-function parsePublishPattern(line) {
-  const trimmed = line.replace(/\r$/, "").trim();
-  if (trimmed === "" || trimmed.startsWith("#")) {
-    return { kind: "skip" };
-  }
-  let body = trimmed;
-  let negated = false;
-  if (body.startsWith("!")) {
-    negated = true;
-    body = body.slice(1);
-  }
-  let directoryOnly = false;
-  if (body.endsWith("/")) {
-    directoryOnly = true;
-    body = body.slice(0, -1);
-  }
-  let anchored = false;
-  if (body.startsWith("/")) {
-    anchored = true;
-    body = body.slice(1);
-  } else if (body.includes("/")) {
-    anchored = true;
-  }
-  const glob = body === "" ? null : compileGlobBody(body);
-  if (glob === null) {
-    return { kind: "unsupported", source: trimmed };
-  }
-  const head = anchored ? "^" : "(?:^|/)";
-  const tail = directoryOnly ? "/.+$" : "(?:/.+)?$";
-  const expression = new RegExp(head + glob + tail);
-  return {
-    kind: "pattern",
-    negated,
-    matches: (relPath) => expression.test(relPath),
-  };
-}
-
-/**
- * The filter npm applies when it packs this manifest's directory.
- *
- * A `files` array is an allow list and takes precedence; without one npm falls
- * back to `.npmignore` as a deny list.
- *
- * @param {{files?: string[], npmignore?: string}} input The manifest's `files` and the directory's `.npmignore`.
- * @returns {{kind: string, entries: object[]}} The compiled filter.
- */
-function publishFilter({ files, npmignore }) {
-  if (Array.isArray(files)) {
-    return { kind: "files", entries: files.map(parsePublishPattern) };
-  }
-  return {
-    kind: "npmignore",
-    entries: (npmignore ?? "").split("\n").map(parsePublishPattern),
-  };
-}
-
-/**
- * Whether the packed tarball carries one repo-relative path.
- *
- * @param {string} relPath A path relative to the package directory.
- * @param {{kind: string, entries: object[]}} filter From {@link publishFilter}.
- * @returns {string} `INCLUDED`, `EXCLUDED`, or `UNDECIDABLE`.
- */
-function classifyPublishedPath(relPath, filter) {
-  const normalized = relPath.replace(/^\.\//, "");
-  if (ALWAYS_PUBLISHED.has(normalized)) {
-    return "INCLUDED";
-  }
-  if (filter.entries.some((entry) => entry.kind === "unsupported")) {
-    return "UNDECIDABLE";
-  }
-  let selected = false;
-  for (const entry of filter.entries) {
-    if (entry.kind !== "pattern" || !entry.matches(normalized)) {
-      continue;
-    }
-    selected = !entry.negated;
-  }
-  if (filter.kind === "files") {
-    return selected ? "INCLUDED" : "EXCLUDED";
-  }
-  return selected ? "EXCLUDED" : "INCLUDED";
-}
 
 /**
  * The repo-relative paths one script command names.

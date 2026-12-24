@@ -17,22 +17,33 @@
         "gulpfile.js",
         "server.js",
         "scripts/**/*.js",
-        "Tools/**/*.{js,mjs}"
+        "Tools/**/*.{js,mjs}",
+        "!Tools/visual-regression/output/**"
       ],
       "project": [
         "Source/**/*.{js,ts}",
         "scripts/**/*.js",
-        "Tools/**/*.{js,mjs}"
+        "Tools/**/*.{js,mjs}",
+        "!Tools/visual-regression/output/**"
       ]
+    },
+    "packages/core": {
+      "entry": ["index.js"],
+      "project": ["Source/**/*.js"]
+    },
+    "packages/gltf": {
+      "entry": ["index.js"],
+      "project": ["Source/**/*.js"]
     },
     "packages/engine": {
       "entry": [
         "index.js",
         "index-wgsl.js",
         "Source/Workers/*.js",
-        "Source/WorkersES6/*.js"
+        "Source/WorkersES6/*.js",
+        "Source/Core/Deprecated/*.js"
       ],
-      "project": ["Source/Renderer/WebGPU/**/*.{js,ts}"]
+      "project": ["Source/**/*.{js,ts}", "!Source/Shaders/**"]
     },
     "packages/widgets": {
       "entry": ["index.js"],

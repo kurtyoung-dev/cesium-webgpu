@@ -67,12 +67,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/install-dependencies
         with:
-          node-version: '>=22.13.0 <23.0.0'
-      - name: npm install
-        run: npm install
+          node-version: ">=22.17.0 <23.0.0"
       - name: lint comment markers
         run: npm run lint-comment-markers
       - name: lint debug pragmas
@@ -148,18 +145,19 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/install-dependencies
         with:
-          node-version: '>=22.13.0 <23.0.0'
-      - name: npm install
-        run: npm install
+          node-version: ">=22.17.0 <23.0.0"
       # Build ALL three variants (dual / webgl-only / webgpu-only) — the
       # ESM static named-re-export class of break (Batch 224) hits at
       # BUILD time for either non-dual variant, so build-checking both is
       # cheap insurance even though only webgl-only can run here.
       - name: build variants
         run: npx gulp buildAllVariants
+      # These read modules the build generates, so the build-free guards job
+      # cannot run them.
+      - name: build infrastructure tests on a built tree
+        run: npm run test-build-infra-built
       - name: install playwright + chromium
         run: npx playwright install --with-deps chromium
       # No server step: variant-smoke-test.mjs self-serves the Build/

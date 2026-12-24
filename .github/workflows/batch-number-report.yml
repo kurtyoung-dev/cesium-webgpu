@@ -30,10 +30,13 @@ jobs:
           # repo carries would otherwise be paid on every push for no reason.
           fetch-depth: 0
           filter: blob:none
-      - name: install node 22 (22.13 or later)
+      - name: install node 22
         uses: actions/setup-node@v6
         with:
-          node-version: '>=22.13.0 <23.0.0'
+          node-version: ">=22.17.0 <23.0.0"
+          # The automatic cache asks the bundled npm for its cache folder, and
+          # that npm refuses this repository: `devEngines` wants npm 11.
+          package-manager-cache: false
       - name: batch number reuse report
         id: batch-report
         run: |

@@ -40,13 +40,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v6
+      - uses: ./.github/actions/install-dependencies
         with:
-          node-version: ">=22.13.0 <23.0.0"
-
-      - name: npm install
-        run: npm install
+          node-version: ">=22.17.0 <23.0.0"
 
       - name: install playwright + chromium
         run: npx playwright install --with-deps chromium

@@ -197,6 +197,9 @@ describe("Scene/IonAssetElementService", function () {
   });
 
   it("listElements validates pagination options", async function () {
+    // Release builds drop the argument checks, so the call reaches the transport.
+    mockFetchJson({ items: [] });
+
     await expectAsync(
       service.listElements({ top: 0 }),
     ).toBeRejectedWithDeveloperError();
@@ -284,6 +287,9 @@ describe("Scene/IonAssetElementService", function () {
   });
 
   it("listElements validates includeProperties", async function () {
+    // Release builds drop the argument checks, so the call reaches the transport.
+    mockFetchJson({ items: [] });
+
     await expectAsync(
       service.listElements({ includeProperties: "Dimensions.Height" }),
     ).toBeRejectedWithDeveloperError();
@@ -407,6 +413,9 @@ describe("Scene/IonAssetElementService", function () {
   });
 
   it("aggregate validates propertyKeys", async function () {
+    // Release builds drop the argument checks, so the call reaches the transport.
+    mockFetchJson({ items: [] });
+
     await expectAsync(service.aggregate()).toBeRejectedWithDeveloperError();
     await expectAsync(
       service.aggregate({ propertyKeys: [] }),

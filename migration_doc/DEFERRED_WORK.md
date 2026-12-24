@@ -36748,11 +36748,11 @@ older text); that is a reading, not a measurement. **Read at the tip; no mutant 
 succeeding `rebuildSources` row and goes red on the workers assertion (exit code and assertion text recorded). **Source:** linwe harvest `REVIEW_LINAEWEN_FRESHNESS_P6.md:265-267` (R6-b);
 `ROUND7_DUNGORTHEB.md:130`.
 
-### DX-CREATEINDEXJS-SPEC-NO-RUNNER-HOME — `scripts/__tests__/createIndexJs.spec.mjs` has no runner home and, on an unbuilt tree, fails — **OPEN** (a spec with no home; found by the freshness lane's round 3)
+### DX-CREATEINDEXJS-SPEC-NO-RUNNER-HOME — `scripts/__tests__/createIndexJs.spec.mjs` had no runner home and, on an unbuilt tree, fails — **OPEN** (homed since Batch 1754, the census over that folder is left; found by the freshness lane's round 3)
 
 The spec imports `createIndexJs` from `scripts/build.js` and bundles the generated engine index with esbuild (`scripts/__tests__/createIndexJs.spec.mjs:11-38`). It is in no
 package script: the `test-build-infra` key lists nine `scripts/__tests__` specs and not this one (`package.json:165`), and the shrink-only census of specs without a home covers `Tools/`
-only (`Tools/visual-regression/lib/homeless-spec-allowlist.mjs`, no row for it). Round 3 ran it alone: exit 0 on a built tree, exit 1 on an unbuilt one, where the generated shader modules do not
+only (`Tools/visual-regression/lib/homeless-spec-allowlist.mjs`, no row for it). *(Batch 1754: it has a home, `npm run test-build-infra-built`, run by the hosted `variants` job after its build. What stays open is the census over `scripts/__tests__`.)* Round 3 ran it alone: exit 0 on a built tree, exit 1 on an unbuilt one, where the generated shader modules do not
 exist yet (`ROUND3_LINWE.md:82`; not re-run at the tip). The tooling catalog lists it as ACTIVE (`migration_doc/TOOLING_CATALOG.md:2451`). Under the fork's proof bar a spec with no runner home is a review blocker.
 **Closes when:** it is added to a runner key whose tree is built when it runs (or the spec builds what it needs, or skips with the measured reason on an unbuilt tree), and a census covers
 `scripts/__tests__` the way the `Tools/` one does. **Source:** linwe harvest `ROUND3_LINWE.md:82`.
@@ -43831,7 +43831,7 @@ Principle 7 and 9: each is missing wiring or unfinished work to name, not code t
 - **Closes when:** OFF repeats between runs in both cells or the cause of the difference is named and tracked; and ON differs from OFF by more than OFF differs from itself in a region on the shore, read in the pictures.
 - **Owner:** a kit lane for the rigs; a water lane for the repeatability and for ribbons that do not draw.
 
-### NEW-CLOUD-WIND-OFFSET-PER-SAMPLE-COST — since Batch 1751 every density sample of the cloud march works out a wind offset and advances its noise coordinates by it, and the cloud pass costs about 62 % more GPU time, on a still clock for the same picture — **OPEN, a decision for the maintainer** (engine, WebGPU volumetric clouds; MEASURED 2026-12-19 on a quiet machine: two or three readings an arm, then ten scratch builds of the tip that each change one block)
+### NEW-CLOUD-WIND-OFFSET-PER-SAMPLE-COST — since Batch 1751 every density sample of the cloud march works out a wind offset and advances its noise coordinates by it, and the cloud pass costs about 62 % more GPU time, on a still clock for the same picture — **OPEN, decided: the `ray` form lands with its error from orbit repaired** (R-2026-12-24-M4; engine, WebGPU volumetric clouds; MEASURED 2026-12-19 on a quiet machine: two or three readings an arm, then ten scratch builds of the tip that each change one block)
 
 - **Measured.** Cells `E-G` and `E-G-night` (rig `cloud-underside-noon-cov055` and its night twin: 1024 x 768, camera 800 m up, coverage 0.55, the live march at 96 primary and 8 light steps), GPU time of `ProceduralClouds pass`, average over the page's timed frames, day / night: main before Batch 1751 (`a868e7f33f`) 26.46, 26.44 and 26.41 ms / 11.55, 11.44 and 11.28 ms; Batch 1751 (`04f9259e8e`) 42.95 and 43.12 / 18.67 and 18.69; Batch 1752 (`30ce0cba59`) 42.74, 43.10 and 42.45 / 18.82, 18.84 and 18.84. Frame time p50 goes from 36.4 to 54.5 ms and from 19.65 to 30.77 ms. No other pass moves by more than 0.01 ms. Legs `quiet1219-<A|C|T>-pf` (two runs each) and `cloudcost1219-<A|T>` in `edge-1724` of the worker archive's `landing-1213`.
 - **The request did not change.** Before and after: the same pipeline key (`dfn:0.768`), the same march cost figure (1,811,939,328), the same quality flags, full resolution and no budget cut (readers `cloud-stats` and `pipeline-keys`), and the same resource census of the page (47 textures, 210,692,149 bytes). The same variant's shader text got dearer.
@@ -43858,7 +43858,7 @@ Principle 7 and 9: each is missing wiring or unfinished work to name, not code t
 - **Exact forms do not recover it.** Skipping the block while `windSpeed * time` is zero gives back 7 of the 15 ms by day and 1.5 of the 5.5 ms at night, and only on a still clock: a page whose clock runs pays in full, and the environment-determinism goal (R-2026-12-18-M7: cloud time from the shared epoch, not from the first frame) makes the product non-zero on every page. Computing the camera's basis once gives back nothing.
 - **The form that would.** Along one ray the offset is, to first order, linear in distance, so it can ride on the ray's own coordinate step, worked out once for a ray and once for a light direction, instead of being rebuilt at every sample; the build with the block out is the measure of what that leaves (27.5 and 13.3 ms). It moves sample coordinates at second order: estimated, not measured, at about (distance / Earth radius) squared of the distance the wind has carried the noise, some 2 m at 100 km after 9 km of drift; and it needs its own treatment near the poles, where east turns quickly. That changes what the clouds compute, so it is the maintainer's to allow: R-2026-12-19-M3 covers a reorder whose benefit is proven with the picture unchanged.
 - **Closes when:** with wind speed and cloud time both non-zero, `PF-2` of `E-G` and `E-G-night` passes against the readings of main before Batch 1751, or the maintainer accepts a stated cost; a clock-step twin of `E-G` with wind is in the timed set, so the cost and the picture are both read where the block is live; and the difference between the old and the new picture on that cell is stated in pixels.
-- **Owner:** the seat puts the choice to the maintainer; then a cloud lane.
+- **Owner:** decided 2026-12-24 (R-2026-12-24-M4); the repaired `ray` form is under review and lands with the second Antigravity tree.
 
 ### NEW-PF-FRAME-TIME-REDS-ON-SMALL-PAGES — between main before Batch 1751, Batch 1751 and Batch 1752 the frame-time verdicts of pages that draw in 2 to 12 ms go red on a different page in each reading, and no page is red in both readings — **OPEN, not de-scored** (engine or probe kit, not yet told apart; MEASURED twice on 2026-12-19: two runs an arm on a quiet machine, then five runs an arm with the last arm under load)
 
@@ -43884,3 +43884,69 @@ Principle 7 and 9: each is missing wiring or unfinished work to name, not code t
 - **Proposed.** New text names such a place by its variable (`%USERPROFILE%`, `%APPDATA%`, `%LOCALAPPDATA%`) or by `~`. The other 38 lines are mostly records of past sessions, and rewriting a record needs the maintainer's word.
 - **Closes when:** the maintainer rules on the 38 lines (rewrite them, or leave them as records), and a check among the doc gates refuses a new one.
 - **Owner:** none assigned.
+
+## Hosted CI and the static checks (Batch 1754, 2026-12-24)
+
+Read from the hosted runs of main at `60c7e9ffc4` (Batch 1753): the `dev` workflow had failed in each of the 40 runs
+read, 2026-11-29 to 2026-12-19, and `deploy` and `batch-number-report` failed too.
+
+### CI-1754-A — seven causes behind the red hosted runs — **FIXED** Batch 1754 in the tree; the next hosted run is the proof
+
+1. `guards`, `variants`, `batch-number-report` and the manual `visual-regression`: `actions/setup-node` asked the npm that
+   ships with Node 22 for its cache folder, and that npm (10.9.9) refuses `devEngines` (npm 11.16 or later). None of
+   the ten guard steps had run. They now use the shared install action; `Tools/ci-guards.spec.mjs` reads every workflow
+   and the action. Two specs of the sixth guard step (`createIndexJs`, `bundleWorkersPragmas`) read generated modules,
+   which that build-free job does not have: red on an unbuilt clone, 3 of 3 tests. They run in the `variants` job after its
+   build now (`npm run test-build-infra-built`). The four guard steps after that one have not run on a hosted runner since
+   Batch 1717 (2026-12-13) at the latest, so new reds there would be old ones coming into view.
+2. `lint`: `eslint-plugin-html` 8.2.0 fails on ESLint 10.11 and later. Now 8.2.1. The steps after `lint *.js` have not
+   run since, so new reds there would be old ones coming into view.
+3. `node-smoke-test`: `packages/engine/package.json` dropped every `.ts` source from the tarball (upstream's
+   `47cbc2d366`, taken with Batch 1717), and 628 of its 675 TypeScript modules are imported by value. The package is about
+   12 MB larger unpacked. The release zip had the same gap, and lacked `packages/engine/index-wgsl.js`, which
+   `Source/Cesium.js` imports. `Tools/build-infra/published-sources.spec.mjs` reads both lists.
+4. `deploy`: `glslToJavaScript` in `scripts/build-utilities.js`, used by the release zip, deleted the generated WebGPU
+   shader modules as leftovers; the zip was made without them. `scripts/__tests__/glslToJavaScript.spec.mjs`.
+5. `coverage` and `release-tests`: one test asked for a line of `GlobeTerrain.wgsl` that Batch 1751 changed.
+6. `release-tests`: ten requests of two Ion service specs reached the network guard. A release build has no argument
+   checks, so the calls the tests expect to be refused went out. The specs now mock the transport.
+
+### CI-1754-B — `ast-grep scan` finds 858 violations on main — **OPEN** (documentation comments; blocks a green `lint` job)
+
+The nine rules of `Tools/ast-grep/rules` are the last step of the `lint` job. By rule: `no-jsdoc-constructor` 405,
+`no-jsdoc-class-declaration-params` 334, `no-package-types-for-local-declarations` 47, `no-jsdoc-memberof` 39,
+`require-jsdoc-memberof` 14, `require-jsdoc-extends` 13, `no-export-object-freeze` 4, two others 1 each. By place:
+`Source/Scene` 459, `DataSources` 177, `Core` 91, `widgets` 70, `Renderer` 50, `Workers` 11. `NEW-SG-SCAN-ADOPT` reads
+SHIPPED, and the tree has moved since. The repair is mechanical and touches several hundred files, so it waits until the
+second Antigravity tree has landed.
+
+### CI-1754-C — two `glslToJavaScript` functions — **OPEN** (duplication)
+
+`scripts/build.js` and `scripts/build-utilities.js` each hold one; upstream moved its own to the second file, and the fork
+kept its changed copy in the first. CI-1754-A item 4 is what their drift cost. One should call the other.
+
+### CI-1754-D — a bundler cannot follow the published engine's sources — **OPEN** (packaging, no consumer known)
+
+The engine's `.js` modules import TypeScript modules by their emitted names (`./RendererType.js`). The smoke test
+resolves them with a hook of its own (`Specs/register-ts.mjs`). A consumer's bundler has no such hook. READ, not tried.
+Publishing compiled `.js` siblings would settle it. Earlier record: `NEW-CI-NODE20-ESM-TS-BARREL`.
+
+### DX-KNIP-CONFIG — `npm run audit:dead-code` did not finish, and looked at one folder — **FIXED** Batch 1754
+
+It walked 115,663 files under the git-ignored `Tools/visual-regression/output` and gave no result in 110 s. The folder is now
+excluded: 45 s in the same tree. The scan covers `packages/engine/Source`, `core` and `gltf`, with two exceptions:
+`Source/Shaders/**` (generated modules, imported by name) and `Source/Core/Deprecated/*.js`, counted as entry files, which
+hides 150 files that nothing exports (`NEW-ENGINE-BARREL-DEPRECATED-SHIMS`; the exception goes with that repair). It needs
+a build first, because the package entry files are generated. Workers and third-party code stay out, as before. Reading at `60c7e9ffc4`: 39 unused files (24 in
+`Renderer/WebGPU`, the same as on 2026-12-04; 14 more in the engine; one in Sandcastle). Unused is not dead: `CLAUDE.md`
+Principle 7.
+
+### NEW-ENGINE-BARREL-DEPRECATED-SHIMS — `@cesium/engine` lacks 149 names that upstream keeps until 1.150 — **OPEN** (public API; the next batch)
+
+`import { Cartesian3 } from "@cesium/engine"` fails on the fork: `Cartesian3`, `Clock` and 147 more moved to `@cesium/core` with
+upstream 1.146, which keeps exporting them from the engine, each with a one-time console warning (`CHANGES.md:167, 207`). The
+shims lie in `packages/engine/Source/Core/Deprecated`; `scripts/build.js:301` leaves the whole folder out of the engine
+barrel, where upstream's `packages/engine/scripts/build.js` leaves out only the helper `_deprecatedCoreExport.js`. Pages that import
+from `cesium` are not affected. READ in both trees; `Cartesian3` and `Clock` are absent from the generated barrel.
+**Closes when:** the generated `packages/engine/index.js` exports each shim, `Source/Cesium.js` still exports the plain
+`@cesium/core` objects under those names, and a test asserts both.
