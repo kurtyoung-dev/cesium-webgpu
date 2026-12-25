@@ -11,19 +11,16 @@ import yargs from "yargs";
 import ContextCache from "./scripts/ContextCache.js";
 import createRoute from "./scripts/createRoute.js";
 
-import {
-  glslToJavaScript,
-  createIndexJs,
-  getWorkspaces,
-} from "./scripts/build-utilities.js";
+import { getWorkspaces } from "./scripts/build-utilities.js";
 import {
   createCombinedSpecList,
   buildCesium,
+  glslToJavaScript,
   wgslToJavaScript,
 } from "./scripts/build.js";
 
 /** @import {BuildContext} from "esbuild"; */
-/** @import {CesiumBundles, FileGlobs, Workspace} from "./scripts/build-utilities.js"; */
+/** @import {CesiumBundles, Workspace} from "./scripts/build-utilities.js"; */
 
 const outputDirectory = path.join("Build", "CesiumDev");
 const builtOutputDirectory = path.join("Build", "CesiumUnminified");
@@ -71,6 +68,24 @@ export function resolveCesiumArtifact({
     generateDevelopmentBuild: true,
     label: "development build artifact",
   };
+}
+
+/**
+ * The package bundles the development server builds when a page asks for them:
+ * one per generated or hand-maintained barrel. A page that loads
+ * Source/Cesium.js through an import map requests each module that file names,
+ * the engine's `index-wgsl.js` beside its `index.js`.
+ *
+ * @param {Record<string, CesiumBundles>} packages The bundles of each published workspace, keyed by workspace name.
+ * @returns {{workspace: string, file: string, context: BuildContext}[]}
+ */
+export function packageBundleRoutes(packages) {
+  return Object.entries(packages).flatMap(([workspace, { esm, wgsl }]) =>
+    [
+      { workspace, file: "index.js", context: esm },
+      { workspace, file: "index-wgsl.js", context: wgsl },
+    ].filter(({ context }) => context !== undefined),
+  );
 }
 
 const isMainModule =
@@ -158,7 +173,7 @@ function formatTimeSinceInSeconds(start) {
  * @property {BuildContext} specs
  * @property {BuildContext} testWorkers
  * @property {Record<string, CesiumBundles>} packages Bundles for each published workspace package, keyed by workspace name.
- * @property {Record<string, FileGlobs | undefined>} packageSourceGlobs Source globs of each published workspace whose index.js is generated, keyed by workspace name.
+ * @property {Record<string, (() => Promise<string>) | undefined>} packageIndexWriters What writes the index.js of each published workspace whose index.js is generated, keyed by workspace name.
  */
 
 /**
@@ -173,8 +188,8 @@ async function generateDevelopmentBuild() {
 
   /** @type {Record<string, CesiumBundles>} */
   const packageContexts = {};
-  /** @type {Record<string, FileGlobs>} */
-  const packageSourceGlobs = {};
+  /** @type {Record<string, (() => Promise<string>) | undefined>} */
+  const packageIndexWriters = {};
   for (let i = 0; i < workspaces.length; i++) {
     const workspace = workspaces[i];
     console.log(
@@ -184,7 +199,7 @@ async function generateDevelopmentBuild() {
     const packageModule = await import(
       `./packages/${workspace}/scripts/build.js`
     );
-    packageSourceGlobs[workspace] = packageModule.sourceGlobs;
+    packageIndexWriters[workspace] = packageModule.writeIndexJs;
     packageContexts[workspace] = await packageModule[buildName]({
       incremental: true,
       minify: false,
@@ -216,7 +231,7 @@ async function generateDevelopmentBuild() {
   return /** @type {DevelopmentBuildContexts} */ ({
     ...contexts,
     packages: packageContexts,
-    packageSourceGlobs: packageSourceGlobs,
+    packageIndexWriters: packageIndexWriters,
   });
 }
 
@@ -409,19 +424,37 @@ const throttle = (callback) => {
         ignoreInitial: true,
       },
     );
-    /** @type {Record<string, ContextCache>} */
+    /** @type {Record<string, ContextCache[]>} */
     const packageBundleCaches = {};
     glslAndWgslWatcher.on("all", async function (event, filePath) {
-      void event;
       if (filePath?.endsWith(".wgsl")) {
         await wgslToJavaScript(false, "Build/minifyShaders.state", "engine");
       } else {
         await glslToJavaScript(false, "Build/minifyShaders.state", "engine");
       }
-      clearTopLevelCaches();
-      packageBundleCaches.engine?.clear();
-      specsCache.clear();
+      await shadersRewritten(event, "engine");
     });
+    /** @param {string} workspace */
+    function clearPackageCaches(workspace) {
+      packageBundleCaches[workspace]?.forEach((cache) => cache.clear());
+    }
+    /** @param {string} workspace */
+    function clearCachesOf(workspace) {
+      clearTopLevelCaches();
+      clearPackageCaches(workspace);
+      specsCache.clear();
+    }
+    /**
+     * A shader that came or went changes the modules the barrel lists.
+     * @param {string} event The watcher's event name.
+     * @param {string} workspace
+     */
+    async function shadersRewritten(event, workspace) {
+      if (event !== "change") {
+        await contexts.packageIndexWriters[workspace]?.();
+      }
+      clearCachesOf(workspace);
+    }
     function clearTopLevelCaches() {
       esmCache.clear();
       iifeCache.clear();
@@ -431,13 +464,16 @@ const throttle = (callback) => {
 
     const workspaces = getWorkspaces(true);
 
-    for (const workspace of workspaces) {
-      packageBundleCaches[workspace] = createRoute(
+    for (const { workspace, file, context } of packageBundleRoutes(
+      contexts.packages,
+    )) {
+      const cache = createRoute(
         app,
-        `packages/${workspace}/Build/Unminified/index.js`,
-        `/packages/${workspace}/Build/Unminified/index.js{.map}`,
-        contexts.packages[workspace].esm,
+        `packages/${workspace}/Build/Unminified/${file}`,
+        `/packages/${workspace}/Build/Unminified/${file}{.map}`,
+        context,
       );
+      (packageBundleCaches[workspace] ??= []).push(cache);
     }
 
     for (const workspace of workspaces) {
@@ -454,23 +490,21 @@ const throttle = (callback) => {
             ignoreInitial: true,
           },
         );
-        glslWatcher.on("all", async () => {
+        glslWatcher.on("all", async (event) => {
           await glslToJavaScript(
             false,
             "Build/minifyShaders.state",
             /** @type {Workspace} */ (workspace),
           );
-          clearTopLevelCaches();
-          packageBundleCaches[workspace].clear();
-          specsCache.clear();
+          await shadersRewritten(event, workspace);
         });
       }
 
-      const sourceGlobs = contexts.packageSourceGlobs[workspace];
+      const writeIndexJs = contexts.packageIndexWriters[workspace];
       /** @type {string[]} */
       const watchedPaths = [`packages/${workspace}/Source`];
       // A hand-maintained index.js isn't regenerated from Source, so watch it directly.
-      if (!sourceGlobs) {
+      if (!writeIndexJs) {
         watchedPaths.push(`packages/${workspace}/index.js`);
       }
       const sourceWatcher = chokidar.watch(watchedPaths, {
@@ -488,22 +522,18 @@ const throttle = (callback) => {
         ignoreInitial: true,
       });
       sourceWatcher.on("all", async () => {
-        clearTopLevelCaches();
-        packageBundleCaches[workspace].clear();
-        specsCache.clear();
-
-        if (sourceGlobs) {
-          await createIndexJs(
-            /** @type {Workspace} */ (workspace),
-            sourceGlobs,
-          );
+        clearCachesOf(workspace);
+        if (writeIndexJs) {
+          await writeIndexJs();
+          // A bundle built in the meantime took the old barrel.
+          clearCachesOf(workspace);
         }
       });
     }
 
     chokidar
       .watch(["Specs/TestWorkers/*.js"], { ignoreInitial: true })
-      .on("all", testWorkersCache.clear);
+      .on("all", () => testWorkersCache.clear());
 
     const specWatcher = chokidar.watch(
       [

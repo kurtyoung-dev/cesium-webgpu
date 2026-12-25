@@ -19,6 +19,13 @@ export const sourceGlobs = {
 export const specGlobs = { patterns: ["Specs/*Spec.js"] };
 
 /**
+ * Writes the workspace's generated `index.js`.
+ *
+ * @returns {Promise<string>} The contents of `index.js`.
+ */
+export const writeIndexJs = () => createIndexJs("core", sourceGlobs);
+
+/**
  * Builds the core workspace.
  *
  * @param {object} options
@@ -39,7 +46,7 @@ export const buildCore = async (options) => {
   mkdirSync("packages/core/Build", { recursive: true });
 
   // Create index.js
-  await createIndexJs("core", sourceGlobs);
+  await writeIndexJs();
 
   const contexts = await bundleIndexJs({
     minify: minify,

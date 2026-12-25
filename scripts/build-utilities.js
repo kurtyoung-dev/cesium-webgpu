@@ -284,7 +284,10 @@ export async function getCopyrightHeader() {
 }
 
 /**
- * Creates the index.js for a package.
+ * Creates the index.js of a package whose sources are all JavaScript modules
+ * with a default export. The barrels of `engine` and `widgets` come from
+ * `createIndexJs` in `build.js`, which also lists the engine's
+ * TypeScript-backed names and writes its `index-wgsl.js`.
  *
  * @param {Workspace} workspace The workspace to create the index.js for.
  * @param {FileGlobs} sourceGlobs The globs to use to find source files for the workspace.
@@ -298,7 +301,7 @@ export async function createIndexJs(workspace, sourceGlobs) {
   const files = globSync(sourceGlobs.patterns, {
     cwd: `packages/${workspace}`,
     exclude: sourceGlobs.exclude,
-  });
+  }).sort();
   files.forEach(function (file) {
     let moduleId = file;
     moduleId = filePathToModuleId(moduleId);
@@ -415,6 +418,7 @@ export function handleBuildWarnings(result) {
 /**
  * @typedef {object} CesiumBundles
  * @property {esbuild.BuildResult|esbuild.BuildContext} [esm] The ESM bundle. Only present when incremental:true is passed.
+ * @property {esbuild.BuildResult|esbuild.BuildContext} [wgsl] The ESM bundle of the engine's `index-wgsl.js`. Only present for the engine when incremental:true is passed.
  * @property {esbuild.BuildResult|esbuild.BuildContext} [iife] The IIFE bundle, for use in browsers. Only present when requested and incremental:true is passed.
  * @property {esbuild.BuildResult|esbuild.BuildContext} [iifeWorkers] The IIFE worker bundle, for use in browsers. Only present when requested and incremental:true is passed.
  * @property {esbuild.BuildResult|esbuild.BuildContext} [node] The CommonJS bundle, for use in NodeJS. Only present when requested and incremental:true is passed.

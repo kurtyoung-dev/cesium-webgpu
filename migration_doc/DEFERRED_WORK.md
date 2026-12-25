@@ -43951,7 +43951,7 @@ from `cesium` are not affected. READ in both trees; `Cartesian3` and `Clock` wer
 the folder out, so `export * from "@cesium/core"` supplies the plain objects there. `scripts/__tests__/engineDeprecatedExports.spec.mjs`
 generates the barrels in memory and pins both. When upstream drops the folder in 1.150, the filter in `createCesiumJs` and that spec go with it.
 
-### NEW-DEV-SERVER-ENGINE-BARREL — `npm start` writes an engine barrel that lacks 490 names `Source/Cesium.js` asks for — OPEN (developer tooling)
+### NEW-DEV-SERVER-ENGINE-BARREL — `npm start` writes an engine barrel that lacks 490 names `Source/Cesium.js` asks for — **CLOSED** Batch 1756 (developer tooling)
 
 The repository has two generators for `packages/engine/index.js`. `scripts/build.js` `createIndexJs` writes the full one. The dev
 server takes the other: `server.js` calls `buildEngine` in `packages/engine/scripts/build.js`, which uses `createIndexJs` of
@@ -43962,8 +43962,35 @@ with `No matching export ... "RendererType"`. Names and error SHOWN; that `npm s
 READ, not run. **Repair:** one generator for the engine barrel, used by both callers and by the server's file watcher
 (`server.js:496`), with a spec that asks each caller's barrel for every name `Source/Cesium.js` takes from the engine.
 
-### NEW-BARREL-LINE-ORDER — the generated barrels list their files in no fixed order — OPEN (build reproducibility)
+**Closed by** Batch 1756. Run: the repaired server built all five bundles, and `Source/Cesium.js` linked against the bundles it served
+without an error (2,141 exports). The build scripts of `engine` and `widgets` now hand out the
+builders of `scripts/build.js`, and each workspace whose barrel is generated offers one `writeIndexJs`, which the server's watchers call too. A second
+fault showed on the way: a page that loads `Source/Cesium.js` through an import map also requests `@cesium/engine/index-wgsl.js`, and the
+server, which keeps its bundles in memory, had no bundle and no route for it; `packages/sandcastle/vite.config.dev.ts` had no entry for it
+either. `scripts/__tests__/developmentBarrels.spec.mjs` asks the barrels, the server's routes and the two import maps for every name and
+module `Source/Cesium.js` takes; a test in `specBundleFreshnessBuilds.spec.mjs` runs the build the server keeps.
+
+### NEW-BARREL-LINE-ORDER — the generated barrels list their files in no fixed order — **CLOSED** Batch 1756 (build reproducibility)
 
 `createIndexJs` and `createCesiumJs` in `scripts/build.js` write the globbed file list as it comes. Two calls in one process put
 542, 189 and 836 lines elsewhere (dual, webgl-only, webgpu-only), so two builds of one source can differ in bytes. SHOWN.
-**Repair:** sort the list before writing. It lands with the row above.
+**Closed by** Batch 1756: both writers take their files from one function that sorts them, and the spec above checks the order. The lists of
+shader built-ins and of a workspace's specs are sorted in the same way (no spec).
+
+### NEW-INDEX-WGSL-SECOND-INSTANCE — the bundle `index-wgsl.js` carries its own copies of the engine's modules — OPEN (build, WebGPU; read and counted)
+
+`buildEngineOutputs` in `scripts/build.js` bundles `packages/engine/index-wgsl.js` for pages that load the packages one by one through an
+import map. A comment there says the bundle shares the engine's instance; it does not: the file imports relative paths, which no `external`
+entry covers, so 55 of the 60 engine modules named in the served bundle are in the served `index.js` as well (COUNTED, 2026-12-25). READ: a
+translator registered through `registerShaderTranslator` of one bundle does not reach the other. A page that loads the one-file `Cesium.js`
+is not affected. **Repair:** build both barrels in one esbuild call with two entry points and `splitting`, or mark the engine's barrel as
+external and import from it; then a spec that asks the two served bundles for one and the same `WebGPUShaderTranslator`.
+
+### DX-SANDCASTLE-GALLERY-MISSING-PACKAGE — `npm start` ends when it has to build the Sandcastle page — OPEN (developer tooling; needs an install)
+
+When `Apps/Sandcastle2/index.html` is missing, `npm start` builds the gallery page first. On the seat's machine that build stops:
+`Rolldown failed to resolve import "@stratakit/internal-utils/dom"` from `@stratakit/foundations` 0.5.0, and the server exits with 1. The
+installed `@stratakit` packages name `@stratakit/internal-utils` `^0.1.0` as a dependency; it is not in `node_modules`, nor in
+`node_modules/.package-lock.json`. SHOWN. A checkout that still has a built page starts. **Repair:** a fresh install (the maintainer's
+word is needed: every worker clone shares these modules), then one `npm start` without `Apps/Sandcastle2`. If a fresh install brings the
+package, nothing in the repository has to change.

@@ -78,6 +78,10 @@ export default defineConfig(({ command }) => {
       src: join(__dirname, `../engine/Build/Unminified/index.js`),
       dest: "packages",
     },
+    {
+      src: join(__dirname, `../engine/Build/Unminified/index-wgsl.js`),
+      dest: "packages",
+    },
     { src: join(__dirname, `../widgets/index.d.ts`), dest: "packages" },
     {
       src: join(__dirname, `../widgets/Build/Unminified/index.js`),
@@ -114,6 +118,11 @@ export default defineConfig(({ command }) => {
       },
       "@cesium/engine": {
         path: "/packages/engine/Build/Unminified/index.js",
+        typesPath: "/packages/engine/index.d.ts",
+      },
+      // Source/Cesium.js takes the WebGPU-only names from this second bundle.
+      "@cesium/engine/index-wgsl.js": {
+        path: "/packages/engine/Build/Unminified/index-wgsl.js",
         typesPath: "/packages/engine/index.d.ts",
       },
       "@cesium/widgets": {

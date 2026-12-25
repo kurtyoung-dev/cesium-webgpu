@@ -323,6 +323,22 @@ const workspaceSourceFiles = {
 };
 
 /**
+ * The source files a workspace's generated barrels list, in a fixed order: a
+ * glob returns them as the file system answers, so two builds of one source
+ * would otherwise differ in bytes and in the order their modules run.
+ *
+ * @param {string} workspace The workspace directory name, e.g. "engine".
+ * @returns {Promise<string[]>} Paths from the repository root, sorted.
+ */
+async function workspaceSources(workspace) {
+  const globs = workspaceSourceFiles[workspace];
+  if (!globs) {
+    throw new Error(`Unable to find source files for workspace: ${workspace}`);
+  }
+  return (await globby(globs)).sort();
+}
+
+/**
  * Generates export declaration from a file from a workspace.
  *
  * @param {string} workspace The workspace the file belongs to.
@@ -427,7 +443,7 @@ export async function createCesiumJs(variant = "dual", options = {}) {
       contents += `export * from "@${scope}/${workspace}";\n`;
       continue;
     }
-    const files = await globby(workspaceSourceFiles[workspace]);
+    const files = await workspaceSources(workspace);
     const declarations = files
       .filter((file) => !shouldExcludeFromVariantBarrel(file, variant))
       // The engine wraps the names that moved to @cesium/core in a deprecation
@@ -1061,7 +1077,7 @@ export async function glslToJavaScript(
   /** @type {string[]} */
   const builtinStructs = [];
 
-  const glslFiles = await globby(shaderFiles);
+  const glslFiles = (await globby(shaderFiles)).sort();
   await Promise.all(
     glslFiles.map(async function (glslFile) {
       glslFile = path.normalize(glslFile);
@@ -1239,7 +1255,7 @@ export async function wgslToJavaScript(
   /** @type {string[]} */
   const builtinStructs = [];
 
-  const wgslFiles = await globby(wgslShaderFiles);
+  const wgslFiles = (await globby(wgslShaderFiles)).sort();
   await Promise.all(
     wgslFiles.map(async function (wgslFile) {
       wgslFile = path.normalize(wgslFile);
@@ -1658,12 +1674,7 @@ export async function createIndexJs(workspace, options = {}) {
   let contents = `globalThis.CESIUM_VERSION = "${version}";\n`;
 
   // Iterate over all provided source files for the workspace and export the assignment based on file name.
-  const workspaceSources = workspaceSourceFiles[workspace];
-  if (!workspaceSources) {
-    throw new Error(`Unable to find source files for workspace: ${workspace}`);
-  }
-
-  const files = await globby(workspaceSources);
+  const files = await workspaceSources(workspace);
   files.forEach(function (file) {
     file = path.relative(`packages/${workspace}`, file);
 
@@ -2017,6 +2028,8 @@ async function regenerateInlinedSources(options) {
  * @param {boolean} [options.write=true] True if bundles generated are written to files instead of in-memory buffers.
  * @param {import("./specBundleFreshness.js").SourceSnapshot} [options.snapshot] The
  *   inputs as a freshness check just hashed them; the records are stamped from it.
+ * @returns {Promise<import("./build-utilities.js").CesiumBundles>} An incremental
+ *   build's contexts: `esm` for `index.js`, `wgsl` for `index-wgsl.js`.
  */
 export const buildEngine = async (options) => {
   options = options || {};
@@ -2075,10 +2088,9 @@ async function buildEngineOutputs(options, { incremental, minify, write }) {
   // variant-gated WebGPU cluster + WGSL symbols via `@cesium/engine/index-wgsl.js`
   // (they can't be flattened to the bare package — the webgl-only variant strips
   // them). Sandcastle loads Source/Cesium.js raw with an import map, so that deep
-  // specifier needs a real file to resolve to. `@cesium/engine` is marked external
-  // so this bundle shares the main engine instance via the import map rather than
-  // duplicating it. (NEW-SANDCASTLE2-INDEX-WGSL-IMPORTMAP.)
-  await bundleIndexJs({
+  // specifier needs a real file to resolve to. The file imports the engine's
+  // modules by relative path, so this bundle holds its own copies of them.
+  const { esm: wgsl } = await bundleIndexJs({
     minify: minify,
     incremental: incremental,
     sourcemap: true,
@@ -2099,7 +2111,7 @@ async function buildEngineOutputs(options, { incremental, minify, write }) {
   // Create SpecList.js
   await bundleWorkspaceSpecs("engine", { incremental, write });
 
-  return contexts;
+  return { ...contexts, wgsl };
 }
 
 /**
@@ -2154,7 +2166,7 @@ const workspaceSpecFiles = {
  * @param {{incremental: boolean, write: boolean}} options
  */
 async function bundleWorkspaceSpecs(workspace, { incremental, write }) {
-  const specFiles = await globby(workspaceSpecFiles[workspace]);
+  const specFiles = (await globby(workspaceSpecFiles[workspace])).sort();
   const specListFile = path.join(`packages/${workspace}/Specs`, "SpecList.js");
   await createSpecListForWorkspace(specFiles, workspace, specListFile);
 

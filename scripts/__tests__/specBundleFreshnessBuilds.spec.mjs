@@ -209,10 +209,13 @@ const BUILD_RELEASE = [
 // - ["settle", milliseconds]: waits, so that work a rewrite left running in
 //   the background has time to write;
 // - ["remove", path]: deletes a file between two steps;
-// - ["lane", laneKey]: prints the lane's decision as "FRESHNESS-LANE key decision".
+// - ["lane", laneKey]: prints the lane's decision as "FRESHNESS-LANE key decision";
+// - ["bundles", exportName, options]: runs that incremental build, rebuilds
+//   every context it returns and prints the script files each one gives, as
+//   "FRESHNESS-BUNDLES {key: [file name, ...]}".
 const DRIVER = `
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, resolve as resolvePath } from "node:path";
+import { basename, dirname, resolve as resolvePath } from "node:path";
 const build = await import(process.env.FRESHNESS_BUILD_MODULE);
 const { planSpecTestLane } = await import(process.env.FRESHNESS_PLAN_MODULE);
 const { checkSpecLaneFreshness, outputRecord, runStampedBuild, specRecord, testWorkersRecord } =
@@ -447,6 +450,18 @@ for (const [name, ...args] of JSON.parse(process.env.FRESHNESS_STEPS)) {
     console.log("FRESHNESS-LANE " + args[0] + " " + check.decision);
     continue;
   }
+  if (name === "bundles") {
+    const files = {};
+    for (const [key, context] of Object.entries(await build[args[0]](args[1]))) {
+      const { outputFiles } = await context.rebuild();
+      files[key] = outputFiles
+        .map((file) => basename(file.path))
+        .filter((file) => file.endsWith(".js"));
+      await context.dispose();
+    }
+    console.log("FRESHNESS-BUNDLES " + JSON.stringify(files));
+    continue;
+  }
   const result =
     name === "planFull"
       ? await planSpecTestLane(args[0], build).full()
@@ -635,6 +650,22 @@ async function recordCheck(root, descriptor) {
 }
 
 describe("builds", { concurrency: 3 }, () => {
+  test("builds: the build the development server keeps in memory hands out a bundle for each of the engine's barrels", () =>
+    withBuildSandbox(async (root) => {
+      const child = runSteps(root, [
+        [
+          "bundles",
+          "buildEngine",
+          { incremental: true, minify: false, write: false },
+        ],
+      ]);
+      const printed = /^FRESHNESS-BUNDLES (.*)$/m.exec(child.stdout);
+      assert.deepEqual(JSON.parse(printed[1]), {
+        esm: ["index.js"],
+        wgsl: ["index-wgsl.js"],
+      });
+    }));
+
   test("builds: a default-lane build never vouches for the release lane's Build/Cesium, and a Build/Cesium of another flavour is refused", () =>
     withBuildSandbox(async (root) => {
       runSteps(root, BUILD_RELEASE);
