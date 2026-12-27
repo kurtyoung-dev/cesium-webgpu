@@ -13,6 +13,7 @@ import HeightReference from "../Scene/HeightReference.js";
 import PointPrimitiveCollection from "../Scene/PointPrimitiveCollection.js";
 import SplitDirection from "../Scene/SplitDirection.js";
 import BoundingSphereState from "./BoundingSphereState.js";
+import { isVisualizerPropertyDynamic } from "./EntityVisualizerPartition.js";
 import PointVisualizer from "./PointVisualizer.js";
 import Property from "./Property.js";
 
@@ -36,7 +37,8 @@ const distanceDisplayConditionScratch = new DistanceDisplayCondition();
  *
  * The fast path requires:
  *  - the entity has no time-varying availability (static lifetime),
- *  - every consumed PointGraphics property is constant (or undefined),
+ *  - every consumed PointGraphics property is constant (or undefined); a
+ *    reference and a callback can change without an event and do not count,
  *  - the position is constant,
  *  - height reference resolves to NONE (terrain-clamped points need the
  *    billboard-clamp path, which is inherently dynamic).
@@ -55,7 +57,7 @@ function isStaticPointEntity(entity) {
     return false;
   }
 
-  if (!Property.isConstant(entity._position)) {
+  if (isVisualizerPropertyDynamic(entity._position)) {
     return false;
   }
 
@@ -63,7 +65,7 @@ function isStaticPointEntity(entity) {
   // NONE) requires the per-frame billboard clamp path.
   const heightReference = point._heightReference;
   if (defined(heightReference)) {
-    if (!Property.isConstant(heightReference)) {
+    if (isVisualizerPropertyDynamic(heightReference)) {
       return false;
     }
     const value = heightReference.getValue(undefined);
@@ -73,16 +75,16 @@ function isStaticPointEntity(entity) {
   }
 
   return (
-    Property.isConstant(point._show) &&
-    Property.isConstant(point._color) &&
-    Property.isConstant(point._outlineColor) &&
-    Property.isConstant(point._outlineWidth) &&
-    Property.isConstant(point._pixelSize) &&
-    Property.isConstant(point._scaleByDistance) &&
-    Property.isConstant(point._translucencyByDistance) &&
-    Property.isConstant(point._distanceDisplayCondition) &&
-    Property.isConstant(point._disableDepthTestDistance) &&
-    Property.isConstant(point._splitDirection)
+    !isVisualizerPropertyDynamic(point._show) &&
+    !isVisualizerPropertyDynamic(point._color) &&
+    !isVisualizerPropertyDynamic(point._outlineColor) &&
+    !isVisualizerPropertyDynamic(point._outlineWidth) &&
+    !isVisualizerPropertyDynamic(point._pixelSize) &&
+    !isVisualizerPropertyDynamic(point._scaleByDistance) &&
+    !isVisualizerPropertyDynamic(point._translucencyByDistance) &&
+    !isVisualizerPropertyDynamic(point._distanceDisplayCondition) &&
+    !isVisualizerPropertyDynamic(point._disableDepthTestDistance) &&
+    !isVisualizerPropertyDynamic(point._splitDirection)
   );
 }
 
@@ -278,6 +280,9 @@ class BulkPointVisualizer {
       this._fallback,
     );
     this._fallback._items.removeAll();
+    this._fallback._dynamicItems.removeAll();
+    this._fallback._constantItems.removeAll();
+    this._fallback._dirtyConstantItems.removeAll();
 
     this._optionsScratch = {};
 
@@ -409,6 +414,14 @@ class BulkPointVisualizer {
    */
   _addFallback(entity) {
     if (this._fallbackEntities.contains(entity.id)) {
+      // It writes an entity whose values are all constant once, a clamped one or
+      // each one under clustering, and again only when it hears of a change.
+      this._fallback._onCollectionChanged(
+        this._entityCollection,
+        [],
+        [],
+        [entity],
+      );
       return;
     }
     this._fallbackEntities.set(entity.id, entity);

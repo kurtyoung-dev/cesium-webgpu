@@ -67,6 +67,7 @@ import {
   resolveSceneDepthStencil,
 } from "./WebGPUDepthConfig.js";
 import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
+import { resolveTrueInverseProjection } from "./WebGPUTrueInverseProjection.js";
 
 // Keep one module cache per device so primitives sharing shader variants also
 // share their compiled modules, even though ground primitives are typically
@@ -2002,13 +2003,16 @@ function packUniforms(data, frameState, modelMatrix, pickColor, primitive) {
 
   // Material dispatch slots.
   // invProj (floats 40..55) — inverse projection, used by windowToEye in the FS.
-  // Compute it from uniformState.projection, which is live at feature-renderer pack time; the
-  // volume's mvpRTE uses it) rather than reading uniformState.inverseProjection,
-  // whose lazy cache can still be zero when the GroundPrimitive packs its
-  // uniform buffer during command construction. A degenerate inverse produces
-  // constant eye recovery and flat textured UVs.
-  Matrix4.inverse(uniformState.projection, scratchInvProj);
-  Matrix4.pack(scratchInvProj, data, 40);
+  // uniformState.inverseProjection is the zero matrix in the 2D map, in a morph
+  // and with an orthographic frustum. A degenerate inverse produces constant eye
+  // recovery and flat textured UVs, so the projection itself is inverted there;
+  // a general inverse refuses that of a map some thousand kilometres wide.
+  Matrix4.pack(
+    resolveTrueInverseProjection(uniformState, scratchInvProj) ??
+      uniformState.inverseProjection,
+    data,
+    40,
+  );
 
   // Resolve material state. The Color (type 0) path skips planar-extent
   // packing because dsColorFS short-circuits to `i.col` — no UV / no

@@ -18,6 +18,7 @@ import SplitDirection from "../Scene/SplitDirection.js";
 import VerticalOrigin from "../Scene/VerticalOrigin.js";
 import BillboardVisualizer from "./BillboardVisualizer.js";
 import BoundingSphereState from "./BoundingSphereState.js";
+import { isVisualizerPropertyDynamic } from "./EntityVisualizerPartition.js";
 import Property from "./Property.js";
 
 const defaultColor = Color.WHITE;
@@ -47,7 +48,8 @@ const distanceDisplayConditionScratch = new DistanceDisplayCondition();
  *
  * The fast path requires:
  *  - the entity has no time-varying availability (static lifetime),
- *  - every consumed BillboardGraphics property is constant (or undefined),
+ *  - every consumed BillboardGraphics property is constant (or undefined); a
+ *    reference and a callback can change without an event and do not count,
  *  - the position is constant,
  *  - height reference resolves to NONE (terrain-clamped billboards need the
  *    per-frame clamp path, which is inherently dynamic).
@@ -71,7 +73,7 @@ function isStaticBillboardEntity(entity) {
     return false;
   }
 
-  if (!Property.isConstant(entity._position)) {
+  if (isVisualizerPropertyDynamic(entity._position)) {
     return false;
   }
 
@@ -79,7 +81,7 @@ function isStaticBillboardEntity(entity) {
   // NONE) requires the per-frame clamp path.
   const heightReference = billboard._heightReference;
   if (defined(heightReference)) {
-    if (!Property.isConstant(heightReference)) {
+    if (isVisualizerPropertyDynamic(heightReference)) {
       return false;
     }
     const value = heightReference.getValue(undefined);
@@ -89,26 +91,26 @@ function isStaticBillboardEntity(entity) {
   }
 
   return (
-    Property.isConstant(billboard._show) &&
-    Property.isConstant(billboard._image) &&
-    Property.isConstant(billboard._imageSubRegion) &&
-    Property.isConstant(billboard._color) &&
-    Property.isConstant(billboard._eyeOffset) &&
-    Property.isConstant(billboard._pixelOffset) &&
-    Property.isConstant(billboard._scale) &&
-    Property.isConstant(billboard._rotation) &&
-    Property.isConstant(billboard._alignedAxis) &&
-    Property.isConstant(billboard._horizontalOrigin) &&
-    Property.isConstant(billboard._verticalOrigin) &&
-    Property.isConstant(billboard._width) &&
-    Property.isConstant(billboard._height) &&
-    Property.isConstant(billboard._scaleByDistance) &&
-    Property.isConstant(billboard._translucencyByDistance) &&
-    Property.isConstant(billboard._pixelOffsetScaleByDistance) &&
-    Property.isConstant(billboard._sizeInMeters) &&
-    Property.isConstant(billboard._distanceDisplayCondition) &&
-    Property.isConstant(billboard._disableDepthTestDistance) &&
-    Property.isConstant(billboard._splitDirection)
+    !isVisualizerPropertyDynamic(billboard._show) &&
+    !isVisualizerPropertyDynamic(billboard._image) &&
+    !isVisualizerPropertyDynamic(billboard._imageSubRegion) &&
+    !isVisualizerPropertyDynamic(billboard._color) &&
+    !isVisualizerPropertyDynamic(billboard._eyeOffset) &&
+    !isVisualizerPropertyDynamic(billboard._pixelOffset) &&
+    !isVisualizerPropertyDynamic(billboard._scale) &&
+    !isVisualizerPropertyDynamic(billboard._rotation) &&
+    !isVisualizerPropertyDynamic(billboard._alignedAxis) &&
+    !isVisualizerPropertyDynamic(billboard._horizontalOrigin) &&
+    !isVisualizerPropertyDynamic(billboard._verticalOrigin) &&
+    !isVisualizerPropertyDynamic(billboard._width) &&
+    !isVisualizerPropertyDynamic(billboard._height) &&
+    !isVisualizerPropertyDynamic(billboard._scaleByDistance) &&
+    !isVisualizerPropertyDynamic(billboard._translucencyByDistance) &&
+    !isVisualizerPropertyDynamic(billboard._pixelOffsetScaleByDistance) &&
+    !isVisualizerPropertyDynamic(billboard._sizeInMeters) &&
+    !isVisualizerPropertyDynamic(billboard._distanceDisplayCondition) &&
+    !isVisualizerPropertyDynamic(billboard._disableDepthTestDistance) &&
+    !isVisualizerPropertyDynamic(billboard._splitDirection)
   );
 }
 
@@ -353,6 +355,9 @@ class BulkBillboardVisualizer {
       this._fallback,
     );
     this._fallback._items.removeAll();
+    this._fallback._dynamicItems.removeAll();
+    this._fallback._constantItems.removeAll();
+    this._fallback._dirtyConstantItems.removeAll();
 
     entityCollection.collectionChanged.addEventListener(
       this._onCollectionChanged,
@@ -473,6 +478,14 @@ class BulkBillboardVisualizer {
    */
   _addFallback(entity) {
     if (this._fallbackEntities.contains(entity.id)) {
+      // It writes an entity whose values are all constant once, a clamped one or
+      // each one under clustering, and again only when it hears of a change.
+      this._fallback._onCollectionChanged(
+        this._entityCollection,
+        [],
+        [],
+        [entity],
+      );
       return;
     }
     this._fallbackEntities.set(entity.id, entity);

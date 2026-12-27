@@ -16,6 +16,7 @@ import LabelCollection from "../Scene/LabelCollection.js";
 import LabelStyle from "../Scene/LabelStyle.js";
 import VerticalOrigin from "../Scene/VerticalOrigin.js";
 import BoundingSphereState from "./BoundingSphereState.js";
+import { isVisualizerPropertyDynamic } from "./EntityVisualizerPartition.js";
 import LabelVisualizer from "./LabelVisualizer.js";
 import Property from "./Property.js";
 
@@ -51,7 +52,8 @@ const distanceDisplayConditionScratch = new DistanceDisplayCondition();
  *
  * The fast path requires:
  *  - the entity has no time-varying availability (static lifetime),
- *  - every consumed LabelGraphics property is constant (or undefined),
+ *  - every consumed LabelGraphics property is constant (or undefined); a
+ *    reference and a callback can change without an event and do not count,
  *  - the position is constant,
  *  - height reference resolves to NONE (terrain-clamped labels need the
  *    per-frame clamp path, which is inherently dynamic).
@@ -75,7 +77,7 @@ function isStaticLabelEntity(entity) {
     return false;
   }
 
-  if (!Property.isConstant(entity._position)) {
+  if (isVisualizerPropertyDynamic(entity._position)) {
     return false;
   }
 
@@ -83,7 +85,7 @@ function isStaticLabelEntity(entity) {
   // NONE) requires the per-frame clamp path.
   const heightReference = label._heightReference;
   if (defined(heightReference)) {
-    if (!Property.isConstant(heightReference)) {
+    if (isVisualizerPropertyDynamic(heightReference)) {
       return false;
     }
     const value = heightReference.getValue(undefined);
@@ -93,26 +95,26 @@ function isStaticLabelEntity(entity) {
   }
 
   return (
-    Property.isConstant(label._show) &&
-    Property.isConstant(label._text) &&
-    Property.isConstant(label._scale) &&
-    Property.isConstant(label._font) &&
-    Property.isConstant(label._style) &&
-    Property.isConstant(label._fillColor) &&
-    Property.isConstant(label._outlineColor) &&
-    Property.isConstant(label._outlineWidth) &&
-    Property.isConstant(label._showBackground) &&
-    Property.isConstant(label._backgroundColor) &&
-    Property.isConstant(label._backgroundPadding) &&
-    Property.isConstant(label._pixelOffset) &&
-    Property.isConstant(label._eyeOffset) &&
-    Property.isConstant(label._horizontalOrigin) &&
-    Property.isConstant(label._verticalOrigin) &&
-    Property.isConstant(label._translucencyByDistance) &&
-    Property.isConstant(label._pixelOffsetScaleByDistance) &&
-    Property.isConstant(label._scaleByDistance) &&
-    Property.isConstant(label._distanceDisplayCondition) &&
-    Property.isConstant(label._disableDepthTestDistance)
+    !isVisualizerPropertyDynamic(label._show) &&
+    !isVisualizerPropertyDynamic(label._text) &&
+    !isVisualizerPropertyDynamic(label._scale) &&
+    !isVisualizerPropertyDynamic(label._font) &&
+    !isVisualizerPropertyDynamic(label._style) &&
+    !isVisualizerPropertyDynamic(label._fillColor) &&
+    !isVisualizerPropertyDynamic(label._outlineColor) &&
+    !isVisualizerPropertyDynamic(label._outlineWidth) &&
+    !isVisualizerPropertyDynamic(label._showBackground) &&
+    !isVisualizerPropertyDynamic(label._backgroundColor) &&
+    !isVisualizerPropertyDynamic(label._backgroundPadding) &&
+    !isVisualizerPropertyDynamic(label._pixelOffset) &&
+    !isVisualizerPropertyDynamic(label._eyeOffset) &&
+    !isVisualizerPropertyDynamic(label._horizontalOrigin) &&
+    !isVisualizerPropertyDynamic(label._verticalOrigin) &&
+    !isVisualizerPropertyDynamic(label._translucencyByDistance) &&
+    !isVisualizerPropertyDynamic(label._pixelOffsetScaleByDistance) &&
+    !isVisualizerPropertyDynamic(label._scaleByDistance) &&
+    !isVisualizerPropertyDynamic(label._distanceDisplayCondition) &&
+    !isVisualizerPropertyDynamic(label._disableDepthTestDistance)
   );
 }
 
@@ -343,6 +345,9 @@ class BulkLabelVisualizer {
       this._fallback,
     );
     this._fallback._items.removeAll();
+    this._fallback._dynamicItems.removeAll();
+    this._fallback._constantItems.removeAll();
+    this._fallback._dirtyConstantItems.removeAll();
 
     entityCollection.collectionChanged.addEventListener(
       this._onCollectionChanged,
@@ -463,6 +468,14 @@ class BulkLabelVisualizer {
    */
   _addFallback(entity) {
     if (this._fallbackEntities.contains(entity.id)) {
+      // It writes an entity whose values are all constant once, a clamped one or
+      // each one under clustering, and again only when it hears of a change.
+      this._fallback._onCollectionChanged(
+        this._entityCollection,
+        [],
+        [],
+        [entity],
+      );
       return;
     }
     this._fallbackEntities.set(entity.id, entity);

@@ -129,6 +129,9 @@ export function renderWebGLVegetationScatter(collection, frameState) {
       usage: BufferUsage.STATIC_DRAW,
       indexDatatype: IndexDatatype.UNSIGNED_SHORT,
     });
+    // Each deal of the trees builds a new vertex array on these two buffers.
+    vertexBuffer.vertexArrayDestroyable = false;
+    indexBuffer.vertexArrayDestroyable = false;
     const shaderProgramStandard = buildVegetationShaderProgram(context, false);
     const shaderProgramLogDepth = buildVegetationShaderProgram(context, true);
     const renderState = RenderState.fromCache({

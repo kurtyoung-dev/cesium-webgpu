@@ -1,4 +1,5 @@
 import { defined } from "@cesium/core";
+import CallbackPositionProperty from "./CallbackPositionProperty.js";
 import CallbackProperty from "./CallbackProperty.js";
 import Property from "./Property.js";
 import ReferenceProperty from "./ReferenceProperty.js";
@@ -17,7 +18,8 @@ export function isVisualizerPropertyDynamic(property) {
     defined(property) &&
     (!Property.isConstant(property) ||
       property instanceof ReferenceProperty ||
-      property instanceof CallbackProperty)
+      property instanceof CallbackProperty ||
+      property instanceof CallbackPositionProperty)
   );
 }
 

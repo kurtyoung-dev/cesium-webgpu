@@ -95,6 +95,8 @@ interface RingBufferPage {
   staging: Uint8Array<ArrayBuffer>;
   dirtyStart: number;
   dirtyEnd: number;
+  /** Last allocation window that claimed this page, including pick frames. */
+  lastUsedEpoch: number;
 }
 
 /**
@@ -182,6 +184,7 @@ export class WebGPURingBufferAllocator {
       ),
       dirtyStart: this._pageSize,
       dirtyEnd: 0,
+      lastUsedEpoch: this._allocationEpoch,
     });
   }
 
@@ -195,8 +198,8 @@ export class WebGPURingBufferAllocator {
       this._peakFrameUsage = this._currentOffset;
     }
 
-    // Advance to next page (circular)
-    this._currentPageIndex = (this._currentPageIndex + 1) % this._pages.length;
+    // The base ring rotates independently of any extra pages used last frame.
+    this._currentPageIndex = (this._allocationEpoch + 1) % this._pageCount;
     this._currentOffset = 0;
     this._frameAllocations = 0;
     this._isInFrame = true;
@@ -232,7 +235,7 @@ export class WebGPURingBufferAllocator {
    * Allocate a block of bytes from the current frame's page.
    *
    * The allocation is aligned to `minAlignment` (default 256 bytes for UBOs).
-   * If the current page is full, a new overflow page is created dynamically.
+   * A full page spills to an eligible overflow page or creates one on demand.
    *
    * @param size - Number of bytes to allocate
    * @returns The allocation descriptor with buffer, offset, and size
@@ -246,7 +249,29 @@ export class WebGPURingBufferAllocator {
     // Check if current page has room
     const currentPage = this._pages[this._currentPageIndex];
     if (alignedOffset + alignedSize > currentPage.size) {
-      // Current page is full — create overflow page
+      // Reserve a whole spill page for this window, even across mid-frame
+      // flushes. Keep the base ring's reuse distance and prefer the smallest
+      // clean page that fits, leaving larger buffers available for wide slices.
+      let reuse = -1;
+      for (let i = this._pageCount; i < this._pages.length; ++i) {
+        const page = this._pages[i];
+        if (
+          this._allocationEpoch - page.lastUsedEpoch >= this._pageCount &&
+          page.dirtyEnd <= page.dirtyStart &&
+          page.size >= alignedSize &&
+          (reuse < 0 || page.size < this._pages[reuse].size)
+        ) {
+          reuse = i;
+        }
+      }
+      if (reuse >= 0) {
+        this._overflowedThisFrame = true;
+        this._framesWithoutOverflow = 0;
+        this._pages[reuse].lastUsedEpoch = this._allocationEpoch;
+        this._currentPageIndex = reuse;
+        this._currentOffset = 0;
+        return this.allocate(size);
+      }
       if (this._pages.length >= this._maxPageCount) {
         throw new Error(
           `[CesiumJS:webgpu] Ring allocator "${this._label}" exceeded ` +
@@ -288,6 +313,7 @@ export class WebGPURingBufferAllocator {
         ),
         dirtyStart: overflowSize,
         dirtyEnd: 0,
+        lastUsedEpoch: this._allocationEpoch,
       });
       this._currentPageIndex = overflowIndex;
       this._currentOffset = 0;

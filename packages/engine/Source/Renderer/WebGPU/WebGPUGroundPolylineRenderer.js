@@ -101,6 +101,7 @@ import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
+import { resolveTrueInverseProjection } from "./WebGPUTrueInverseProjection.js";
 // Color pipelines use the scene-framebuffer target helper so auxiliary scene
 // attachments remain in lockstep. Pick, depth-only, and velocity pipelines stay
 // single-target because their dedicated render passes expose no auxiliary
@@ -204,6 +205,7 @@ const FLOATS_PER_VERTEX = 47;
 
 const scratchModelView = new Matrix4();
 const scratchMVRTE = new Matrix4();
+const scratchInverseProjection = new Matrix4();
 const scratchEncodedCamera = new EncodedCartesian3();
 
 // `czm_geometricToleranceOverMeter` is a near-zero scaling factor that
@@ -1593,8 +1595,14 @@ function packUniforms(
   // proj
   Matrix4.pack(uniformState.projection, data, 16);
 
-  // invProj — used by the FS to recover eye-space from window+depth.
-  Matrix4.pack(uniformState.inverseProjection, data, 32);
+  // invProj — used by the FS to recover eye-space from window+depth, in the 2D
+  // map and with an orthographic frustum too.
+  Matrix4.pack(
+    resolveTrueInverseProjection(uniformState, scratchInverseProjection) ??
+      uniformState.inverseProjection,
+    data,
+    32,
+  );
 
   // czm_normal — 3x3 inverseTranspose(modelView) upper-left, packed as
   // 3 padded vec4 columns. uniformState.normal is a Matrix3 in

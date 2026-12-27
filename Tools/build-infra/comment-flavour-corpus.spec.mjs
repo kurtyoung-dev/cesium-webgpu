@@ -465,10 +465,62 @@ test("a comment the minified GLSL module reads differently is caught in a real s
   );
 });
 
+/**
+ * Resolves what a build writes to the source it writes it from, so a bundle of
+ * engine modules is the same on a built and an unbuilt checkout: a WGSL module
+ * is read from its shader, and `@cesium/core` hands out the one class these
+ * modules take from it.
+ */
+const generatedModulesFromSource = {
+  name: "generated-modules-from-source",
+  setup(builder) {
+    builder.onResolve({ filter: /\/Shaders\/WebGPU\/.*\.js$/ }, (args) => ({
+      path: path.resolve(args.resolveDir, args.path.replace(/\.js$/, ".wgsl")),
+    }));
+    builder.onLoad({ filter: /\.wgsl$/ }, (args) => ({
+      contents: readFileSync(args.path, "utf8").replace(/\r\n/g, "\n"),
+      loader: "text",
+    }));
+    builder.onResolve({ filter: /^@cesium\/core$/ }, (args) => ({
+      path: args.path,
+      namespace: "core-source",
+    }));
+    builder.onLoad({ filter: /.*/, namespace: "core-source" }, () => ({
+      contents:
+        'export { default as Queue } from "./packages/core/Source/Queue.js";',
+      resolveDir: ROOT,
+    }));
+  },
+};
+
+/**
+ * The files of a bundle that git ignores, which are the ones a build writes.
+ *
+ * @param {object} metafile esbuild's record of the bundle.
+ * @returns {string[]} Repo-relative paths.
+ */
+function generatedInputs(metafile) {
+  const ignored = new Set(
+    execFileSync(
+      "git",
+      ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--", "packages"],
+      { cwd: ROOT, encoding: "utf8", maxBuffer: 1e9 },
+    ).split("\0"),
+  );
+  const inputs = Object.keys(metafile.inputs);
+  assert.ok(
+    inputs.some((input) => input.endsWith("WebGPUCloudSpatialProxyProgram.ts")),
+    "the record names files as git does",
+  );
+  return inputs.filter((input) => ignored.has(input));
+}
+
 let cloudReaderSerial = 0;
 async function cloudReaders(edits = []) {
   const applied = new Set();
   const result = await build({
+    absWorkingDir: ROOT,
+    metafile: true,
     stdin: {
       resolveDir: ROOT,
       contents: [
@@ -482,6 +534,7 @@ async function cloudReaders(edits = []) {
     format: "esm",
     logLevel: "silent",
     plugins: [
+      generatedModulesFromSource,
       {
         name: "actual-cloud-reader-source",
         setup(builder) {
@@ -521,6 +574,11 @@ async function cloudReaders(edits = []) {
     ],
   });
   assert.equal(applied.size, edits.length);
+  assert.deepEqual(
+    generatedInputs(result.metafile),
+    [],
+    "the bundle reads no file that only a build writes",
+  );
   globalThis.GPUShaderStage ??= { FRAGMENT: 2, COMPUTE: 4 };
   return import(
     "data:text/javascript;base64," +

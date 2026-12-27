@@ -262,13 +262,18 @@ test("specs that read generated modules run after a build", () => {
   for (const spec of [
     "scripts/__tests__/bundleWorkersPragmas.spec.mjs",
     "scripts/__tests__/createIndexJs.spec.mjs",
+    "Tools/c16/library-stage-name-test.spec.mjs",
   ]) {
     assert.ok(
       scripts["test-build-infra-built"].includes(spec),
       `${spec} is run`,
     );
-    assert.ok(
-      !scripts["test-build-infra"].includes(spec),
+    const inGuards = guardRunSteps().filter((run) =>
+      scripts[run.replace(/^npm run /, "")]?.includes(spec),
+    );
+    assert.deepEqual(
+      inGuards,
+      [],
       `${spec} is not run by the build-free guards job`,
     );
   }

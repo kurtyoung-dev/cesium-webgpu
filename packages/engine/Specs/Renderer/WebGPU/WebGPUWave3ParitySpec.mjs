@@ -595,6 +595,7 @@ test("4b-4d. WebGPUGroundPrimitiveRenderer shares device layouts, writes per-ins
       "WebGPUBuffer",
       "WebGPUDrawCommand",
       "WebGPUGroundPrimitiveInstanceColor",
+      "WebGPUTrueInverseProjection",
       "webgpuTypeHelpers",
     ],
     realDir: CORE_PKG_DIR,

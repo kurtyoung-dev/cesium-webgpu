@@ -43931,6 +43931,46 @@ The engine's `.js` modules import TypeScript modules by their emitted names (`./
 resolves them with a hook of its own (`Specs/register-ts.mjs`). A consumer's bundler has no such hook. READ, not tried.
 Publishing compiled `.js` siblings would settle it. Earlier record: `NEW-CI-NODE20-ESM-TS-BARREL`.
 
+### CI-1757-A — the two hosted checks that stayed red after Batch 1756 — **FIXED** Batch 1757 in the tree; the next hosted run is the proof
+
+1. `guards`, step `test-c16`: one test of `Tools/c16/comment-flavour-gate.spec.mjs` runs the engine's post-process library, and
+   that needs three things only a build writes: the index of `@cesium/core`, the JavaScript twins of the shaders and
+   `Shaders/Builtin/CzmBuiltins.js`. The job is build-free by rule, so the test has its own file
+   (`Tools/c16/library-stage-name-test.spec.mjs`) and runs in `npm run test-build-infra-built`, in the `variants` job after its
+   build. `Tools/ci-guards.spec.mjs` pins that no script of the `guards` job runs such a spec.
+   A later step had the same fault and was never reached: in `test-build-infra`, seven tests of
+   `Tools/build-infra/comment-flavour-corpus.spec.mjs` bundle two cloud programs. Their bundle reads the shaders and
+   `@cesium/core` from source now, and refuses an input that git ignores, so a built tree shows the fault as well.
+2. `lint`, step `lint *.js`: `eslint.seatbelt.tsv` allowed errors that are gone. Sixteen rows had none left (nine in files that
+   exist, seven in six files that were renamed or removed) and three allowed too many. With `CI` set a row with none left is an
+   error (one that allows too many is a warning), and `eslint-seatbelt` 0.1.3 fails while it reports one: it deletes the rule from
+   the table that it then asks for the number. The rows are gone or lowered, none was raised, and `eslint.config.js` hands the
+   plugin a copy of the table, so the next stale row is named and the run goes on (`Tools/build-infra/eslint-ratchet-frozen.spec.mjs`). A run without `CI` lowers the file by
+   itself and says nothing, which is how the rows went stale unseen: `SEATBELT_FROZEN=1` shows them on any machine.
+
+What follows `lint *.js` in that job has not run on a hosted machine yet, and its last step is red for `CI-1754-B`.
+
+### CLAMPED-LINES-2D-ORTHO-BANDS — WebGPU paints a clamped line as broad bands in 2D and orthographic views — **OPEN**
+
+Seen in the browser on Batch 1757 (Edge, 1280 x 720): a route of 10 km near Denver, 5 px wide, covers 71 % of the 2D map and 67 % of
+an orthographic view, on WebGL 0.58 %. On a map of the whole Earth the line is missing. The width is scaled by the distance to the
+eye, which has no meaning with parallel rays. On the 2D map the line also costs 105 to 290 ms a frame. Globe view and Columbus
+view are right. The page no longer stops since Batch 1757.
+
+### CLAMPED-AREAS-WIDE-2D-MAP-MISSING — WebGPU draws no clamped area on a 2D map wider than about 24,000 km — **OPEN**
+
+Seen in the browser on Batch 1757: right from 3,000 to 24,000 km of map width (99.8 % of the pixels shared with WebGL), not drawn at
+28,000, 32,000, 36,000 and 40,000 km, so also not on the map of the whole Earth. Before Batch 1757 the page stopped there or drew no
+area either. The cause is not known. A globe tile that is drawn once more in a nearer slice of the depth range hides labels and
+icons on such maps; look there first.
+
+### CLAMPED-POINT-REUSED-BILLBOARD — a clamped point can come back in another icon's colour and place — **OPEN**
+
+Seen in the browser on Batch 1757, both renderers: a source with clamped points and pins is hidden and shown again, and a point comes
+back at half strength and 22 px too high. A clamped point is drawn as a billboard. READ, not tried: it can be handed the billboard
+that a pin gave back, and `PointVisualizer.js` sets neither `color` nor `verticalOrigin` on it. The code is older than that batch;
+the fault could not show while clamped icons heard of no change. Repair: set every property that a pin may have changed.
+
 ### DX-KNIP-CONFIG — `npm run audit:dead-code` did not finish, and looked at one folder — **FIXED** Batch 1754
 
 It walked 115,663 files under the git-ignored `Tools/visual-regression/output` and gave no result in 110 s. The folder is now

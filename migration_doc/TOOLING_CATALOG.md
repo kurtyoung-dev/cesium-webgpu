@@ -222,13 +222,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 
 | Metric | Value |
 |---|---|
-| Files in census | 2528 |
-| ACTIVE | 2221 |
+| Files in census | 2531 |
+| ACTIVE | 2224 |
 | ARCHIVED-CANDIDATE | 39 |
 | INVESTIGATION | 162 |
 | NO @purpose HEADER | 99 |
 | NO @status HEADER | 7 |
-| Classes | spec 845, probe 693, other 549, lib 372, fixture 27, gate-lib 21, bake-tool 13, runner 8 |
+| Classes | spec 848, probe 693, other 549, lib 372, fixture 27, gate-lib 21, bake-tool 13, runner 8 |
 
 ### Tools/ (79)
 
@@ -333,18 +333,19 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | run-microbenchmarks.mjs | runner | ACTIVE | 2026-12-13 | 2 | Executes deterministic Node CPU hot-path (Matrix4, BoundingSphere, HeightmapTessellator) and WASM SIMD vs scalar JS parity benchmarks (WasmRTEBridge, WasmMatrixBridge, WasmCullBridge) with silent-fallback tripwires. |
 | run-microbenchmarks.spec.mjs | spec | ACTIVE | 2026-12-13 | 1 | Executes Tools/bench/run-microbenchmarks.mjs --quick --json and asserts schemaVersion, finite timings, parityOk, and wasmUsed tripwire. |
 
-### Tools/build-infra/ (6)
+### Tools/build-infra/ (7)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
-| comment-flavour-corpus.spec.mjs | spec | ACTIVE | 2026-12-13 | 3 | Whole-corpus agreement between the source and the comment-reading transforms: minify-time WGSL strip vs the scanner, runtime GLSL doc-comment strip (no throw, same code, same czm_ set), no release-pragma anchor inside prose or inside a generated shader module, and a census of the engine code that reads shader source text, pinned to its classification. |
+| comment-flavour-corpus.spec.mjs | spec | ACTIVE | 2026-12-13 | 4 | Whole-corpus agreement between the source and the comment-reading transforms: minify-time WGSL strip vs the scanner, runtime GLSL doc-comment strip (no throw, same code, same czm_ set), no release-pragma anchor inside prose or inside a generated shader module, and a census of the engine code that reads shader source text, pinned to its classification. |
 | empty-module-stub.spec.mjs | spec | ACTIVE | 2026-08-21 | 3 | Prove the single-backend build stub answers instanceof without throwing, keeps throwing on real use, and binds every named export of a stubbed module. |
+| eslint-ratchet-frozen.spec.mjs | spec | ACTIVE | — | 2 | Pins that a frozen lint run names each rule whose last error is gone while eslint.seatbelt.tsv still allows some, and goes on, instead of ending with an internal error of the ratchet plugin at the first one. |
 | published-sources.spec.mjs | spec | ACTIVE | 2026-12-24 | 2 | Asserts that every module a published workspace imports is in its tarball and in the release zip, so no pattern can drop sources the package needs. |
 | verify-package-smoke.spec.mjs | spec | ACTIVE | 2026-11-29 | 4 | Asserts the packed engine ships its top-level entry modules and the verify-package script stages the TypeScript hook and esbuild beside the ESM smoke test, reading `npm pack --json` through a reader that returns the file paths of exactly one pack entry of the package asked about in either npm shape (fixtures/npm-pack-json/: the stdout of one `npm pack <dir> --dry-run --json --ignore-scripts --offline` of one three-file package, printed byte for byte by npm 11.20.0 as npm11-array.json and by npm 12.2.1 as npm12-name-keyed.json) and throws, naming what it received, on everything else. |
 | wgsl-chunk-resolution.spec.mjs | spec | ACTIVE | 2026-09-19 | 8 | Prove the minify transform cannot change which csm_* calls a WGSL module leaves undeclared after the engine's real chunk splice, so a shipped shader never calls a function nothing defines. |
 | wgsl-comment-strip.spec.mjs | spec | ACTIVE | 2026-10-30 | 5 | Prove the minify-time WGSL comment strip preserves every //>> directive byte-exact, leaves unminified modules untouched, and is wired into the build. |
 
-### Tools/c16/ (13)
+### Tools/c16/ (14)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
@@ -354,6 +355,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | comment-marker-guard.spec.mjs | spec | ACTIVE | 2026-12-17 | 8 | node:test contract for the C16 marker guard: rules still match (self-test vs broken rule), scope does not overreach, ratchet honest both ways. |
 | comment-only-diff.mjs | other | ACTIVE | 2026-09-26 | 13 | Binding gate of every C16 rewrite batch: strips comments from both sides of a diff to a canonical form and requires the remaining code identical. |
 | comment-only-diff.spec.mjs | spec | ACTIVE | 2026-09-26 | 5 | Mutant suite for the comment-only-diff gate: every rejected mutant is paired with the nearest legitimate edit that must be accepted. |
+| library-stage-name-test.spec.mjs | spec | ACTIVE | — | 3 | Pins that no post-process library stage the WebGPU transpile adapter can reach builds its uniform-name test, which is why the comment gate classifies that regular expression as unrelated to shipped shader text. |
 | shader-reader-oit-scope.spec.mjs | spec | ACTIVE | 2026-12-18 | 2 | Pins that a comment edit inside the fragment-entry parameter list of a WGSL shader the WebGPU OIT transform can never be handed is comment-only, that the same edit in a shader it can be handed is flavour-differs (wgsl-runtime, oit-entry-parameters), that a non-comment parameter edit is code-differs in both, that the derived scope is the same in a built and an unbuilt tree (a generated X.js read as its X.wgsl, static and dynamic imports followed), and that the scoping fails closed (no path, an unclassified site that feeds shader text to OIT, an empty target set, an OIT input whose imports reach no WGSL). |
 | spec-anchor-sweep.mjs | other | ACTIVE | 2026-12-18 | 5 | Reports grammar, comment-only, and containment-locator anchors from spec literals against explicitly supplied source files. |
 | spec-anchor-sweep.spec.mjs | spec | NO @purpose HEADER | 2026-08-20 | 5 | — |
@@ -370,7 +372,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | flavour-views.mjs | lib | ACTIVE | 2026-10-09 | 7 | Per-reader views for the comment-only gate: the release pragma strip (scripts and generated shader modules), the minify-time WGSL comment strip, the runtime GLSL doc-comment strip, the engine code that reads shader source text, the debug-pragma lint and next-line directives, so a comment edit that changes a shipped artifact or a gate's verdict is refused. |
 | marker-grammar.mjs | lib | ACTIVE | 2026-12-17 | 17 | Machine-decidable half of the fork comment standard: the banned tracker-vocabulary regex rules (add-only ids) driven by the marker guard. |
 | oit-reach.mjs | lib | ACTIVE | 2026-12-18 | 3 | Census of the engine sites that give shader text to the WebGPU OIT transform (a draw command's retained `_shaderCode`, calls of `injectOITOutput` and `createOITPipeline`), and the set of tracked WGSL files those sites can reach by static imports, so the comment-only gate scopes the OIT parameter-list reader to shaders the transform can process and refuses every WGSL comment edit while a site is unclassified. |
-| shader-text-readers.mjs | lib | ACTIVE | 2026-12-13 | 8 | Harvests every string or regex literal the renderer and scene code match against text, classifies how each one uses shader source, and describes each match by where it falls (code or comment), so the comment-only gate can refuse a comment edit that one of those readers would see. |
+| shader-text-readers.mjs | lib | ACTIVE | 2026-12-13 | 9 | Harvests every string or regex literal the renderer and scene code match against text, classifies how each one uses shader source, and describes each match by where it falls (code or comment), so the comment-only gate can refuse a comment edit that one of those readers would see. |
 
 ### Tools/context-spine/ (17)
 
@@ -440,7 +442,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | compare-doc-anchors.spec.mjs | spec | NO @purpose HEADER | 2026-09-11 | 1 | — |
 | eot20-netcdf3-reader.mjs | lib | ACTIVE | 2026-11-16 | 3 | Minimal dependency-free NetCDF-3 (classic / 64-bit offset) variable reader, CF _FillValue / scale_factor / add_offset unpacker, and (lat, lon) vs (lon, lat) axis-order resolver used by Tools/build-eot20-constituent-grid.mjs. |
 | json-duplicate-keys.mjs | lib | ACTIVE | 2026-09-19 | 3 | Reports every key a JSON document repeats within the same object, per object and string-aware, so a manifest whose duplicate `JSON.parse` silently resolves last-key-wins can be refused with the first and the repeating line. |
-| lane-tmp.mjs | lib | ACTIVE | 2026-09-11 | 142 | The one way a spec, probe or tool takes scratch space: a single per-lane root under os.tmpdir() with removal in `finally`, so a throwing or killed run leaves one sweepable root instead of loose mkdtemp sandboxes at the Temp root. |
+| lane-tmp.mjs | lib | ACTIVE | 2026-09-11 | 143 | The one way a spec, probe or tool takes scratch space: a single per-lane root under os.tmpdir() with removal in `finally`, so a throwing or killed run leaves one sweepable root instead of loose mkdtemp sandboxes at the Temp root. |
 | lane-tmp.spec.mjs | spec | ACTIVE | 2026-09-11 | 6 | Behaviour coverage for Tools/lib/lane-tmp.mjs — the directory is created under the lane root, removed on success AND on throw AND on rejection, refused outside tmpdir, and an inert `finally` is caught by the mutant. |
 | natural-earth-pinned.mjs | lib | ACTIVE | 2026-10-23 | 6 | One table of the natural-earth-vector commit and the SHA-256 of every GeoJSON source the water-mask builders read, so a network rebuild is reproducible and a changed source fails loudly. |
 | npm-override-rules.mjs | lib | ACTIVE | 2026-09-18 | 3 | Decides, from manifest objects alone, which root `overrides` entries npm rejects as conflicting with a direct dependency or as an unresolvable `$` reference. |
@@ -2933,16 +2935,17 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | engineTypeCheck.mjs | other | ACTIVE | 2026-08-28 | 6 | Runs the engine project type check when the tree is built, and prints an explicit skip line when it is not. |
 | patchEslintSeatbelt.mjs | other | ACTIVE | 2026-08-16 | 7 | postinstall patch normalizing eslint-seatbelt path keys to forward slashes so the committed POSIX seatbelt.tsv grandfathers on Windows. |
-| run-build-no-tsc.mjs | runner | ACTIVE | 2026-08-16 | 9 | Dev build helper: converts WGSL then runs buildEngine/buildWidgets/buildCesium (development, unminified, sourcemapped) skipping tsc. |
+| run-build-no-tsc.mjs | runner | ACTIVE | 2026-12-25 | 9 | Dev build helper: converts WGSL then builds core, gltf, engine, widgets and Cesium (development, unminified, sourcemapped) skipping tsc. |
 
-### scripts/__tests__/ (12)
+### scripts/__tests__/ (13)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
 | bundleVariantPlugin.spec.mjs | spec | ACTIVE | 2026-08-21 | 10 | Exercises the build-variant alias plugin's onResolve decision matrix, compat exemption allowlist, re-entry guard and decision cache, no esbuild. |
 | bundleWorkersPragmas.spec.mjs | spec | ACTIVE | 2026-09-18 | 5 | Prove a release worker bundle carries no debug-only assertion text while a debug worker bundle keeps it. |
 | createIndexJs.spec.mjs | spec | ACTIVE | 2026-12-13 | 6 | Regression that the generated engine index omits private named-export View helpers yet still esbuild-bundles cleanly. |
-| engineDeprecatedExports.spec.mjs | spec | ACTIVE | — | 2 | Pins both generated barrels: the engine's exports every deprecated name as a warning wrapper, the Cesium one takes the same names from core. |
+| developmentBarrels.spec.mjs | spec | ACTIVE | 2026-12-25 | 2 | Every name and module Source/Cesium.js asks for exists in the barrels the package build scripts write, in the development server's routes and in the development import maps; and the generated barrels list their files in a fixed order. |
+| engineDeprecatedExports.spec.mjs | spec | ACTIVE | 2026-12-24 | 2 | Pins both generated barrels: the engine's exports every deprecated name as a warning wrapper, the Cesium one takes the same names from core. |
 | engineTypeCheck.spec.mjs | spec | ACTIVE | 2026-08-28 | 2 | Proves the engine type check runs only in a built tree, propagates failure, announces every skip, and stays tied to the build artifact and the hook. |
 | ensureCesiumTypeDefinitions.spec.mjs | spec | ACTIVE | 2026-08-29 | 2 | Coverage for the missing-type-defs decision logic AND the gulpfile.apps.js |
 | glslToJavaScript.spec.mjs | spec | ACTIVE | 2026-12-24 | 2 | Regression that both GLSL-to-JavaScript steps remove stale GLSL modules and leave the WGSL modules in place. |
@@ -2950,7 +2953,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | prepareCesiumOutputDirectory.spec.mjs | spec | ACTIVE | 2026-08-29 | 3 | Regression that `clean:false` never removes files already on disk while `clean:true` still wipes the directory, so a failed rebuild cannot leave a served bundle directory both wiped and unreplaced. |
 | shaderSourceToJavaScript.spec.mjs | spec | ACTIVE | 2026-09-01 | 8 | Contract for the shader source-to-JS-module serializer: literal escapes, quotes, CRLF/lone-CR/U+2028 round-trips through real ESM evaluation. |
 | specBundleFreshness.spec.mjs | spec | ACTIVE | 2026-11-14 | 4 | Coverage of the spec-bundle freshness sentinel: added/removed/changed spec files must flip the manifest comparison stale and name the offender. |
-| specBundleFreshnessBuilds.spec.mjs | spec | ACTIVE | 2026-12-17 | 3 | Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle; and worker builds into one output folder take turns. |
+| specBundleFreshnessBuilds.spec.mjs | spec | ACTIVE | 2026-12-25 | 3 | Coverage of what the builds stamp: a build vouches only for the directories it wrote, from inputs hashed before it read them, and never after a failure, a watch rewrite or a shader edit it did not bundle; and worker builds into one output folder take turns. |
 
 ### scripts/archive/ (1)
 

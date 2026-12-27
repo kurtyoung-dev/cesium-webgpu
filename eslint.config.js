@@ -20,6 +20,16 @@ SeatbeltFile.prototype.toRelativePath = function (filename) {
   return seatbeltToRelativePath.call(this, filename).replaceAll("\\", "/");
 };
 
+// A frozen run, which is every run with CI set, reports a rule whose last error
+// is gone with the number that the ratchet file still allows. The plugin takes
+// the rule out of its table first and then finds no number, and that ends the
+// whole run without the report. A copy of the table keeps the number.
+const seatbeltGetMaxErrors = SeatbeltFile.prototype.getMaxErrors;
+SeatbeltFile.prototype.getMaxErrors = function (filename) {
+  const maxErrors = seatbeltGetMaxErrors.call(this, filename);
+  return maxErrors && new Map(maxErrors);
+};
+
 export default [
   tseslint.configs.base,
   {

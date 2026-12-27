@@ -79,6 +79,7 @@ import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
+import { resolveTrueInverseProjection } from "./WebGPUTrueInverseProjection.js";
 import {
   ensureVectorTileBatchColorStorage,
   ensureVectorTileIndexBuffer,
@@ -746,6 +747,7 @@ function tryResolvePipelines(device, pipelineCache, resources, cache) {
 }
 
 const scratchModifiedView = new Matrix4();
+const scratchInverseProjection = new Matrix4();
 
 function packUniforms(data, frameState, primitive) {
   const uniformState = frameState.context.uniformState;
@@ -765,7 +767,12 @@ function packUniforms(data, frameState, primitive) {
   }
   Matrix4.pack(scratchModifiedView, data, 0);
   Matrix4.pack(uniformState.projection, data, 16);
-  Matrix4.pack(uniformState.inverseProjection, data, 32);
+  Matrix4.pack(
+    resolveTrueInverseProjection(uniformState, scratchInverseProjection) ??
+      uniformState.inverseProjection,
+    data,
+    32,
+  );
 
   // czm_normal — Matrix3 stored column-major. Pack as 3 padded vec4
   // columns starting at float 48.
